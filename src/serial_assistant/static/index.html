@@ -1,0 +1,4655 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Serial Assistant - 串口调试助手</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%94%8C%3C/text%3E%3C/svg%3E">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@400;500;600&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        :root {
+            /* Claude warm-canvas editorial palette */
+            --canvas: #faf9f5;
+            --surface-soft: #f5f0e8;
+            --surface-card: #efe9de;
+            --surface-cream-strong: #e8e0d2;
+            --surface-dark: #181715;
+            --surface-dark-elevated: #252320;
+            --surface-dark-soft: #1f1e1b;
+
+            --primary: #cc785c;
+            --primary-active: #a9583e;
+            --primary-disabled: #e6dfd8;
+            --on-primary: #ffffff;
+            --on-dark: #faf9f5;
+            --on-dark-soft: #a09d96;
+
+            --ink: #141413;
+            --body-strong: #252523;
+            --body: #3d3d3a;
+            --muted: #6c6a64;
+            --muted-soft: #8e8b82;
+            --hairline: #e6dfd8;
+            --hairline-soft: #ebe6df;
+
+            --accent-teal: #5db8a6;
+            --accent-amber: #e8a55a;
+            --success: #5db872;
+            --warning: #d4a017;
+            --error: #c64545;
+
+            /* Background Layers */
+            --bg-primary: var(--canvas);
+            --bg-secondary: var(--surface-card);
+            --bg-tertiary: var(--surface-cream-strong);
+            --bg-input: var(--canvas);
+            --bg-hover: var(--surface-soft);
+
+            /* Text Colors */
+            --text-primary: var(--ink);
+            --text-secondary: var(--body);
+            --text-tertiary: var(--muted);
+            --text-inverse: var(--on-primary);
+
+            /* Accent Colors */
+            --accent-primary: var(--primary);
+            --accent-primary-hover: var(--primary-active);
+            --accent-primary-active: var(--primary-active);
+            --accent-secondary: var(--accent-teal);
+            --accent-danger: var(--error);
+            --accent-warning: var(--warning);
+            --accent-info: var(--accent-teal);
+
+            /* Functional Colors */
+            --tx-color: var(--accent-teal);
+            --rx-color: var(--success);
+            --system-color: var(--muted);
+
+            /* Border & Divider */
+            --border-color: var(--hairline);
+            --border-color-subtle: var(--hairline-soft);
+            --border-accent: var(--surface-cream-strong);
+
+            /* Status Colors */
+            --status-connected: var(--success);
+            --status-disconnected: var(--muted-soft);
+            --status-connecting: var(--accent-amber);
+
+            /* Shadows - color-block first, shadow rare */
+            --shadow-sm: 0 1px 3px rgba(20, 20, 19, 0.06);
+            --shadow-md: 0 4px 12px rgba(20, 20, 19, 0.08);
+            --shadow-glow: 0 0 12px rgba(204, 120, 92, 0.25);
+
+            /* Typography */
+            --font-display: "Cormorant Garamond", "EB Garamond", Georgia, serif;
+            --font-body: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            --font-mono: "JetBrains Mono", "Consolas", "Monaco", monospace;
+
+            /* Radius */
+            --radius-xs: 4px;
+            --radius-sm: 6px;
+            --radius-md: 8px;
+            --radius-lg: 12px;
+            --radius-xl: 16px;
+            --radius-pill: 9999px;
+        }
+
+        body {
+            font-family: var(--font-body);
+            background-color: var(--bg-primary);
+            color: var(--text-primary);
+            height: 100vh;
+            display: flex;
+            flex-direction: column;
+        }
+
+        /* Header */
+        .header {
+            background: var(--canvas);
+            padding: 14px 24px;
+            border-bottom: 1px solid var(--border-color);
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+
+        .header h1 {
+            font-family: var(--font-display);
+            font-size: 1.4rem;
+            color: var(--ink);
+            font-weight: 500;
+            letter-spacing: -0.02em;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        .connection-status {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            font-size: 0.85rem;
+            font-weight: 500;
+            padding: 6px 14px;
+            border-radius: var(--radius-pill);
+            background: var(--surface-card);
+            border: 1px solid var(--border-color);
+            color: var(--body);
+        }
+
+        .status-dot {
+            width: 10px;
+            height: 10px;
+            border-radius: 50%;
+            background-color: var(--status-disconnected);
+            transition: all 0.3s ease;
+            position: relative;
+        }
+
+        .status-dot.connected {
+            background-color: var(--status-connected);
+            box-shadow: 0 0 0 3px rgba(93, 184, 114, 0.15);
+        }
+
+        .status-dot.disconnected {
+            background-color: var(--status-disconnected);
+        }
+
+        .status-dot.connecting {
+            background-color: var(--status-connecting);
+            box-shadow: 0 0 0 3px rgba(232, 165, 90, 0.15);
+            animation: pulse-connecting 1.2s ease-in-out infinite;
+        }
+
+        @keyframes pulse-connecting {
+            0%, 100% { opacity: 1; transform: scale(1); }
+            50% { opacity: 0.6; transform: scale(0.85); }
+        }
+
+        /* Main Layout */
+        .main-container {
+            flex: 1;
+            display: flex;
+            overflow: hidden;
+        }
+
+        /* Sidebar */
+        .sidebar {
+            width: 300px;
+            background-color: var(--bg-primary);
+            border-right: 1px solid var(--border-color);
+            padding: 15px;
+            overflow-y: auto;
+            display: flex;
+            flex-direction: column;
+            gap: 15px;
+        }
+
+        .section {
+            background: var(--surface-card);
+            border-radius: var(--radius-lg);
+            padding: 16px;
+            border: 1px solid var(--hairline-soft);
+            transition: border-color 0.2s ease, box-shadow 0.2s ease;
+        }
+
+        .section:hover {
+            border-color: var(--border-color);
+        }
+
+        .section-title {
+            font-family: var(--font-body);
+            font-size: 0.7rem;
+            color: var(--muted);
+            margin: -16px -16px 14px -16px;
+            padding: 10px 16px;
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 0.12em;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            background: transparent;
+            border-bottom: 1px solid var(--border-color);
+            border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+        }
+
+        .section-title::before {
+            content: '';
+            width: 3px;
+            height: 14px;
+            background: var(--primary);
+            border-radius: 2px;
+        }
+
+        /* Form Elements */
+        .form-group {
+            margin-bottom: 10px;
+        }
+
+        .form-group label {
+            display: block;
+            font-size: 0.8rem;
+            color: var(--text-secondary);
+            margin-bottom: 4px;
+            font-weight: 500;
+        }
+
+        .form-control {
+            width: 100%;
+            padding: 10px 14px;
+            background-color: var(--bg-input);
+            border: 1px solid var(--border-color);
+            border-radius: var(--radius-md);
+            color: var(--text-primary);
+            font-size: 0.85rem;
+            font-family: var(--font-body);
+            transition: all 0.2s ease;
+        }
+
+        .form-control:hover {
+            border-color: var(--muted-soft);
+        }
+
+        .form-control:focus {
+            outline: none;
+            border-color: var(--primary);
+            box-shadow: 0 0 0 3px rgba(204, 120, 92, 0.12);
+        }
+
+        select.form-control {
+            cursor: pointer;
+            background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath fill='%236c6a64' d='M6 8L1 3h10z'/%3E%3C/svg%3E");
+            background-repeat: no-repeat;
+            background-position: right 10px center;
+            padding-right: 30px;
+            appearance: none;
+        }
+
+        .btn {
+            padding: 10px 20px;
+            border: none;
+            border-radius: var(--radius-md);
+            font-size: 0.85rem;
+            font-family: var(--font-body);
+            font-weight: 500;
+            cursor: pointer;
+            transition: background-color 0.2s ease, box-shadow 0.2s ease;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 6px;
+            height: 40px;
+        }
+
+        .btn:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
+
+        .btn-primary {
+            background-color: var(--primary);
+            color: var(--on-primary);
+        }
+
+        .btn-primary:hover:not(:disabled) {
+            background-color: var(--primary-active);
+        }
+
+        .btn-secondary {
+            background-color: var(--canvas);
+            color: var(--ink);
+            border: 1px solid var(--border-color);
+        }
+
+        .btn-secondary:hover:not(:disabled) {
+            background-color: var(--surface-soft);
+            border-color: var(--muted-soft);
+        }
+
+        .btn-success {
+            background-color: var(--success);
+            color: var(--on-primary);
+        }
+
+        .btn-success:hover:not(:disabled) {
+            background-color: #4a9a5e;
+        }
+
+        .btn-danger {
+            background-color: var(--error);
+            color: var(--on-primary);
+        }
+
+        .btn-danger:hover:not(:disabled) {
+            background-color: #a63a3a;
+        }
+
+        .btn-secondary-on-dark,
+        .terminal-toolbar .btn-secondary,
+        .chart-toolbar .btn-secondary,
+        .chart-series-panel .btn-secondary,
+        .chart-settings-panel .btn-secondary {
+            background-color: var(--canvas);
+            color: var(--ink);
+            border-color: var(--border-color);
+        }
+
+        .btn-secondary-on-dark:hover:not(:disabled),
+        .terminal-toolbar .btn-secondary:hover:not(:disabled),
+        .chart-toolbar .btn-secondary:hover:not(:disabled),
+        .chart-series-panel .btn-secondary:hover:not(:disabled),
+        .chart-settings-panel .btn-secondary:hover:not(:disabled) {
+            background-color: var(--surface-soft);
+            border-color: var(--muted-soft);
+        }
+
+        .btn-group {
+            display: flex;
+            gap: 8px;
+        }
+
+        .btn-group .btn {
+            flex: 1;
+        }
+
+        /* Port List */
+        .port-list {
+            max-height: 150px;
+            overflow-y: auto;
+            background-color: var(--bg-input);
+            border: 1px solid var(--border-color);
+            border-radius: var(--radius-md);
+            padding: 6px;
+        }
+
+        .port-item {
+            padding: 10px;
+            cursor: pointer;
+            border-radius: var(--radius-sm);
+            font-size: 0.8rem;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            transition: all 0.15s ease;
+            margin-bottom: 2px;
+            color: var(--body);
+        }
+
+        .port-item:hover {
+            background-color: var(--surface-soft);
+        }
+
+        .port-item.selected {
+            background-color: var(--primary);
+            color: var(--on-primary);
+        }
+
+        .port-item.selected .port-desc {
+            color: rgba(255, 255, 255, 0.85);
+        }
+
+        .port-name {
+            font-weight: 500;
+        }
+
+        .port-desc {
+            font-size: 0.75rem;
+            color: var(--muted);
+        }
+
+        /* Content Area */
+        .content {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            padding: 15px;
+            gap: 15px;
+            overflow: hidden;
+        }
+
+        /* Tabs */
+        .tabs {
+            display: flex;
+            gap: 0;
+            border-bottom: 2px solid var(--border-color);
+        }
+
+        .tab {
+            padding: 12px 24px;
+            cursor: pointer;
+            border-bottom: 3px solid transparent;
+            margin-bottom: -2px;
+            font-size: 0.9rem;
+            font-weight: 500;
+            color: var(--muted);
+            transition: all 0.2s ease;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .tab:hover {
+            color: var(--ink);
+            background: rgba(204, 120, 92, 0.05);
+        }
+
+        .tab.active {
+            color: var(--primary);
+            border-bottom-color: var(--primary);
+            font-weight: 600;
+        }
+
+        .tab .tab-icon {
+            width: 18px;
+            height: 18px;
+            opacity: 0.7;
+            transition: opacity 0.2s;
+        }
+
+        .tab.active .tab-icon {
+            opacity: 1;
+        }
+
+        .tab-content {
+            display: none;
+            flex: 1;
+            overflow: hidden;
+        }
+
+        .tab-content.active {
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+        }
+
+        /* Terminal Area */
+        .terminal-container {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            background: var(--surface-card);
+            border: 1px solid var(--hairline-soft);
+            border-radius: var(--radius-lg);
+            overflow: hidden;
+        }
+
+        .terminal-toolbar {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 12px 18px;
+            background: var(--surface-soft);
+            border-bottom: 1px solid var(--border-color);
+        }
+
+        .terminal-toolbar-left {
+            display: flex;
+            gap: 15px;
+            align-items: center;
+        }
+
+        .toolbar-group {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .toolbar-label {
+            font-size: 0.8rem;
+            color: var(--muted);
+        }
+
+        .toolbar-value {
+            font-size: 0.85rem;
+            color: var(--body);
+            font-family: var(--font-mono);
+        }
+
+        .terminal-display-mode {
+            display: flex;
+            gap: 5px;
+        }
+
+        .mode-btn {
+            padding: 5px 12px;
+            font-size: 0.8rem;
+            background-color: var(--canvas);
+            border: 1px solid var(--border-color);
+            color: var(--muted);
+            cursor: pointer;
+            border-radius: var(--radius-sm);
+            font-family: var(--font-body);
+            font-weight: 500;
+            line-height: 1.2;
+            transition: all 0.15s ease;
+        }
+
+        .mode-btn:hover {
+            border-color: var(--muted-soft);
+            color: var(--ink);
+        }
+
+        .mode-btn.active {
+            background-color: var(--primary);
+            color: var(--on-primary);
+            border-color: var(--primary);
+        }
+
+        .mode-btn.danger {
+            background-color: var(--error);
+            color: var(--on-primary);
+            border-color: var(--error);
+        }
+
+        .mode-btn.danger:hover {
+            background-color: #a63a3a;
+        }
+
+        .input-area .mode-btn {
+            background-color: var(--canvas);
+            border-color: var(--border-color);
+            color: var(--muted);
+        }
+
+        .input-area .mode-btn:hover {
+            border-color: var(--muted-soft);
+            color: var(--ink);
+        }
+
+        .input-area .mode-btn.active {
+            background-color: var(--primary);
+            border-color: var(--primary);
+            color: var(--on-primary);
+        }
+
+        .input-area .mode-btn.danger {
+            background-color: var(--error);
+            border-color: var(--error);
+            color: var(--on-primary);
+        }
+
+        .terminal-output-wrapper {
+            position: relative;
+            flex: 1;
+            background: var(--surface-dark);
+            margin: 14px;
+            border-radius: var(--radius-md);
+            overflow: hidden;
+            border: 1px solid var(--surface-dark-elevated);
+            min-height: 120px;
+        }
+
+        .terminal-canvas {
+            position: absolute;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+            background-color: var(--surface-dark);
+            cursor: text;
+        }
+
+        /* Input Area */
+        .input-area {
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+            background: var(--surface-card);
+            border: 1px solid var(--hairline-soft);
+            border-radius: var(--radius-lg);
+            padding: 14px;
+        }
+
+        .input-toolbar {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 10px;
+        }
+
+        .input-toolbar-left {
+            display: flex;
+            gap: 15px;
+            align-items: center;
+        }
+
+        .input-group {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .checkbox-label {
+            display: flex;
+            align-items: center;
+            gap: 5px;
+            font-size: 0.85rem;
+            cursor: pointer;
+            color: var(--body);
+        }
+
+        .checkbox-label input[type="checkbox"] {
+            cursor: pointer;
+        }
+
+        .input-display-mode {
+            display: flex;
+            gap: 5px;
+        }
+
+        .input-row {
+            display: flex;
+            gap: 10px;
+        }
+
+        .input-textarea {
+            flex: 1;
+            min-height: 60px;
+            max-height: 120px;
+            resize: vertical;
+            background: var(--bg-input) !important;
+        }
+
+        .input-buttons {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+
+        .input-buttons .btn {
+            min-width: 90px;
+            height: 32px;
+        }
+
+        /* Auto Send Panel */
+        .auto-send-panel {
+            background: var(--surface-soft);
+            border: 1px solid var(--border-color);
+            border-radius: var(--radius-md);
+            padding: 12px 14px;
+            display: flex;
+            gap: 15px;
+            align-items: center;
+            flex-wrap: wrap;
+        }
+
+        .auto-send-group {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .auto-send-group label {
+            font-size: 0.8rem;
+            color: var(--text-secondary);
+        }
+
+        .form-control-xs {
+            padding: 4px 8px;
+            font-size: 0.8rem;
+            height: 28px;
+            line-height: 1.2;
+            background-color: var(--bg-input);
+            border: 1px solid var(--border-color);
+            border-radius: var(--radius-xs);
+            color: var(--text-primary);
+            font-family: var(--font-body);
+            transition: all 0.2s ease;
+        }
+
+        .form-control-xs:hover {
+            border-color: var(--muted-soft);
+        }
+
+        .form-control-xs:focus {
+            outline: none;
+            border-color: var(--primary);
+            box-shadow: 0 0 0 2px rgba(204, 120, 92, 0.1);
+        }
+
+        .auto-send-group input[type="number"] {
+            width: 80px;
+        }
+
+        /* History Panel */
+        .history-panel {
+            max-height: 200px;
+            overflow-y: auto;
+            background-color: var(--bg-input);
+            border: 1px solid var(--border-color);
+            border-radius: var(--radius-md);
+        }
+
+        .history-item {
+            padding: 10px 12px;
+            cursor: pointer;
+            border-bottom: 1px solid var(--border-color-subtle);
+            font-size: 0.8rem;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            transition: all 0.15s ease;
+            color: var(--body);
+        }
+
+        .history-item:last-child {
+            border-bottom: none;
+        }
+
+        .history-item:hover {
+            background-color: var(--surface-soft);
+        }
+
+        .history-data {
+            font-family: var(--font-mono);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            flex: 1;
+            margin-right: 10px;
+            color: var(--text-primary);
+        }
+
+        .history-meta {
+            font-size: 0.7rem;
+            color: var(--primary);
+            background-color: var(--surface-card);
+            padding: 2px 6px;
+            border-radius: var(--radius-xs);
+        }
+
+        /* Chart Area */
+        .chart-container {
+            flex: 1;
+            background: var(--surface-card);
+            border: 1px solid var(--hairline-soft);
+            border-radius: var(--radius-lg);
+            padding: 15px;
+            position: relative;
+        }
+
+        #chartCanvas {
+            width: 100%;
+            height: 100%;
+        }
+
+        .chart-toolbar {
+            position: absolute;
+            top: 15px;
+            right: 15px;
+            display: flex;
+            gap: 8px;
+            z-index: 10;
+        }
+
+        .chart-btn {
+            padding: 6px 12px;
+            font-size: 0.75rem;
+            height: 32px;
+        }
+
+        /* Chart Settings Panel */
+        .chart-settings-panel {
+            position: absolute;
+            top: 50px;
+            right: 15px;
+            width: 280px;
+            max-height: calc(100% - 70px);
+            overflow-y: auto;
+            background-color: var(--canvas);
+            border: 1px solid var(--border-color);
+            border-radius: var(--radius-md);
+            padding: 15px;
+            z-index: 20;
+            box-shadow: var(--shadow-md);
+            display: none;
+        }
+
+        .chart-settings-panel.show {
+            display: block;
+        }
+
+        .chart-series-panel {
+            position: absolute;
+            top: 50px;
+            right: 15px;
+            width: 280px;
+            max-height: 480px;
+            background-color: var(--canvas);
+            border: 1px solid var(--border-color);
+            border-radius: var(--radius-md);
+            padding: 15px;
+            z-index: 20;
+            box-shadow: var(--shadow-md);
+            display: none;
+            flex-direction: column;
+        }
+
+        .chart-series-panel.show {
+            display: flex;
+        }
+
+        #chartSeriesSettings {
+            overflow-y: auto;
+            flex: 1;
+            min-height: 0;
+        }
+
+        .chart-settings-title {
+            font-size: 0.9rem;
+            font-weight: 600;
+            color: var(--ink);
+            margin-bottom: 12px;
+            padding-bottom: 8px;
+            border-bottom: 1px solid var(--border-color);
+        }
+
+        .chart-settings-group {
+            margin-bottom: 15px;
+        }
+
+        .chart-settings-label {
+            display: block;
+            font-size: 0.75rem;
+            color: var(--muted);
+            margin-bottom: 5px;
+        }
+
+        .chart-settings-input {
+            width: 100%;
+            padding: 6px 8px;
+            background-color: var(--surface-soft);
+            border: 1px solid var(--border-color);
+            border-radius: var(--radius-xs);
+            color: var(--ink);
+            font-size: 0.8rem;
+            font-family: var(--font-body);
+        }
+
+        .chart-settings-input:focus {
+            outline: none;
+            border-color: var(--primary);
+        }
+
+        .chart-settings-select {
+            width: 100%;
+            padding: 6px 8px;
+            background-color: var(--surface-soft);
+            border: 1px solid var(--border-color);
+            border-radius: var(--radius-xs);
+            color: var(--ink);
+            font-size: 0.8rem;
+            cursor: pointer;
+        }
+
+        .chart-settings-checkbox {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            cursor: pointer;
+            font-size: 0.8rem;
+            color: var(--body);
+        }
+
+        .chart-settings-checkbox input {
+            cursor: pointer;
+        }
+
+        .chart-settings-color {
+            width: 40px;
+            height: 25px;
+            border: none;
+            border-radius: var(--radius-xs);
+            cursor: pointer;
+        }
+
+        .chart-settings-row {
+            display: flex;
+            gap: 10px;
+        }
+
+        .chart-settings-row .chart-settings-group {
+            flex: 1;
+        }
+
+        /* Stats Panel */
+        .stats-grid {
+            display: grid;
+            grid-template-columns: repeat(2, 1fr);
+            gap: 12px;
+        }
+
+        .stat-item {
+            background: var(--canvas);
+            padding: 16px 10px 12px;
+            border-radius: var(--radius-md);
+            text-align: center;
+            border: 1px solid var(--border-color);
+            transition: all 0.2s ease;
+            position: relative;
+            overflow: hidden;
+        }
+
+        .stat-item:hover {
+            border-color: var(--border-accent);
+            background: var(--surface-soft);
+        }
+
+        .stat-item::after {
+            content: '';
+            position: absolute;
+            bottom: 0;
+            left: 0;
+            right: 0;
+            height: 3px;
+            background: var(--border-color);
+            transition: background 0.3s ease;
+        }
+
+        .stat-item.tx-item::after {
+            background: var(--accent-teal);
+        }
+
+        .stat-item.rx-item::after {
+            background: var(--success);
+        }
+
+        .stat-label {
+            font-size: 0.65rem;
+            color: var(--muted);
+            margin-bottom: 8px;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+            font-weight: 600;
+        }
+
+        .stat-value {
+            font-size: 1.4rem;
+            font-weight: 600;
+            font-family: var(--font-mono);
+            transition: all 0.3s ease;
+            line-height: 1;
+        }
+
+        .stat-value.tx {
+            color: var(--accent-teal);
+        }
+
+        .stat-value.rx {
+            color: var(--success);
+        }
+
+        /* Traffic indicator bar */
+        .traffic-bar {
+            margin-top: 12px;
+            padding: 10px 14px;
+            background: var(--canvas);
+            border-radius: var(--radius-md);
+            border: 1px solid var(--border-color);
+        }
+
+        .traffic-bar-label {
+            font-size: 0.7rem;
+            color: var(--muted);
+            margin-bottom: 6px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+
+        .traffic-bar-track {
+            height: 4px;
+            background: var(--surface-soft);
+            border-radius: 2px;
+            overflow: hidden;
+            display: flex;
+            gap: 2px;
+        }
+
+        .traffic-bar-fill-tx {
+            height: 100%;
+            background: var(--accent-teal);
+            border-radius: 2px;
+            transition: width 0.3s ease;
+            min-width: 2px;
+        }
+
+        .traffic-bar-fill-rx {
+            height: 100%;
+            background: var(--success);
+            border-radius: 2px;
+            transition: width 0.3s ease;
+            min-width: 2px;
+        }
+
+        /* File Transfer */
+        .file-transfer-container {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            background: var(--surface-card);
+            border: 1px solid var(--hairline-soft);
+            border-radius: var(--radius-lg);
+            overflow: hidden;
+        }
+
+        .file-transfer-toolbar {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 12px 18px;
+            background: var(--surface-soft);
+            border-bottom: 1px solid var(--border-color);
+        }
+
+        .file-transfer-toolbar .toolbar-label {
+            color: var(--muted);
+        }
+
+        .file-transfer-body {
+            flex: 1;
+            padding: 20px;
+            overflow-y: auto;
+        }
+
+        .file-input {
+            display: none;
+        }
+
+        .file-drop-zone {
+            border: 2px dashed var(--border-color);
+            border-radius: var(--radius-lg);
+            padding: 30px 20px;
+            text-align: center;
+            cursor: pointer;
+            transition: all 0.2s ease;
+            background: var(--canvas);
+            color: var(--muted);
+        }
+
+        .file-drop-zone:hover {
+            border-color: var(--primary);
+            background: var(--surface-soft);
+            color: var(--ink);
+        }
+
+        .file-drop-zone.dragover {
+            border-color: var(--primary);
+            background: var(--surface-soft);
+            color: var(--ink);
+        }
+
+        .progress-bar {
+            width: 100%;
+            height: 24px;
+            background-color: var(--surface-soft);
+            border-radius: var(--radius-pill);
+            overflow: hidden;
+            margin-top: 12px;
+            border: 1px solid var(--border-color);
+        }
+
+        .progress-fill {
+            height: 100%;
+            background-color: var(--success);
+            transition: width 0.3s ease;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 0.75rem;
+            font-weight: 600;
+            color: var(--on-primary);
+        }
+
+        .transfer-section-title {
+            margin: 20px 0 10px;
+            color: var(--ink);
+            font-size: 1rem;
+            font-weight: 500;
+        }
+
+        .transfer-section-title:first-child {
+            margin-top: 0;
+        }
+
+        .file-transfer-info {
+            margin-top: 15px;
+            font-size: 0.85rem;
+            color: var(--body);
+        }
+
+        .file-transfer-form .form-group label {
+            color: var(--muted);
+        }
+
+        /* Scrollbar */
+        ::-webkit-scrollbar {
+            width: 10px;
+            height: 10px;
+        }
+
+        ::-webkit-scrollbar-track {
+            background: var(--bg-input);
+            border-radius: 5px;
+        }
+
+        ::-webkit-scrollbar-thumb {
+            background: var(--border-color);
+            border-radius: 5px;
+            border: 2px solid var(--bg-input);
+        }
+
+        ::-webkit-scrollbar-thumb:hover {
+            background: var(--muted-soft);
+        }
+
+        /* Responsive */
+        @media (max-width: 900px) {
+            .sidebar {
+                width: 250px;
+            }
+        }
+
+        @media (max-width: 768px) {
+            .main-container {
+                flex-direction: column;
+            }
+
+            .sidebar {
+                width: 100%;
+                max-height: 300px;
+            }
+        }
+
+        /* Toast Notification */
+        .toast-container {
+            position: fixed;
+            top: 20px;
+            right: 20px;
+            z-index: 1000;
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+        }
+
+        .toast {
+            padding: 14px 22px;
+            border-radius: var(--radius-md);
+            color: var(--on-primary);
+            font-size: 0.9rem;
+            animation: slideIn 0.3s ease;
+            max-width: 320px;
+            box-shadow: var(--shadow-md);
+            border: 1px solid rgba(250, 249, 245, 0.1);
+            backdrop-filter: blur(10px);
+            font-weight: 500;
+        }
+
+        .toast.success {
+            background-color: var(--success);
+            color: var(--on-primary);
+        }
+
+        .toast.error {
+            background-color: var(--error);
+            color: var(--on-primary);
+        }
+
+        .toast.warning {
+            background-color: var(--warning);
+            color: var(--ink);
+        }
+
+        .toast.info {
+            background-color: var(--primary);
+            color: var(--on-primary);
+        }
+
+        @keyframes slideIn {
+            from {
+                transform: translateX(100%);
+                opacity: 0;
+            }
+            to {
+                transform: translateX(0);
+                opacity: 1;
+            }
+        }
+
+        /* Pause indicator */
+        .pause-indicator {
+            display: none;
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            background-color: var(--surface-dark-elevated);
+            color: var(--on-dark);
+            padding: 20px 40px;
+            border-radius: var(--radius-md);
+            font-size: 1.2rem;
+            z-index: 100;
+            border: 1px solid rgba(250, 249, 245, 0.08);
+        }
+
+        .pause-indicator.visible {
+            display: block;
+        }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <h1>
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color: var(--primary);">
+                <path d="M5 12h14"></path>
+                <path d="M12 5v14"></path>
+                <path d="M16 16l4-4-4-4"></path>
+                <path d="M8 8l-4 4 4 4"></path>
+            </svg>
+            Serial Assistant - 串口调试助手
+        </h1>
+        <div class="connection-status">
+            <span id="connectionStatusText">未连接</span>
+            <div id="connectionStatusDot" class="status-dot disconnected"></div>
+        </div>
+    </div>
+
+    <div class="main-container">
+        <div class="sidebar">
+            <!-- Port Selection -->
+            <div class="section">
+                <div class="section-title">串口选择</div>
+                <div class="port-list" id="portList"></div>
+                <div class="form-group" style="margin-top: 10px;">
+                    <button class="btn btn-secondary" onclick="refreshPorts()" style="width: 100%;">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align: middle; margin-right: 4px;">
+                            <polyline points="23 4 23 10 17 10"></polyline>
+                            <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
+                        </svg>
+                        刷新串口
+                    </button>
+                </div>
+            </div>
+
+            <!-- Port Settings -->
+            <div class="section">
+                <div class="section-title">串口设置</div>
+                <div class="form-group">
+                    <label>波特率</label>
+                    <select class="form-control" id="baudrate">
+                        <option value="9600">9600</option>
+                        <option value="19200">19200</option>
+                        <option value="38400">38400</option>
+                        <option value="57600">57600</option>
+                        <option value="115200" selected>115200</option>
+                        <option value="230400">230400</option>
+                        <option value="460800">460800</option>
+                        <option value="921600">921600</option>
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label>数据位</label>
+                    <select class="form-control" id="bytesize">
+                        <option value="5">5</option>
+                        <option value="6">6</option>
+                        <option value="7">7</option>
+                        <option value="8" selected>8</option>
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label>校验位</label>
+                    <select class="form-control" id="parity">
+                        <option value="N" selected>无 (None)</option>
+                        <option value="E">偶校验 (Even)</option>
+                        <option value="O">奇校验 (Odd)</option>
+                        <option value="M">标记 (Mark)</option>
+                        <option value="S">空格 (Space)</option>
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label>停止位</label>
+                    <select class="form-control" id="stopbits">
+                        <option value="1" selected>1</option>
+                        <option value="2">2</option>
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label>流控</label>
+                    <select class="form-control" id="flowcontrol">
+                        <option value="None" selected>无 (None)</option>
+                        <option value="Hardware">硬件 (RTS/CTS)</option>
+                        <option value="Software">软件 (XON/XOFF)</option>
+                    </select>
+                </div>
+                <div class="btn-group">
+                    <button class="btn btn-success" id="connectBtn" onclick="connectPort()">连接</button>
+                    <button class="btn btn-danger" id="disconnectBtn" onclick="disconnectPort()" disabled>断开</button>
+                </div>
+            </div>
+
+            <!-- Statistics -->
+            <div class="section">
+                <div class="section-title">收发统计</div>
+                <div class="stats-grid">
+                    <div class="stat-item tx-item">
+                        <div class="stat-label">发送数据量 (TX)</div>
+                        <div class="stat-value tx" id="txBytes">0</div>
+                    </div>
+                    <div class="stat-item rx-item">
+                        <div class="stat-label">接收数据量 (RX)</div>
+                        <div class="stat-value rx" id="rxBytes">0</div>
+                    </div>
+                    <div class="stat-item tx-item">
+                        <div class="stat-label">发送次数</div>
+                        <div class="stat-value tx" id="txCount">0</div>
+                    </div>
+                    <div class="stat-item rx-item">
+                        <div class="stat-label">接收次数</div>
+                        <div class="stat-value rx" id="rxCount">0</div>
+                    </div>
+                </div>
+                <div class="traffic-bar">
+                    <div class="traffic-bar-label">
+                        <span>实时流量</span>
+                        <span id="trafficRate" style="font-family: 'JetBrains Mono', monospace; font-size: 0.75rem; color: var(--text-primary);">0 B/s</span>
+                    </div>
+                    <div class="traffic-bar-track">
+                        <div class="traffic-bar-fill-tx" id="trafficBarTx" style="width: 0%;"></div>
+                        <div class="traffic-bar-fill-rx" id="trafficBarRx" style="width: 0%;"></div>
+                    </div>
+                </div>
+                <button class="btn btn-secondary" onclick="resetStats()" style="width: 100%; margin-top: 12px;">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align: middle; margin-right: 4px;">
+                        <polyline points="23 4 23 10 17 10"></polyline>
+                        <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
+                    </svg>
+                    重置统计
+                </button>
+            </div>
+
+        </div>
+
+        <div class="content">
+            <!-- Tabs -->
+            <div class="tabs">
+                <div class="tab active" onclick="switchTab('terminal')">
+                    <svg class="tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <rect x="2" y="3" width="20" height="14" rx="2"></rect>
+                        <line x1="8" y1="21" x2="16" y2="21"></line>
+                        <line x1="12" y1="17" x2="12" y2="21"></line>
+                    </svg>
+                    终端
+                </div>
+                <div class="tab" onclick="switchTab('chart')">
+                    <svg class="tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M3 3v18h18"></path>
+                        <path d="M18 17V9"></path>
+                        <path d="M13 17V5"></path>
+                        <path d="M8 17v-3"></path>
+                    </svg>
+                    图表
+                </div>
+                <div class="tab" onclick="switchTab('file')">
+                    <svg class="tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                        <polyline points="14 2 14 8 20 8"></polyline>
+                    </svg>
+                    文件传输
+                </div>
+            </div>
+
+            <!-- Terminal Tab -->
+            <div class="tab-content active" id="terminalTab">
+                <div class="terminal-container">
+                    <div class="terminal-toolbar">
+                        <div class="terminal-toolbar-left">
+                            <div class="toolbar-group">
+                                <span class="toolbar-label">显示模式:</span>
+                                <div class="terminal-display-mode">
+                                    <button class="mode-btn active" onclick="setDisplayMode('ascii')">ASCII</button>
+                                    <button class="mode-btn" onclick="setDisplayMode('hex')">HEX</button>
+                                </div>
+                            </div>
+                            <div class="toolbar-group">
+                                <span class="toolbar-label">状态:</span>
+                                <span class="toolbar-value" id="terminalStatus">就绪</span>
+                            </div>
+                        </div>
+                        <div class="btn-group">
+                            <button class="btn btn-secondary" id="pauseBtn" onclick="togglePause()">
+                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align: middle; margin-right: 4px;">
+                                    <rect x="6" y="4" width="4" height="16"></rect>
+                                    <rect x="14" y="4" width="4" height="16"></rect>
+                                </svg>
+                                暂停
+                            </button>
+                            <button class="btn btn-secondary" onclick="clearTerminal()">
+                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align: middle; margin-right: 4px;">
+                                    <polyline points="3 6 5 6 21 6"></polyline>
+                                    <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+                                </svg>
+                                清空
+                            </button>
+                        </div>
+                    </div>
+                    <div class="terminal-output-wrapper">
+                        <canvas class="terminal-canvas" id="terminalCanvas"></canvas>
+                        <div class="pause-indicator" id="pauseIndicator">接收已暂停</div>
+                    </div>
+                </div>
+
+                <div class="input-area">
+                <div class="input-toolbar">
+                    <div class="input-toolbar-left">
+                        <div class="input-group">
+                            <span style="font-size: 0.8rem; color: var(--text-secondary);">发送模式:</span>
+                            <div class="input-display-mode">
+                                <button class="mode-btn active" id="sendAsciiBtn" onclick="setSendMode('ascii')">ASCII</button>
+                                <button class="mode-btn" id="sendHexBtn" onclick="setSendMode('hex')">HEX</button>
+                            </div>
+                        </div>
+                        <label class="checkbox-label">
+                            <input type="checkbox" id="addNewline"> 添加换行
+                        </label>
+                        <div class="auto-send-group" style="margin-left: 10px;">
+                            <label class="checkbox-label" style="margin-right: 6px;">
+                                <input type="checkbox" id="autoSendEnabled"> 自动发送
+                            </label>
+                            <div class="auto-send-group" style="display: flex; align-items: center; gap: 4px;">
+                                <input type="number" class="form-control-xs" id="autoSendInterval" value="1000" min="100" max="60000">
+                                <span style="font-size: 0.75rem; color: var(--text-secondary);">ms</span>
+                            </div>
+                            <button class="mode-btn" id="autoSendBtn" onclick="toggleAutoSend()">启动</button>
+                        </div>
+                    </div>
+                </div>
+                <div class="input-row">
+                    <textarea class="form-control input-textarea" id="sendInput" placeholder="输入要发送的数据..."></textarea>
+                    <div class="input-buttons">
+                        <button class="btn btn-primary" onclick="sendData()">发送</button>
+                        <button class="btn btn-secondary" onclick="clearInput()">清空</button>
+                    </div>
+                </div>
+
+                </div>
+            </div>
+
+            <!-- Chart Tab -->
+            <div class="tab-content" id="chartTab">
+                <div class="chart-container">
+                    <div class="chart-toolbar">
+                        <button class="btn btn-secondary chart-btn" onclick="clearChart()">清空图表</button>
+                        <button class="btn btn-secondary chart-btn" onclick="toggleChart()" id="chartToggleBtn">暂停</button>
+                        <button class="btn btn-secondary chart-btn" onclick="toggleSeriesSettings()">参数显示</button>
+                        <button class="btn btn-secondary chart-btn" onclick="toggleChartSettings()">设置</button>
+                    </div>
+
+                    <!-- Chart Settings Panel -->
+                    <div class="chart-settings-panel" id="chartSettingsPanel">
+                        <div class="chart-settings-title">图表设置</div>
+
+                        <!-- Data Parsing -->
+                        <div class="chart-settings-group">
+                            <label class="chart-settings-label">数据分隔符</label>
+                            <select class="chart-settings-select" id="chartDelimiter" onchange="onDelimiterChange()">
+                                <option value=",">逗号 (,)</option>
+                                <option value=" ">空格</option>
+                                <option value="\t">制表符</option>
+                                <option value="custom">自定义</option>
+                            </select>
+                            <input type="text" class="chart-settings-input" id="customDelimiter" style="margin-top: 5px; display: none;" placeholder="输入自定义分隔符">
+                        </div>
+
+                        <div class="chart-settings-group">
+                            <label class="chart-settings-label">数据格式</label>
+                            <select class="chart-settings-select" id="chartDataFormat">
+                                <option value="csv">CSV (逗号分隔)</option>
+                                <option value="json">JSON</option>
+                            </select>
+                        </div>
+
+                        <!-- Display Settings -->
+                        <div class="chart-settings-group">
+                            <label class="chart-settings-label">数据点数量 (100-2000)</label>
+                            <input type="number" class="chart-settings-input" id="chartMaxPoints" value="500" min="100" max="2000">
+                        </div>
+
+                        <div class="chart-settings-group">
+                            <label class="chart-settings-label">Y轴范围</label>
+                            <select class="chart-settings-select" id="chartYAxisMode" onchange="onYAxisModeChange()">
+                                <option value="auto">自动缩放</option>
+                                <option value="fixed">固定范围</option>
+                            </select>
+                        </div>
+
+                        <div class="chart-settings-row" id="fixedYRangeInputs" style="display: none;">
+                            <div class="chart-settings-group">
+                                <label class="chart-settings-label">最小值</label>
+                                <input type="number" class="chart-settings-input" id="chartYMin" value="0">
+                            </div>
+                            <div class="chart-settings-group">
+                                <label class="chart-settings-label">最大值</label>
+                                <input type="number" class="chart-settings-input" id="chartYMax" value="100">
+                            </div>
+                        </div>
+
+                        <!-- Style Settings -->
+                        <div class="chart-settings-group">
+                            <label class="chart-settings-label">线条粗细</label>
+                            <input type="range" class="chart-settings-input" id="chartLineWidth" value="2" min="1" max="5">
+                        </div>
+
+                        <div class="chart-settings-group">
+                            <label class="chart-settings-checkbox">
+                                <input type="checkbox" id="chartShowGrid" checked>
+                                显示网格
+                            </label>
+                        </div>
+
+                        <div class="chart-settings-group">
+                            <label class="chart-settings-checkbox">
+                                <input type="checkbox" id="chartShowPoints" checked>
+                                显示数据点
+                            </label>
+                        </div>
+
+                        <div class="chart-settings-group">
+                            <label class="chart-settings-checkbox">
+                                <input type="checkbox" id="chartLimitFPS">
+                                限制刷新率 (30 FPS)
+                            </label>
+                        </div>
+
+                        <div class="chart-settings-group">
+                            <label class="chart-settings-checkbox">
+                                <input type="checkbox" id="chartShowAxisValues" checked>
+                                显示 X/Y 轴数值
+                            </label>
+                        </div>
+
+                        <div class="chart-settings-group">
+                            <label class="chart-settings-checkbox">
+                                <input type="checkbox" id="chartSmooth" onchange="onSmoothChange()">
+                                开启平滑
+                            </label>
+                        </div>
+
+                        <div class="chart-settings-group" id="smoothWindowGroup" style="display: none;">
+                            <label class="chart-settings-label">平滑窗口</label>
+                            <input type="number" class="chart-settings-input" id="chartSmoothWindow" value="10" min="2">
+                        </div>
+
+                        <!-- Apply Button -->
+                        <div class="chart-settings-group" style="margin-top: 20px; padding-top: 15px; border-top: 1px solid rgba(250, 249, 245, 0.08);">
+                            <button class="btn btn-primary" onclick="applyChartSettings()" style="width: 100%;">应用设置</button>
+                        </div>
+                    </div>
+
+                    <!-- Series Settings Panel -->
+                    <div class="chart-series-panel" id="chartSeriesPanel">
+                        <div class="chart-settings-title">参数显示</div>
+                        <div class="btn-group" style="gap: 8px; margin-bottom: 12px;">
+                            <button class="btn btn-secondary chart-btn" onclick="selectAllSeries(true)">全选</button>
+                            <button class="btn btn-secondary chart-btn" onclick="selectAllSeries(false)">全不选</button>
+                        </div>
+                        <div id="chartSeriesSettings">
+                            <!-- Dynamically populated with color and rename inputs -->
+                        </div>
+                        <div class="chart-settings-group" style="margin-top: 20px; padding-top: 15px; border-top: 1px solid rgba(250, 249, 245, 0.08);">
+                            <button class="btn btn-primary" onclick="applyChartSettings()" style="width: 100%;">应用设置</button>
+                        </div>
+                    </div>
+
+                    <canvas id="chartCanvas"></canvas>
+                </div>
+            </div>
+
+            <!-- File Transfer Tab -->
+            <div class="tab-content" id="fileTab">
+                <div class="file-transfer-container">
+                    <div class="file-transfer-toolbar">
+                        <div class="toolbar-group">
+                            <span class="toolbar-label">文件传输</span>
+                        </div>
+                    </div>
+                    <div class="file-transfer-body">
+                        <div class="file-drop-zone" id="fileDropZone" onclick="document.getElementById('fileInput').click()">
+                            <div style="display: flex; align-items: center; justify-content: center; gap: 8px;">
+                                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color: var(--muted);">
+                                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                                    <polyline points="14 2 14 8 20 8"></polyline>
+                                </svg>
+                                点击选择文件或拖拽文件到此处
+                            </div>
+                            <div style="font-size: 0.8rem; color: var(--muted); margin-top: 10px;">支持 XMODEM/YMODEM 协议（简化版）</div>
+                        </div>
+                        <input type="file" id="fileInput" class="file-input" onchange="handleFileSelect(event)">
+
+                        <div class="progress-bar" id="fileProgressBar" style="display: none;">
+                            <div class="progress-fill" id="fileProgressFill" style="width: 0%;">0%</div>
+                        </div>
+
+                        <div id="fileTransferInfo" class="file-transfer-info"></div>
+
+                        <div class="file-transfer-form">
+                            <div class="transfer-section-title">传输设置</div>
+                            <div class="form-group">
+                                <label>传输协议</label>
+                                <select class="form-control" id="transferProtocol">
+                                    <option value="simple">简单分包</option>
+                                    <option value="xmodem">XMODEM</option>
+                                    <option value="ymodem">YMODEM</option>
+                                </select>
+                            </div>
+                            <div class="form-group">
+                                <label>分包大小 (bytes)</label>
+                                <select class="form-control" id="packetSize">
+                                    <option value="128">128</option>
+                                    <option value="256">256</option>
+                                    <option value="512" selected>512</option>
+                                    <option value="1024">1024</option>
+                                </select>
+                            </div>
+                            <div class="form-group">
+                                <label>分包间隔 (ms)</label>
+                                <input type="number" class="form-control" id="packetInterval" value="50" min="10" max="1000">
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Toast Container -->
+    <div class="toast-container" id="toastContainer"></div>
+
+    <script>
+
+        // ============================================================
+        // WebGL 2.0 Infrastructure + Renderers
+        // ============================================================
+
+/**
+ * WebGL 2.0 Infrastructure Library
+ *
+ * Minimal but complete utility functions for WebGL 2.0 rendering.
+ * Pure JavaScript, no external dependencies.
+ */
+
+/**
+ * 创建并编译 shader
+ *
+ * @param {WebGL2RenderingContext} gl - WebGL 2.0 上下文
+ * @param {number} type - gl.VERTEX_SHADER 或 gl.FRAGMENT_SHADER
+ * @param {string} source - GLSL 源码
+ * @returns {WebGLShader|null} 编译好的 shader，失败返回 null
+ */
+function createShader(gl, type, source) {
+    const shader = gl.createShader(type);
+    if (!shader) {
+        console.error('Failed to create shader');
+        return null;
+    }
+
+    gl.shaderSource(shader, source);
+    gl.compileShader(shader);
+
+    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+        const info = gl.getShaderInfoLog(shader);
+        console.error('Shader compile error:', info);
+        gl.deleteShader(shader);
+        return null;
+    }
+
+    return shader;
+}
+
+/**
+ * 链接着色器程序
+ *
+ * @param {WebGL2RenderingContext} gl - WebGL 2.0 上下文
+ * @param {string} vsSource - 顶点着色器源码
+ * @param {string} fsSource - 片元着色器源码
+ * @returns {WebGLProgram|null} 链接好的 program，失败返回 null
+ */
+function createProgram(gl, vsSource, fsSource) {
+    const vs = createShader(gl, gl.VERTEX_SHADER, vsSource);
+    const fs = createShader(gl, gl.FRAGMENT_SHADER, fsSource);
+    if (!vs || !fs) {
+        if (vs) gl.deleteShader(vs);
+        if (fs) gl.deleteShader(fs);
+        return null;
+    }
+
+    const program = gl.createProgram();
+    if (!program) {
+        console.error('Failed to create program');
+        gl.deleteShader(vs);
+        gl.deleteShader(fs);
+        return null;
+    }
+
+    gl.attachShader(program, vs);
+    gl.attachShader(program, fs);
+    gl.linkProgram(program);
+
+    gl.deleteShader(vs);
+    gl.deleteShader(fs);
+
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+        const info = gl.getProgramInfoLog(program);
+        console.error('Program link error:', info);
+        gl.deleteProgram(program);
+        return null;
+    }
+
+    return program;
+}
+
+/**
+ * 创建 VBO 并上传数据
+ *
+ * @param {WebGL2RenderingContext} gl - WebGL 2.0 上下文
+ * @param {ArrayBufferView|ArrayBuffer} data - 顶点数据
+ * @param {number} [target=gl.ARRAY_BUFFER] - buffer 目标类型
+ * @param {number} [usage=gl.STATIC_DRAW] - 数据使用模式
+ * @returns {WebGLBuffer|null} 创建的 buffer，失败返回 null
+ */
+function createBuffer(gl, data, target = gl.ARRAY_BUFFER, usage = gl.STATIC_DRAW) {
+    const buffer = gl.createBuffer();
+    if (!buffer) {
+        console.error('Failed to create buffer');
+        return null;
+    }
+
+    gl.bindBuffer(target, buffer);
+    if (data !== null && data !== undefined) {
+        gl.bufferData(target, data, usage);
+    }
+    gl.bindBuffer(target, null);
+
+    return buffer;
+}
+
+/**
+ * 更新已有 buffer 的数据（用于增量更新）
+ *
+ * @param {WebGL2RenderingContext} gl - WebGL 2.0 上下文
+ * @param {WebGLBuffer} buffer - 要更新的 buffer
+ * @param {ArrayBufferView|ArrayBuffer} data - 新数据
+ * @param {number} [target=gl.ARRAY_BUFFER] - buffer 目标类型
+ * @param {number} [usage=gl.DYNAMIC_DRAW] - 数据使用模式
+ */
+function updateBuffer(gl, buffer, data, target = gl.ARRAY_BUFFER, usage = gl.DYNAMIC_DRAW) {
+    gl.bindBuffer(target, buffer);
+    gl.bufferData(target, data, usage);
+    gl.bindBuffer(target, null);
+}
+
+/**
+ * 创建并配置 VAO
+ *
+ * @param {WebGL2RenderingContext} gl - WebGL 2.0 上下文
+ * @param {WebGLBuffer} vbo - 顶点数据 buffer
+ * @param {Array<{location: number, size: number, type: number, normalized?: boolean, stride?: number, offset?: number}>} attributes - 属性配置数组
+ * @returns {WebGLVertexArrayObject|null} 创建的 VAO，失败返回 null
+ */
+function createVAO(gl, vbo, attributes) {
+    const vao = gl.createVertexArray();
+    if (!vao) {
+        console.error('Failed to create VAO');
+        return null;
+    }
+
+    gl.bindVertexArray(vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+
+    for (const attr of attributes) {
+        gl.enableVertexAttribArray(attr.location);
+        gl.vertexAttribPointer(
+            attr.location,
+            attr.size,
+            attr.type,
+            attr.normalized || false,
+            attr.stride || 0,
+            attr.offset || 0
+        );
+    }
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, null);
+    gl.bindVertexArray(null);
+
+    return vao;
+}
+
+/**
+ * 创建 2D 纹理
+ *
+ * @param {WebGL2RenderingContext} gl - WebGL 2.0 上下文
+ * @param {number} width - 纹理宽度
+ * @param {number} height - 纹理高度
+ * @param {ArrayBufferView|null} [data=null] - 像素数据
+ * @param {number} [format=gl.RGBA] - 像素格式
+ * @param {number} [type=gl.UNSIGNED_BYTE] - 像素数据类型
+ * @returns {WebGLTexture|null} 创建的 texture，失败返回 null
+ */
+function createTexture2D(gl, width, height, data = null, format = gl.RGBA, type = gl.UNSIGNED_BYTE) {
+    const texture = gl.createTexture();
+    if (!texture) {
+        console.error('Failed to create texture');
+        return null;
+    }
+
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.texImage2D(gl.TEXTURE_2D, 0, format, width, height, 0, format, type, data);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+
+    return texture;
+}
+
+/**
+ * 更新纹理子区域
+ *
+ * @param {WebGL2RenderingContext} gl - WebGL 2.0 上下文
+ * @param {WebGLTexture} texture - 目标纹理
+ * @param {number} x - 子区域左上角 X 坐标
+ * @param {number} y - 子区域左上角 Y 坐标
+ * @param {number} width - 子区域宽度
+ * @param {number} height - 子区域高度
+ * @param {ArrayBufferView} data - 像素数据
+ * @param {number} [format=gl.RGBA] - 像素格式
+ * @param {number} [type=gl.UNSIGNED_BYTE] - 像素数据类型
+ */
+function updateTextureSubImage(gl, texture, x, y, width, height, data, format = gl.RGBA, type = gl.UNSIGNED_BYTE) {
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, x, y, width, height, format, type, data);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+}
+
+/**
+ * 生成 3x3 正交投影矩阵（Float32Array，列主序）
+ * 用于 2D 渲染，将像素坐标映射到 NDC (-1 ~ 1)
+ *
+ * @param {number} left - 左边界（像素）
+ * @param {number} right - 右边界（像素）
+ * @param {number} bottom - 下边界（像素）
+ * @param {number} top - 上边界（像素）
+ * @returns {Float32Array} 3x3 正交投影矩阵
+ */
+function orthoMatrix(left, right, bottom, top) {
+    const lr = 1.0 / (left - right);
+    const bt = 1.0 / (bottom - top);
+
+    return new Float32Array([
+        -2.0 * lr,        0.0,              0.0,
+        0.0,              -2.0 * bt,        0.0,
+        (left + right) * lr, (bottom + top) * bt, 1.0
+    ]);
+}
+
+/**
+ * 3x3 矩阵乘法: out = a * b
+ * 矩阵以列主序 Float32Array 存储
+ *
+ * @param {Float32Array} out - 输出矩阵（可复用 a 或 b）
+ * @param {Float32Array} a - 左乘矩阵
+ * @param {Float32Array} b - 右乘矩阵
+ */
+function mat3Multiply(out, a, b) {
+    const a00 = a[0], a01 = a[1], a02 = a[2];
+    const a10 = a[3], a11 = a[4], a12 = a[5];
+    const a20 = a[6], a21 = a[7], a22 = a[8];
+
+    const b00 = b[0], b01 = b[1], b02 = b[2];
+    const b10 = b[3], b11 = b[4], b12 = b[5];
+    const b20 = b[6], b21 = b[7], b22 = b[8];
+
+    out[0] = a00 * b00 + a10 * b01 + a20 * b02;
+    out[1] = a01 * b00 + a11 * b01 + a21 * b02;
+    out[2] = a02 * b00 + a12 * b01 + a22 * b02;
+
+    out[3] = a00 * b10 + a10 * b11 + a20 * b12;
+    out[4] = a01 * b10 + a11 * b11 + a21 * b12;
+    out[5] = a02 * b10 + a12 * b11 + a22 * b12;
+
+    out[6] = a00 * b20 + a10 * b21 + a20 * b22;
+    out[7] = a01 * b20 + a11 * b21 + a21 * b22;
+    out[8] = a02 * b20 + a12 * b21 + a22 * b22;
+}
+
+/**
+ * 3x3 矩阵平移
+ * 计算 out = a * T，其中 T 为平移矩阵
+ *
+ * @param {Float32Array} out - 输出矩阵
+ * @param {Float32Array} a - 输入矩阵
+ * @param {number} x - X 方向平移量
+ * @param {number} y - Y 方向平移量
+ */
+function mat3Translate(out, a, x, y) {
+    const a00 = a[0], a01 = a[1], a02 = a[2];
+    const a10 = a[3], a11 = a[4], a12 = a[5];
+    const a20 = a[6], a21 = a[7], a22 = a[8];
+
+    out[0] = a00;
+    out[1] = a01;
+    out[2] = a02;
+
+    out[3] = a10;
+    out[4] = a11;
+    out[5] = a12;
+
+    out[6] = x * a00 + y * a10 + a20;
+    out[7] = x * a01 + y * a11 + a21;
+    out[8] = x * a02 + y * a12 + a22;
+}
+
+/**
+ * 3x3 矩阵缩放
+ * 计算 out = a * S，其中 S 为缩放矩阵
+ *
+ * @param {Float32Array} out - 输出矩阵
+ * @param {Float32Array} a - 输入矩阵
+ * @param {number} x - X 方向缩放因子
+ * @param {number} y - Y 方向缩放因子
+ */
+function mat3Scale(out, a, x, y) {
+    out[0] = a[0] * x;
+    out[1] = a[1] * x;
+    out[2] = a[2] * x;
+
+    out[3] = a[3] * y;
+    out[4] = a[4] * y;
+    out[5] = a[5] * y;
+
+    out[6] = a[6];
+    out[7] = a[7];
+    out[8] = a[8];
+}
+
+/**
+ * WebGL 上下文创建 + 能力检测
+ *
+ * @param {HTMLCanvasElement} canvas - canvas 元素
+ * @returns {{gl: WebGL2RenderingContext|null, success: boolean, error: string|null}} 检测结果对象
+ */
+function createWebGL2Context(canvas) {
+    if (!canvas || !(canvas instanceof HTMLCanvasElement)) {
+        return { gl: null, success: false, error: '无效的 canvas 元素' };
+    }
+
+    const gl = canvas.getContext('webgl2', {
+        alpha: false,
+        antialias: false,
+        premultipliedAlpha: false,
+        preserveDrawingBuffer: false
+    });
+
+    if (!gl) {
+        const hasWebGL = !!document.createElement('canvas').getContext('webgl');
+        if (hasWebGL) {
+            return {
+                gl: null,
+                success: false,
+                error: '浏览器支持 WebGL 1.0，但不支持 WebGL 2.0。请使用更新的浏览器。'
+            };
+        }
+        return {
+            gl: null,
+            success: false,
+            error: '浏览器不支持 WebGL。请检查硬件加速是否已开启，或使用支持的浏览器。'
+        };
+    }
+
+    // 确认是 WebGL2RenderingContext
+    if (!(gl instanceof WebGL2RenderingContext)) {
+        return {
+            gl: null,
+            success: false,
+            error: '获取到的上下文不是 WebGL 2.0，请检查浏览器设置。'
+        };
+    }
+
+    // 核心能力检测
+    const requiredFeatures = [
+        { param: gl.MAX_VERTEX_ATTRIBS, min: 4, name: '最大顶点属性数' },
+        { param: gl.MAX_TEXTURE_SIZE, min: 2048, name: '最大纹理尺寸' },
+        { param: gl.MAX_VERTEX_TEXTURE_IMAGE_UNITS, min: 0, name: '顶点纹理单元' },
+        { param: gl.MAX_TEXTURE_IMAGE_UNITS, min: 8, name: '片元纹理单元' }
+    ];
+
+    for (const feat of requiredFeatures) {
+        const value = gl.getParameter(feat.param);
+        if (value < feat.min) {
+            return {
+                gl: null,
+                success: false,
+                error: `GPU 能力不足: ${feat.name} = ${value} (最低要求 ${feat.min})`
+            };
+        }
+    }
+
+    // 检查 VAO 支持（WebGL 2.0 核心功能，理论上都支持）
+    if (typeof gl.createVertexArray !== 'function') {
+        return {
+            gl: null,
+            success: false,
+            error: 'WebGL 2.0 上下文缺少 VAO 支持，可能为兼容性上下文。'
+        };
+    }
+
+    // 检查 instancing 支持（WebGL 2.0 核心）
+    if (typeof gl.drawArraysInstanced !== 'function') {
+        return {
+            gl: null,
+            success: false,
+            error: 'WebGL 2.0 上下文缺少 Instancing 支持。'
+        };
+    }
+
+    return { gl, success: true, error: null };
+}
+
+function hexToRgbNormalized(hex) {
+    if (!hex || hex.length < 7) return [0.5, 0.5, 0.5];
+    return [
+        parseInt(hex.slice(1, 3), 16) / 255,
+        parseInt(hex.slice(3, 5), 16) / 255,
+        parseInt(hex.slice(5, 7), 16) / 255
+    ];
+}
+
+function hexToRGB(hex) {
+    const [r, g, b] = hexToRgbNormalized(hex);
+    return { r, g, b };
+}
+
+class ChartWebGLRenderer {
+    constructor(canvas, gl) {
+        this.canvas = canvas;
+        this.gl = gl;
+        this.series = {};
+        this.padding = 40;
+        this.dpr = 1;
+
+        this._initShaders();
+        this._initBuffers();
+        this._initTextOverlay();
+
+        gl.clearColor(0.969, 0.965, 0.957, 1.0);
+
+        // Performance caches
+        this._boundsCache = { dirty: true, hasData: false, minX: 0, maxX: 0, minY: 0, maxY: 0 };
+        this._textDirty = true;
+        this._smoothCache = { dirty: true, window: 0, enabled: false, data: {} };
+        this._maxPoints = 2000;
+        this._lineStripBuffer = new Float32Array(this._maxPoints * 22);
+        this._pointBuffer = new Float32Array(this._maxPoints * 6);
+        this._lineSegBuffer = new Float32Array(128 * 66); // 128 segments max (grid + axis)
+    }
+
+    _initShaders() {
+        const gl = this.gl;
+
+        const lineVS = `#version 300 es
+        precision highp float;
+        layout(location = 0) in vec2 a_position;
+        layout(location = 1) in vec2 a_prev;
+        layout(location = 2) in vec2 a_next;
+        layout(location = 3) in float a_side;
+        layout(location = 4) in vec4 a_color;
+        uniform vec2 u_dataMin;
+        uniform vec2 u_scale;
+        uniform vec2 u_offset;
+        uniform vec2 u_canvasSize;
+        uniform float u_lineWidth;
+        out vec4 v_color;
+        void main() {
+            vec2 pixelPos = (a_position - u_dataMin) * u_scale + u_offset;
+            vec2 pixelPrev = (a_prev - u_dataMin) * u_scale + u_offset;
+            vec2 pixelNext = (a_next - u_dataMin) * u_scale + u_offset;
+            vec2 tangent = pixelNext - pixelPrev;
+            float len = length(tangent);
+            if (len < 0.0001) {
+                tangent = vec2(1.0, 0.0);
+            } else {
+                tangent = tangent / len;
+            }
+            vec2 normal = vec2(-tangent.y, tangent.x);
+            vec2 finalPixel = pixelPos + normal * a_side * u_lineWidth * 0.5;
+            gl_Position = vec4(
+                finalPixel.x / u_canvasSize.x * 2.0 - 1.0,
+                1.0 - finalPixel.y / u_canvasSize.y * 2.0,
+                0.0,
+                1.0
+            );
+            v_color = a_color;
+        }`;
+
+        const lineFS = `#version 300 es
+        precision highp float;
+        in vec4 v_color;
+        out vec4 outColor;
+        void main() {
+            outColor = v_color;
+        }`;
+
+        const pointVS = `#version 300 es
+        precision highp float;
+        layout(location = 0) in vec2 a_position;
+        layout(location = 1) in vec4 a_color;
+        uniform vec2 u_dataMin;
+        uniform vec2 u_scale;
+        uniform vec2 u_offset;
+        uniform vec2 u_canvasSize;
+        uniform float u_pointSize;
+        out vec4 v_color;
+        void main() {
+            vec2 pixelPos = (a_position - u_dataMin) * u_scale + u_offset;
+            gl_Position = vec4(
+                pixelPos.x / u_canvasSize.x * 2.0 - 1.0,
+                1.0 - pixelPos.y / u_canvasSize.y * 2.0,
+                0.0,
+                1.0
+            );
+            gl_PointSize = u_pointSize;
+            v_color = a_color;
+        }`;
+
+        const pointFS = `#version 300 es
+        precision highp float;
+        in vec4 v_color;
+        out vec4 outColor;
+        void main() {
+            vec2 coord = gl_PointCoord - vec2(0.5);
+            if (length(coord) > 0.5) discard;
+            outColor = v_color;
+        }`;
+
+        const textVS = `#version 300 es
+        precision highp float;
+        layout(location = 0) in vec2 a_position;
+        layout(location = 1) in vec2 a_texcoord;
+        out vec2 v_texcoord;
+        void main() {
+            gl_Position = vec4(a_position * 2.0 - 1.0, 0.0, 1.0);
+            v_texcoord = a_texcoord;
+        }`;
+
+        const textFS = `#version 300 es
+        precision highp float;
+        in vec2 v_texcoord;
+        uniform sampler2D u_texture;
+        out vec4 outColor;
+        void main() {
+            outColor = texture(u_texture, v_texcoord);
+        }`;
+
+        this.lineProgram = createProgram(gl, lineVS, lineFS);
+        this.pointProgram = createProgram(gl, pointVS, pointFS);
+        this.textProgram = createProgram(gl, textVS, textFS);
+
+        this.lineUniforms = {
+            dataMin: gl.getUniformLocation(this.lineProgram, 'u_dataMin'),
+            scale: gl.getUniformLocation(this.lineProgram, 'u_scale'),
+            offset: gl.getUniformLocation(this.lineProgram, 'u_offset'),
+            canvasSize: gl.getUniformLocation(this.lineProgram, 'u_canvasSize'),
+            lineWidth: gl.getUniformLocation(this.lineProgram, 'u_lineWidth')
+        };
+        this.pointUniforms = {
+            dataMin: gl.getUniformLocation(this.pointProgram, 'u_dataMin'),
+            scale: gl.getUniformLocation(this.pointProgram, 'u_scale'),
+            offset: gl.getUniformLocation(this.pointProgram, 'u_offset'),
+            canvasSize: gl.getUniformLocation(this.pointProgram, 'u_canvasSize'),
+            pointSize: gl.getUniformLocation(this.pointProgram, 'u_pointSize')
+        };
+        this.textUniforms = {
+            texture: gl.getUniformLocation(this.textProgram, 'u_texture')
+        };
+    }
+
+    _initBuffers() {
+        const gl = this.gl;
+
+        this.lineVBO = createBuffer(gl, new Float32Array(4), gl.ARRAY_BUFFER, gl.DYNAMIC_DRAW);
+        this.lineVAO = gl.createVertexArray();
+        gl.bindVertexArray(this.lineVAO);
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.lineVBO);
+        gl.enableVertexAttribArray(0);
+        gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 44, 0);
+        gl.enableVertexAttribArray(1);
+        gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 44, 8);
+        gl.enableVertexAttribArray(2);
+        gl.vertexAttribPointer(2, 2, gl.FLOAT, false, 44, 16);
+        gl.enableVertexAttribArray(3);
+        gl.vertexAttribPointer(3, 1, gl.FLOAT, false, 44, 24);
+        gl.enableVertexAttribArray(4);
+        gl.vertexAttribPointer(4, 4, gl.FLOAT, false, 44, 28);
+        gl.bindVertexArray(null);
+
+        this.pointVBO = createBuffer(gl, new Float32Array(4), gl.ARRAY_BUFFER, gl.DYNAMIC_DRAW);
+        this.pointVAO = gl.createVertexArray();
+        gl.bindVertexArray(this.pointVAO);
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.pointVBO);
+        gl.enableVertexAttribArray(0);
+        gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 24, 0);
+        gl.enableVertexAttribArray(1);
+        gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 24, 8);
+        gl.bindVertexArray(null);
+
+        const quadData = new Float32Array([
+            0, 0, 0, 0,
+            1, 0, 1, 0,
+            0, 1, 0, 1,
+            1, 1, 1, 1
+        ]);
+        this.textVBO = createBuffer(gl, quadData, gl.ARRAY_BUFFER, gl.STATIC_DRAW);
+        this.textVAO = createVAO(gl, this.textVBO, [
+            { location: 0, size: 2, type: gl.FLOAT, stride: 16, offset: 0 },
+            { location: 1, size: 2, type: gl.FLOAT, stride: 16, offset: 8 }
+        ]);
+    }
+
+    _initTextOverlay() {
+        const gl = this.gl;
+        this.textCanvas = document.createElement('canvas');
+        this.textCtx = this.textCanvas.getContext('2d', { alpha: true });
+        this.textTexture = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, this.textTexture);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    }
+
+    setSize(width, height, dpr) {
+        this.canvas.width = width;
+        this.canvas.height = height;
+        this.dpr = dpr || 1;
+        this._textDirty = true;
+    }
+
+    addPoint(seriesName, point, color) {
+        if (!this.series[seriesName]) {
+            this.series[seriesName] = { points: [], color: color || '#5db8a6' };
+        }
+        this.series[seriesName].points.push(point);
+        if (color) {
+            this.series[seriesName].color = color;
+        }
+        this._boundsCache.dirty = true;
+        this._textDirty = true;
+        this._smoothCache.dirty = true;
+    }
+
+    clear() {
+        this.series = {};
+        this._boundsCache.dirty = true;
+        this._textDirty = true;
+        this._smoothCache.dirty = true;
+    }
+
+    _smoothPoints(points, window) {
+        if (!window || window < 2 || points.length < 2) return points;
+        const n = points.length;
+        const smoothed = new Array(n);
+
+        // Prefix sums for O(1) range average queries
+        const prefix = new Float64Array(n + 1);
+        for (let i = 0; i < n; i++) {
+            prefix[i + 1] = prefix[i] + points[i].y;
+        }
+
+        const half = Math.floor(window / 2);
+        for (let i = 0; i < n; i++) {
+            const start = Math.max(0, i - half);
+            const end = Math.min(n, i + half + 1);
+            const count = end - start;
+            const sum = prefix[end] - prefix[start];
+            smoothed[i] = { x: points[i].x, y: sum / count };
+        }
+        return smoothed;
+    }
+
+    render(settings) {
+        const gl = this.gl;
+        const pixelWidth = this.canvas.width;
+        const pixelHeight = this.canvas.height;
+        const dpr = this.dpr || 1;
+        const width = pixelWidth / dpr;
+        const height = pixelHeight / dpr;
+        const padding = this.padding;
+
+        if (width <= 0 || height <= 0) return;
+
+        gl.viewport(0, 0, pixelWidth, pixelHeight);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+
+        const seriesEntries = Object.entries(this.series).filter(([, s]) => s.points.length > 0);
+        let hasData = false;
+        let minX = 0, maxX = 0, minY = 0, maxY = 0;
+
+        if (this._boundsCache.dirty) {
+            let cminX = Infinity, cmaxX = -Infinity, cminY = Infinity, cmaxY = -Infinity;
+            for (const [, s] of seriesEntries) {
+                if (s.points.length === 0) continue;
+                hasData = true;
+                for (const p of s.points) {
+                    cminX = Math.min(cminX, p.x);
+                    cmaxX = Math.max(cmaxX, p.x);
+                    cminY = Math.min(cminY, p.y);
+                    cmaxY = Math.max(cmaxY, p.y);
+                }
+            }
+            this._boundsCache.hasData = hasData;
+            this._boundsCache.minX = cminX;
+            this._boundsCache.maxX = cmaxX;
+            this._boundsCache.minY = cminY;
+            this._boundsCache.maxY = cmaxY;
+            this._boundsCache.dirty = false;
+        }
+
+        hasData = this._boundsCache.hasData;
+        minX = this._boundsCache.minX;
+        maxX = this._boundsCache.maxX;
+        minY = this._boundsCache.minY;
+        maxY = this._boundsCache.maxY;
+
+        if (!hasData) {
+            if (this._textDirty) {
+                this._updateTextOverlay(settings, width, height, padding, 0, 0, 0, 0, 0, 0);
+                this._textDirty = false;
+            }
+            this._drawTextOverlay();
+            return;
+        }
+
+        if (settings.yAxisMode === 'fixed') {
+            minY = settings.yMin;
+            maxY = settings.yMax;
+        } else if (minY === maxY) {
+            minY -= 1;
+            maxY += 1;
+        }
+
+        if (minX === maxX) {
+            minX -= 1000;
+            maxX += 1000;
+        }
+
+        const chartWidth = width - 2 * padding;
+        const chartHeight = height - 2 * padding;
+
+        const dataMin = [minX, minY];
+        const scale = [chartWidth / (maxX - minX), -chartHeight / (maxY - minY)];
+        const offset = [padding, padding + chartHeight];
+        const canvasSize = [width, height];
+
+        // Set shared line program uniforms once
+        gl.useProgram(this.lineProgram);
+        gl.uniform2fv(this.lineUniforms.dataMin, [0, 0]);
+        gl.uniform2fv(this.lineUniforms.scale, scale);
+        gl.uniform2fv(this.lineUniforms.offset, offset);
+        gl.uniform2fv(this.lineUniforms.canvasSize, canvasSize);
+
+        if (settings.showGrid) {
+            const gridColor = '#e6dfd8';
+            const gridSegments = [];
+            for (let i = 0; i <= 5; i++) {
+                const y = minY + (1.0 - i / 5.0) * (maxY - minY);
+                gridSegments.push({ x: minX, y: y }, { x: maxX, y: y });
+            }
+            this._drawLineSegments(gridSegments, gridColor, 1.0, dataMin);
+        }
+
+        const axisColor = '#6c6a64';
+        const axisSegments = [
+            { x: minX, y: maxY }, { x: minX, y: minY },
+            { x: minX, y: minY }, { x: maxX, y: minY }
+        ];
+        this._drawLineSegments(axisSegments, axisColor, 2.0, dataMin);
+
+        // Update smooth cache if needed
+        if (settings.smooth && settings.smoothWindow >= 2) {
+            if (this._smoothCache.dirty ||
+                this._smoothCache.window !== settings.smoothWindow ||
+                !this._smoothCache.enabled) {
+                this._smoothCache.data = {};
+                for (const [name, s] of seriesEntries) {
+                    this._smoothCache.data[name] = this._smoothPoints(s.points, settings.smoothWindow);
+                }
+                this._smoothCache.dirty = false;
+                this._smoothCache.window = settings.smoothWindow;
+                this._smoothCache.enabled = true;
+            }
+        } else if (this._smoothCache.enabled) {
+            this._smoothCache.enabled = false;
+        }
+
+        const lineWidth = (settings.lineWidth || 2) * dpr;
+        for (const [name, s] of seriesEntries) {
+            if (settings.seriesEnabled?.[name] === false) continue;
+            if (s.points.length < 2) continue;
+            const color = settings.seriesColors?.[name] || s.color || '#5db8a6';
+            const pointsToDraw = (settings.smooth && settings.smoothWindow >= 2 && this._smoothCache.data[name])
+                ? this._smoothCache.data[name]
+                : s.points;
+            this._drawLineStrip(pointsToDraw, color, lineWidth, dataMin);
+        }
+
+        if (settings.showPoints) {
+            for (const [name, s] of seriesEntries) {
+                if (settings.seriesEnabled?.[name] === false) continue;
+                if (s.points.length < 1) continue;
+                const color = settings.seriesColors?.[name] || s.color || '#5db8a6';
+                const pointsToDraw = (settings.smooth && settings.smoothWindow >= 2 && this._smoothCache.data[name])
+                    ? this._smoothCache.data[name]
+                    : s.points;
+                this._drawPoints(pointsToDraw, color, dataMin, scale, offset, canvasSize, dpr);
+            }
+        }
+
+        if (this._textDirty) {
+            this._updateTextOverlay(settings, width, height, padding, chartWidth, chartHeight, minX, maxX, minY, maxY);
+            this._textDirty = false;
+        }
+        this._drawTextOverlay();
+    }
+
+    _drawLineSegments(segments, color, lineWidth, dataMin) {
+        if (segments.length < 2) return;
+        const gl = this.gl;
+        const [r, g, b] = hexToRgbNormalized(color);
+        const [dx, dy] = dataMin;
+
+        const segmentCount = Math.floor(segments.length / 2);
+        const maxVerts = segmentCount * 66;
+        if (maxVerts > this._lineSegBuffer.length) {
+            this._lineSegBuffer = new Float32Array(maxVerts);
+        }
+        const vertices = this._lineSegBuffer;
+        let idx = 0;
+        for (let i = 0; i < segments.length; i += 2) {
+            const p1 = segments[i];
+            const p2 = segments[i + 1];
+            if (!p1 || !p2) continue;
+            const p1x = p1.x - dx, p1y = p1.y - dy;
+            const p2x = p2.x - dx, p2y = p2.y - dy;
+
+            vertices[idx++] = p1x; vertices[idx++] = p1y; vertices[idx++] = p1x; vertices[idx++] = p1y; vertices[idx++] = p2x; vertices[idx++] = p2y; vertices[idx++] = -1.0; vertices[idx++] = r; vertices[idx++] = g; vertices[idx++] = b; vertices[idx++] = 1.0;
+            vertices[idx++] = p1x; vertices[idx++] = p1y; vertices[idx++] = p1x; vertices[idx++] = p1y; vertices[idx++] = p2x; vertices[idx++] = p2y; vertices[idx++] =  1.0; vertices[idx++] = r; vertices[idx++] = g; vertices[idx++] = b; vertices[idx++] = 1.0;
+            vertices[idx++] = p2x; vertices[idx++] = p2y; vertices[idx++] = p1x; vertices[idx++] = p1y; vertices[idx++] = p2x; vertices[idx++] = p2y; vertices[idx++] = -1.0; vertices[idx++] = r; vertices[idx++] = g; vertices[idx++] = b; vertices[idx++] = 1.0;
+            vertices[idx++] = p1x; vertices[idx++] = p1y; vertices[idx++] = p1x; vertices[idx++] = p1y; vertices[idx++] = p2x; vertices[idx++] = p2y; vertices[idx++] =  1.0; vertices[idx++] = r; vertices[idx++] = g; vertices[idx++] = b; vertices[idx++] = 1.0;
+            vertices[idx++] = p2x; vertices[idx++] = p2y; vertices[idx++] = p1x; vertices[idx++] = p1y; vertices[idx++] = p2x; vertices[idx++] = p2y; vertices[idx++] =  1.0; vertices[idx++] = r; vertices[idx++] = g; vertices[idx++] = b; vertices[idx++] = 1.0;
+            vertices[idx++] = p2x; vertices[idx++] = p2y; vertices[idx++] = p1x; vertices[idx++] = p1y; vertices[idx++] = p2x; vertices[idx++] = p2y; vertices[idx++] = -1.0; vertices[idx++] = r; vertices[idx++] = g; vertices[idx++] = b; vertices[idx++] = 1.0;
+        }
+
+        if (idx === 0) return;
+
+        gl.uniform1f(this.lineUniforms.lineWidth, lineWidth);
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.lineVBO);
+        gl.bufferData(gl.ARRAY_BUFFER, vertices.subarray(0, idx), gl.DYNAMIC_DRAW);
+        gl.bindVertexArray(this.lineVAO);
+        gl.drawArrays(gl.TRIANGLES, 0, idx / 11);
+    }
+
+    _drawLineStrip(points, color, lineWidth, dataMin) {
+        if (points.length < 2) return;
+        const gl = this.gl;
+        const [r, g, b] = hexToRgbNormalized(color);
+        const [dx, dy] = dataMin;
+
+        const n = points.length;
+        const maxVerts = n * 22;
+        if (maxVerts > this._lineStripBuffer.length) {
+            this._lineStripBuffer = new Float32Array(maxVerts);
+        }
+        const vertices = this._lineStripBuffer;
+        let idx = 0;
+        for (let i = 0; i < n; i++) {
+            const p = points[i];
+            const prev = i > 0 ? points[i - 1] : p;
+            const next = i < n - 1 ? points[i + 1] : p;
+            const px = p.x - dx, py = p.y - dy;
+            const prevx = prev.x - dx, prevy = prev.y - dy;
+            const nextx = next.x - dx, nexty = next.y - dy;
+
+            vertices[idx++] = px; vertices[idx++] = py; vertices[idx++] = prevx; vertices[idx++] = prevy; vertices[idx++] = nextx; vertices[idx++] = nexty; vertices[idx++] = -1.0; vertices[idx++] = r; vertices[idx++] = g; vertices[idx++] = b; vertices[idx++] = 1.0;
+            vertices[idx++] = px; vertices[idx++] = py; vertices[idx++] = prevx; vertices[idx++] = prevy; vertices[idx++] = nextx; vertices[idx++] = nexty; vertices[idx++] =  1.0; vertices[idx++] = r; vertices[idx++] = g; vertices[idx++] = b; vertices[idx++] = 1.0;
+        }
+
+        gl.uniform1f(this.lineUniforms.lineWidth, lineWidth);
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.lineVBO);
+        gl.bufferData(gl.ARRAY_BUFFER, vertices.subarray(0, idx), gl.DYNAMIC_DRAW);
+        gl.bindVertexArray(this.lineVAO);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, n * 2);
+    }
+
+    _drawPoints(points, color, dataMin, scale, offset, canvasSize, dpr) {
+        if (points.length === 0) return;
+        const gl = this.gl;
+        const [r, g, b] = hexToRgbNormalized(color);
+        const [dx, dy] = dataMin;
+
+        const n = points.length;
+        const maxVerts = n * 6;
+        if (maxVerts > this._pointBuffer.length) {
+            this._pointBuffer = new Float32Array(maxVerts);
+        }
+        const vertices = this._pointBuffer;
+        let idx = 0;
+        for (const p of points) {
+            vertices[idx++] = p.x - dx;
+            vertices[idx++] = p.y - dy;
+            vertices[idx++] = r;
+            vertices[idx++] = g;
+            vertices[idx++] = b;
+            vertices[idx++] = 1.0;
+        }
+
+        gl.useProgram(this.pointProgram);
+        gl.uniform2fv(this.pointUniforms.dataMin, [0, 0]);
+        gl.uniform2fv(this.pointUniforms.scale, scale);
+        gl.uniform2fv(this.pointUniforms.offset, offset);
+        gl.uniform2fv(this.pointUniforms.canvasSize, canvasSize);
+        gl.uniform1f(this.pointUniforms.pointSize, 6.0 * (dpr || 1));
+
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.pointVBO);
+        gl.bufferData(gl.ARRAY_BUFFER, vertices.subarray(0, idx), gl.DYNAMIC_DRAW);
+        gl.bindVertexArray(this.pointVAO);
+        gl.drawArrays(gl.POINTS, 0, n);
+    }
+
+    _updateTextOverlay(settings, width, height, padding, chartWidth, chartHeight, minX, maxX, minY, maxY) {
+        const dpr = this.dpr || 1;
+        const canvas = this.textCanvas;
+        const pixelW = Math.floor(width * dpr);
+        const pixelH = Math.floor(height * dpr);
+        if (canvas.width !== pixelW) canvas.width = pixelW;
+        if (canvas.height !== pixelH) canvas.height = pixelH;
+
+        const ctx = this.textCtx;
+        ctx.clearRect(0, 0, pixelW, pixelH);
+
+        const seriesEntries = Object.entries(this.series).filter(([, s]) => s.points.length > 0);
+
+        if (settings.showAxisValues && chartWidth > 0 && chartHeight > 0) {
+            ctx.fillStyle = '#6c6a64';
+            ctx.font = `${Math.round(10 * dpr)}px JetBrains Mono, Consolas, monospace`;
+            ctx.textAlign = 'right';
+            ctx.textBaseline = 'middle';
+
+            for (let i = 0; i <= 5; i++) {
+                const y = (padding + (chartHeight / 5) * i) * dpr;
+                let value = maxY - ((maxY - minY) / 5) * i;
+                if (Math.abs(value) < 1e-10) value = 0;
+                ctx.fillText(value.toFixed(1), (padding - 5) * dpr, y);
+            }
+
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'top';
+            const timeRange = maxX - minX;
+            for (let i = 0; i <= 5; i++) {
+                const x = (padding + (chartWidth / 5) * i) * dpr;
+                let value = (timeRange / 5) * i / 1000;
+                if (Math.abs(value) < 1e-10) value = 0;
+                ctx.fillText(value.toFixed(1) + 's', x, (height - padding + 5) * dpr);
+            }
+        }
+
+        if (seriesEntries.length > 0) {
+            let legendY = (padding + 16) * dpr;
+            const legendX = (width - padding - 120) * dpr;
+
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'middle';
+            ctx.font = `${Math.round(11 * dpr)}px Consolas`;
+
+            for (const [key, s] of seriesEntries) {
+                if (settings.seriesEnabled?.[key] === false) continue;
+                const displayName = settings.seriesNames?.[key] || key;
+                const color = settings.seriesColors?.[key] || s.color || '#5db8a6';
+
+                ctx.fillStyle = color;
+                ctx.fillRect(legendX, legendY - 6 * dpr, 12 * dpr, 12 * dpr);
+
+                ctx.fillStyle = '#3d3d3a';
+                ctx.fillText(displayName, legendX + 18 * dpr, legendY);
+
+                legendY += 18 * dpr;
+            }
+        }
+
+        const gl = this.gl;
+        gl.bindTexture(gl.TEXTURE_2D, this.textTexture);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, canvas);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    }
+
+    _drawTextOverlay() {
+        const gl = this.gl;
+        gl.useProgram(this.textProgram);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, this.textTexture);
+        gl.uniform1i(this.textUniforms.texture, 0);
+        gl.bindVertexArray(this.textVAO);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    }
+}
+
+class FontAtlas {
+    /**
+     * @param {WebGL2RenderingContext} gl
+     * @param {string} font - CSS font string, e.g. "14px 'JetBrains Mono', monospace"
+     * @param {number} dpr - devicePixelRatio
+     */
+    constructor(gl, font, dpr = 1) {
+        this.gl = gl;
+        this.font = font;
+        this.dpr = dpr;
+        this.glyphs = new Map();
+        this.texture = gl.createTexture();
+
+        // Parse font size
+        const sizeMatch = font.match(/(\d+(?:\.\d+)?)px/);
+        this.fontSize = sizeMatch ? parseFloat(sizeMatch[1]) : 14;
+        this.renderFontSize = this.fontSize * dpr;
+
+        // Atlas configuration
+        this.atlasSize = 2048;
+        this.canvas = document.createElement('canvas');
+        this.canvas.width = this.atlasSize;
+        this.canvas.height = this.atlasSize;
+        this.ctx = this.canvas.getContext('2d', { alpha: true });
+
+        // Setup context
+        this.ctx.font = this.font.replace(/(\d+(?:\.\d+)?)px/, `${this.renderFontSize}px`);
+        this.ctx.textBaseline = 'alphabetic';
+        this.ctx.textAlign = 'left';
+        this.ctx.fillStyle = '#faf9f5';
+
+        // Measure glyphs and determine cell size
+        this._measureGlyphs();
+
+        // Pack static glyphs and upload
+        this._packAndRender();
+        this._uploadTexture();
+    }
+
+    _getAllChars() {
+        const chars = [];
+        for (let i = 32; i <= 126; i++) {
+            chars.push(String.fromCharCode(i));
+        }
+        const special = ['→', '←', '✗', '*', '│', '─', '┌', '┐', '└', '┘'];
+        chars.push(...special);
+        return chars;
+    }
+
+    _measureGlyphs() {
+        const chars = this._getAllChars();
+        this.charMetrics = new Map();
+        this.maxWidth = 0;
+        this.maxHeight = 0;
+        this.maxAscent = 0;
+
+        for (const char of chars) {
+            const metrics = this.ctx.measureText(char);
+            const width = Math.ceil(metrics.width);
+            // Use font bounding box if available for better accuracy
+            const ascent = metrics.fontBoundingBoxAscent || this.renderFontSize * 0.8;
+            const descent = metrics.fontBoundingBoxDescent || this.renderFontSize * 0.2;
+            const height = Math.ceil(ascent + descent);
+
+            this.charMetrics.set(char, {
+                width,
+                height,
+                ascent: Math.ceil(ascent),
+                descent: Math.ceil(descent)
+            });
+
+            this.maxWidth = Math.max(this.maxWidth, width);
+            this.maxHeight = Math.max(this.maxHeight, height);
+            this.maxAscent = Math.max(this.maxAscent, Math.ceil(ascent));
+        }
+
+        // Padding to prevent texture bleeding under LINEAR filtering
+        this.pad = 2;
+        this.cellWidth = this.maxWidth + this.pad * 2;
+        this.cellHeight = this.maxHeight + this.pad * 2;
+    }
+
+    _packAndRender() {
+        const chars = this._getAllChars();
+        const cols = Math.floor(this.atlasSize / this.cellWidth);
+        const rows = Math.floor(this.atlasSize / this.cellHeight);
+        const maxStaticChars = Math.floor(cols * rows * 0.8); // Reserve 20% for dynamic
+
+        this.ctx.clearRect(0, 0, this.atlasSize, this.atlasSize);
+
+        let x = 0;
+        let y = 0;
+        let count = 0;
+
+        for (const char of chars) {
+            if (count >= maxStaticChars) break;
+            const metric = this.charMetrics.get(char);
+            if (!metric) continue;
+
+            const cellX = x;
+            const cellY = y;
+
+            // Draw at fixed baseline within cell so all chars align
+            const drawX = cellX + this.pad;
+            const drawY = cellY + this.pad + this.maxAscent;
+            this.ctx.fillText(char, drawX, drawY);
+
+            // Compute actual bounding box relative to cell top-left
+            const actualTop = this.pad + (this.maxAscent - metric.ascent);
+            const actualHeight = metric.height;
+            const actualWidth = metric.width;
+
+            this.glyphs.set(char, {
+                uvX: (cellX + this.pad) / this.atlasSize,
+                uvY: (cellY + actualTop) / this.atlasSize,
+                uvW: actualWidth / this.atlasSize,
+                uvH: actualHeight / this.atlasSize,
+                width: actualWidth / this.dpr,
+                height: actualHeight / this.dpr,
+                advance: actualWidth / this.dpr,
+                bearingX: 0,
+                bearingY: metric.ascent / this.dpr
+            });
+
+            x += this.cellWidth;
+            if (x + this.cellWidth > this.atlasSize) {
+                x = 0;
+                y += this.cellHeight;
+            }
+            count++;
+        }
+
+        // Dynamic glyph region
+        this.dynamicX = x;
+        this.dynamicY = y;
+        this.dynamicCols = Math.floor((this.atlasSize - x) / this.cellWidth);
+        if (this.dynamicCols <= 0) {
+            this.dynamicX = 0;
+            this.dynamicY = y + this.cellHeight;
+            this.dynamicCols = cols;
+        }
+        this.dynamicIndex = 0;
+        this.dynamicMax = Math.max(0, Math.floor(cols * rows * 0.2));
+    }
+
+    _uploadTexture() {
+        const gl = this.gl;
+        gl.bindTexture(gl.TEXTURE_2D, this.texture);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, this.canvas);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    }
+
+    getGlyph(char) {
+        return this.glyphs.get(char) || null;
+    }
+
+    addDynamicGlyph(char) {
+        if (this.glyphs.has(char)) return true;
+        if (this.dynamicIndex >= this.dynamicMax) return false;
+
+        // Restore context state (needed because canvas context may be shared conceptually)
+        this.ctx.font = this.font.replace(/(\d+(?:\.\d+)?)px/, `${this.renderFontSize}px`);
+        this.ctx.textBaseline = 'alphabetic';
+        this.ctx.textAlign = 'left';
+        this.ctx.fillStyle = '#faf9f5';
+
+        const metrics = this.ctx.measureText(char);
+        const width = Math.ceil(metrics.width);
+        const ascent = metrics.fontBoundingBoxAscent || this.renderFontSize * 0.8;
+        const descent = metrics.fontBoundingBoxDescent || this.renderFontSize * 0.2;
+        const height = Math.ceil(ascent + descent);
+
+        // Reject if it doesn't fit in a single cell
+        if (width > this.cellWidth - this.pad * 2 || height > this.cellHeight - this.pad * 2) {
+            return false;
+        }
+
+        const col = this.dynamicIndex % this.dynamicCols;
+        const row = Math.floor(this.dynamicIndex / this.dynamicCols);
+        const cellX = this.dynamicX + col * this.cellWidth;
+        const cellY = this.dynamicY + row * this.cellHeight;
+
+        const drawX = cellX + this.pad;
+        const drawY = cellY + this.pad + this.maxAscent;
+        this.ctx.fillText(char, drawX, drawY);
+
+        const actualTop = this.pad + (this.maxAscent - Math.ceil(ascent));
+        const actualHeight = height;
+        const actualWidth = width;
+
+        this.glyphs.set(char, {
+            uvX: (cellX + this.pad) / this.atlasSize,
+            uvY: (cellY + actualTop) / this.atlasSize,
+            uvW: actualWidth / this.atlasSize,
+            uvH: actualHeight / this.atlasSize,
+            width: actualWidth / this.dpr,
+            height: actualHeight / this.dpr,
+            advance: actualWidth / this.dpr,
+            bearingX: 0,
+            bearingY: ascent / this.dpr
+        });
+
+        this.dynamicIndex++;
+
+        // Update texture region
+        const gl = this.gl;
+        gl.bindTexture(gl.TEXTURE_2D, this.texture);
+        const imageData = this.ctx.getImageData(cellX, cellY, this.cellWidth, this.cellHeight);
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, cellX, cellY, this.cellWidth, this.cellHeight, gl.RGBA, gl.UNSIGNED_BYTE, imageData);
+
+        return true;
+    }
+
+    getTexture() {
+        return this.texture;
+    }
+}
+
+// ============================================================
+// TerminalWebGLRenderer
+// ============================================================
+
+const BAR_VERTEX_SHADER = `#version 300 es
+precision highp float;
+
+layout(location = 0) in vec2 a_position;
+layout(location = 1) in vec4 a_color;
+
+uniform vec2 u_resolution;
+uniform vec2 u_scrollOffset;
+
+out vec4 v_color;
+
+void main() {
+    vec2 pos = a_position - u_scrollOffset;
+    vec2 ndc = vec2(
+        pos.x / u_resolution.x * 2.0 - 1.0,
+        1.0 - pos.y / u_resolution.y * 2.0
+    );
+    gl_Position = vec4(ndc, 0.0, 1.0);
+    v_color = a_color;
+}
+`;
+
+const BAR_FRAGMENT_SHADER = `#version 300 es
+precision highp float;
+
+in vec4 v_color;
+out vec4 outColor;
+
+void main() {
+    outColor = v_color;
+}
+`;
+
+const TEXT_VERTEX_SHADER = `#version 300 es
+precision highp float;
+
+layout(location = 0) in vec2 a_position;      // unit quad: 0,0 → 1,0 → 0,1 → 1,1  (left-bottom origin)
+layout(location = 1) in vec2 a_instancePos;   // screen-space left-bottom corner
+layout(location = 2) in vec2 a_instanceSize;  // width, height
+layout(location = 3) in vec4 a_instanceUV;    // uvX, uvY, uvW, uvH
+layout(location = 4) in vec4 a_instanceColor; // rgba
+
+uniform vec2 u_resolution;
+uniform vec2 u_scrollOffset;
+
+out vec2 v_uv;
+out vec4 v_color;
+
+void main() {
+    // a_position.y = 0 at bottom, 1 at top. Screen Y grows downward.
+    vec2 pos = vec2(
+        a_instancePos.x + a_position.x * a_instanceSize.x,
+        a_instancePos.y - a_position.y * a_instanceSize.y
+    ) - u_scrollOffset;
+
+    vec2 ndc = vec2(
+        pos.x / u_resolution.x * 2.0 - 1.0,
+        1.0 - pos.y / u_resolution.y * 2.0
+    );
+
+    gl_Position = vec4(ndc, 0.0, 1.0);
+
+    // UV: a_position.x 0→1 maps to uvX→uvX+uvW.
+    //     a_position.y 0→1 maps to bottom→top of glyph. Texture v grows downward.
+    v_uv = vec2(
+        a_instanceUV.x + a_position.x * a_instanceUV.z,
+        a_instanceUV.y + (1.0 - a_position.y) * a_instanceUV.w
+    );
+    v_color = a_instanceColor;
+}
+`;
+
+const TEXT_FRAGMENT_SHADER = `#version 300 es
+precision highp float;
+
+in vec2 v_uv;
+in vec4 v_color;
+
+uniform sampler2D u_fontAtlas;
+
+out vec4 outColor;
+
+void main() {
+    float alpha = texture(u_fontAtlas, v_uv).a * v_color.a;
+    outColor = vec4(v_color.rgb * alpha, alpha);
+}
+`;
+
+class TerminalWebGLRenderer {
+    /**
+     * @param {HTMLCanvasElement} canvas
+     * @param {WebGL2RenderingContext} gl
+     * @param {FontAtlas} fontAtlas
+     */
+    constructor(canvas, gl, fontAtlas) {
+        this.canvas = canvas;
+        this.gl = gl;
+        this.fontAtlas = fontAtlas;
+        this.width = canvas.width;
+        this.height = canvas.height;
+
+        // Color cache
+        this._colorCache = new Map();
+
+        // Bar (indicator strip) program
+        this.barProgram = createProgram(gl, BAR_VERTEX_SHADER, BAR_FRAGMENT_SHADER);
+        this.barUResolution = gl.getUniformLocation(this.barProgram, 'u_resolution');
+        this.barUScrollOffset = gl.getUniformLocation(this.barProgram, 'u_scrollOffset');
+
+        // Text instanced program
+        this.textProgram = createProgram(gl, TEXT_VERTEX_SHADER, TEXT_FRAGMENT_SHADER);
+        this.textUResolution = gl.getUniformLocation(this.textProgram, 'u_resolution');
+        this.textUScrollOffset = gl.getUniformLocation(this.textProgram, 'u_scrollOffset');
+        this.textUFontAtlas = gl.getUniformLocation(this.textProgram, 'u_fontAtlas');
+
+        // Base unit quad (TRIANGLE_STRIP)
+        this.quadBuffer = createBuffer(gl, new Float32Array([
+            0, 0,
+            1, 0,
+            0, 1,
+            1, 1
+        ]), gl.ARRAY_BUFFER, gl.STATIC_DRAW);
+
+        // Instance buffer (dynamic)
+        // Each instance: pos(2), size(2), uv(4), color(4) = 12 floats
+        this.maxInstances = 20000;
+        this.instanceData = new Float32Array(this.maxInstances * 12);
+        this.instanceBuffer = gl.createBuffer();
+
+        // Bar buffer (dynamic)
+        // Each bar: 6 vertices * (pos2 + color4) = 36 floats
+        this.maxBars = 5000;
+        this.barData = new Float32Array(this.maxBars * 36);
+        this.barBuffer = gl.createBuffer();
+
+        gl.enable(gl.BLEND);
+    }
+
+    setSize(width, height) {
+        this.width = width;
+        this.height = height;
+        this.gl.viewport(0, 0, width, height);
+    }
+
+    _getCachedColor(hex) {
+        let rgb = this._colorCache.get(hex);
+        if (!rgb) {
+            rgb = hexToRGB(hex);
+            this._colorCache.set(hex, rgb);
+        }
+        return rgb;
+    }
+
+    _addChar(char, x, baselineY, colorHex, idx) {
+        let glyph = this.fontAtlas.getGlyph(char);
+        if (!glyph) {
+            if (!this.fontAtlas.addDynamicGlyph(char)) return x;
+            glyph = this.fontAtlas.getGlyph(char);
+            if (!glyph) return x;
+        }
+
+        const rgb = this._getCachedColor(colorHex);
+        const offset = idx * 12;
+
+        // Left-bottom corner of the glyph quad
+        const posX = x + glyph.bearingX;
+        const posY = baselineY + (glyph.height - glyph.bearingY);
+
+        this.instanceData[offset + 0] = posX;
+        this.instanceData[offset + 1] = posY;
+        this.instanceData[offset + 2] = glyph.width;
+        this.instanceData[offset + 3] = glyph.height;
+        this.instanceData[offset + 4] = glyph.uvX;
+        this.instanceData[offset + 5] = glyph.uvY;
+        this.instanceData[offset + 6] = glyph.uvW;
+        this.instanceData[offset + 7] = glyph.uvH;
+        this.instanceData[offset + 8] = rgb.r;
+        this.instanceData[offset + 9] = rgb.g;
+        this.instanceData[offset + 10] = rgb.b;
+        this.instanceData[offset + 11] = 1.0;
+
+        return x + glyph.advance;
+    }
+
+    /**
+     * 渲染终端内容
+     * @param {Array} lines - terminalLines 数组
+     * @param {number} scrollY - 当前滚动偏移（像素）
+     * @param {number} lineHeight - 行高（像素）
+     * @param {number} padding - 左侧内边距（默认 12）
+     */
+    render(lines, scrollY, lineHeight = 20, padding = 12) {
+        const gl = this.gl;
+
+        // Disable any leftover vertex attrib arrays from previous frames
+        for (let i = 0; i < 5; i++) {
+            gl.disableVertexAttribArray(i);
+        }
+
+        // Clear background to #f7f5f4 (surface-card cream)
+        gl.clearColor(0.969, 0.965, 0.957, 1.0);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+
+        if (!lines || lines.length === 0) return;
+
+        // Clamp scrollY to valid range
+        const maxScrollY = Math.max(0, lines.length * lineHeight - this.height);
+        scrollY = Math.max(0, Math.min(scrollY, maxScrollY));
+
+        // Visible range
+        const startLine = Math.max(0, Math.floor(scrollY / lineHeight));
+        const endLine = Math.min(lines.length, Math.ceil((scrollY + this.height) / lineHeight) + 1);
+
+        // Timestamp width estimation
+        const tsStr = '[00:00:00.000] ';
+        let timestampWidth = 0;
+        for (const c of tsStr) {
+            const g = this.fontAtlas.getGlyph(c);
+            if (g) timestampWidth += g.advance;
+        }
+
+        let barCount = 0;
+        let instanceCount = 0;
+        const baselineOffset = lineHeight * 0.78;
+
+        for (let i = startLine; i < endLine; i++) {
+            const line = lines[i];
+            const lineY = i * lineHeight;
+
+            // Cull lines completely outside viewport
+            if (lineY + lineHeight < scrollY || lineY > scrollY + this.height) continue;
+
+            const baselineY = lineY + baselineOffset;
+
+            // --- Indicator bar ---
+            if (barCount < this.maxBars) {
+                const rgb = this._getCachedColor(line.borderColor);
+                const baseIdx = barCount * 36;
+                const timestampWidthLocal = timestampWidth;
+                const dirWidthLocal = 12;
+                const x1 = padding + timestampWidthLocal + dirWidthLocal;
+                const x2 = x1 + 3;
+                const y1 = lineY + lineHeight * 0.1;
+                const y2 = lineY + lineHeight * 0.9;
+                // Two triangles
+                this.barData[baseIdx + 0] = x1;  this.barData[baseIdx + 1] = y1;
+                this.barData[baseIdx + 2] = rgb.r; this.barData[baseIdx + 3] = rgb.g; this.barData[baseIdx + 4] = rgb.b; this.barData[baseIdx + 5] = 1;
+                this.barData[baseIdx + 6] = x2;  this.barData[baseIdx + 7] = y1;
+                this.barData[baseIdx + 8] = rgb.r; this.barData[baseIdx + 9] = rgb.g; this.barData[baseIdx + 10] = rgb.b; this.barData[baseIdx + 11] = 1;
+                this.barData[baseIdx + 12] = x1; this.barData[baseIdx + 13] = y2;
+                this.barData[baseIdx + 14] = rgb.r; this.barData[baseIdx + 15] = rgb.g; this.barData[baseIdx + 16] = rgb.b; this.barData[baseIdx + 17] = 1;
+                this.barData[baseIdx + 18] = x2; this.barData[baseIdx + 19] = y1;
+                this.barData[baseIdx + 20] = rgb.r; this.barData[baseIdx + 21] = rgb.g; this.barData[baseIdx + 22] = rgb.b; this.barData[baseIdx + 23] = 1;
+                this.barData[baseIdx + 24] = x2; this.barData[baseIdx + 25] = y2;
+                this.barData[baseIdx + 26] = rgb.r; this.barData[baseIdx + 27] = rgb.g; this.barData[baseIdx + 28] = rgb.b; this.barData[baseIdx + 29] = 1;
+                this.barData[baseIdx + 30] = x1; this.barData[baseIdx + 31] = y2;
+                this.barData[baseIdx + 32] = rgb.r; this.barData[baseIdx + 33] = rgb.g; this.barData[baseIdx + 34] = rgb.b; this.barData[baseIdx + 35] = 1;
+                barCount++;
+            }
+
+            // --- Timestamp ---
+            let cursorX = padding;
+            const ts = `[${line.timestamp}] `;
+            for (const c of ts) {
+                if (instanceCount >= this.maxInstances) break;
+                cursorX = this._addChar(c, cursorX, baselineY, '#6c6a64', instanceCount);
+                instanceCount++;
+            }
+
+            // --- Direction arrow ---
+            if (instanceCount < this.maxInstances) {
+                cursorX = this._addChar(line.direction, cursorX, baselineY, line.color, instanceCount);
+                instanceCount++;
+            }
+            if (instanceCount < this.maxInstances) {
+                cursorX = this._addChar(' ', cursorX, baselineY, line.color, instanceCount);
+                instanceCount++;
+            }
+
+            // --- Content (truncated if too long) ---
+            const contentMaxWidth = this.width - cursorX - padding;
+            let contentWidth = 0;
+            for (const c of line.content) {
+                if (instanceCount >= this.maxInstances) break;
+                const g = this.fontAtlas.getGlyph(c);
+                const advance = g ? g.advance : (this.fontAtlas.getGlyph(' ')?.advance || this.fontSize * 0.5);
+                if (contentWidth + advance > contentMaxWidth) break;
+                cursorX = this._addChar(c, cursorX, baselineY, line.color, instanceCount);
+                contentWidth += advance;
+                instanceCount++;
+            }
+        }
+
+        // ========================================================
+        // Draw bars
+        // ========================================================
+        if (barCount > 0) {
+            gl.useProgram(this.barProgram);
+            gl.uniform2f(this.barUResolution, this.width, this.height);
+            gl.uniform2f(this.barUScrollOffset, 0, scrollY);
+
+            gl.bindBuffer(gl.ARRAY_BUFFER, this.barBuffer);
+            gl.bufferData(gl.ARRAY_BUFFER, this.barData.subarray(0, barCount * 36), gl.DYNAMIC_DRAW);
+
+            gl.enableVertexAttribArray(0);
+            gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 24, 0);
+            gl.enableVertexAttribArray(1);
+            gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 24, 8);
+
+            gl.disable(gl.BLEND); // Bars are opaque, no need to blend
+            gl.drawArrays(gl.TRIANGLES, 0, barCount * 6);
+        }
+
+        // ========================================================
+        // Draw text (instanced)
+        // ========================================================
+        if (instanceCount > 0) {
+            gl.useProgram(this.textProgram);
+            gl.uniform2f(this.textUResolution, this.width, this.height);
+            gl.uniform2f(this.textUScrollOffset, 0, scrollY);
+            gl.uniform1i(this.textUFontAtlas, 0);
+
+            gl.activeTexture(gl.TEXTURE0);
+            gl.bindTexture(gl.TEXTURE_2D, this.fontAtlas.getTexture());
+
+            // Base quad (per-vertex, divisor = 0 implicit)
+            gl.bindBuffer(gl.ARRAY_BUFFER, this.quadBuffer);
+            gl.enableVertexAttribArray(0);
+            gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+
+            // Instance data
+            gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceBuffer);
+            gl.bufferData(gl.ARRAY_BUFFER, this.instanceData.subarray(0, instanceCount * 12), gl.DYNAMIC_DRAW);
+
+            const stride = 48; // 12 floats * 4 bytes
+
+            // a_instancePos (location = 1)
+            gl.enableVertexAttribArray(1);
+            gl.vertexAttribPointer(1, 2, gl.FLOAT, false, stride, 0);
+            gl.vertexAttribDivisor(1, 1);
+
+            // a_instanceSize (location = 2)
+            gl.enableVertexAttribArray(2);
+            gl.vertexAttribPointer(2, 2, gl.FLOAT, false, stride, 8);
+            gl.vertexAttribDivisor(2, 1);
+
+            // a_instanceUV (location = 3)
+            gl.enableVertexAttribArray(3);
+            gl.vertexAttribPointer(3, 4, gl.FLOAT, false, stride, 16);
+            gl.vertexAttribDivisor(3, 1);
+
+            // a_instanceColor (location = 4)
+            gl.enableVertexAttribArray(4);
+            gl.vertexAttribPointer(4, 4, gl.FLOAT, false, stride, 32);
+            gl.vertexAttribDivisor(4, 1);
+
+            gl.enable(gl.BLEND);
+            gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+            gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, instanceCount);
+
+            // Reset divisors
+            gl.vertexAttribDivisor(1, 0);
+            gl.vertexAttribDivisor(2, 0);
+            gl.vertexAttribDivisor(3, 0);
+            gl.vertexAttribDivisor(4, 0);
+        }
+    }
+
+    clear() {
+        const gl = this.gl;
+        gl.clearColor(0.094, 0.09, 0.084, 1.0);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+    }
+}
+
+        // Global state
+        let ws = null;
+        let connected = false;
+        let displayMode = 'ascii';
+        let sendMode = 'ascii';
+        let isPaused = false;
+        let chartPaused = false;
+        let selectedPort = null;
+        let autoSendEnabled = false;
+        let chartData = [];
+        let chartMaxPoints = 500;
+        let maxDataLines = 5000;
+
+        // Traffic tracking
+        let lastStats = { tx_bytes: 0, rx_bytes: 0, timestamp: Date.now() };
+        let trafficHistory = [];
+        const MAX_TRAFFIC_HISTORY = 20;
+        const TRAFFIC_BAR_MAX = 10 * 1024 * 1024; // 10MB/s max for bar display
+
+        // WebGL renderers (initialized in initWebGL)
+        let chartWebGLRenderer = null;
+        let termWebGLRenderer = null;
+        let fontAtlas = null;
+        const USE_WEBGL = true;
+
+        // Chart setup
+        const canvas = document.getElementById('chartCanvas');
+        let ctx = null;  // Canvas 2D fallback context
+        let chartSeries = {};
+        let chartNeedsRender = false;
+        let chartAnimFrame = null;
+
+        // Chart settings
+        let chartSettings = {
+            delimiter: ',',
+            dataFormat: 'csv',
+            maxPoints: 500,
+            yAxisMode: 'auto',
+            yMin: 0,
+            yMax: 100,
+            lineWidth: 2,
+            showGrid: true,
+            showPoints: true,
+            showAxisValues: true,
+            limitFPS: false,
+            smooth: false,
+            smoothWindow: 10,
+            seriesColors: {},
+            seriesNames: {},
+            seriesEnabled: {},
+            lastFrameTime: 0
+        };
+        const defaultColors = ['#5db8a6', '#cc785c', '#e8a55a', '#5db872', '#a09d96', '#c64545'];
+
+        // Terminal Canvas setup
+        let termCanvas, termCtx;
+        let terminalLines = [];
+        let termScrollY = 0;
+        let termLineHeight = 20;
+        let termFont = "14px 'JetBrains Mono', 'Consolas', 'Monaco', monospace";
+        let termMaxLines = 5000;
+        let isTermDirty = false;
+        let termAnimFrame = null;
+
+        // Initialize
+        document.addEventListener('DOMContentLoaded', () => {
+            initWebSocket();
+            refreshPorts();
+            initWebGL();
+            resizeCanvas();
+            initTerminalCanvas();
+            window.addEventListener('resize', () => {
+                resizeCanvas();
+                resizeTerminalCanvas();
+            });
+            initFileDropZone();
+
+            // Enter key to send
+            document.getElementById('sendInput').addEventListener('keydown', (e) => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    sendData();
+                }
+            });
+        });
+
+
+        function initWebGL() {
+            if (!USE_WEBGL) return;
+
+            // Chart WebGL
+            const chartResult = createWebGL2Context(canvas);
+            if (chartResult.success) {
+                chartWebGLRenderer = new ChartWebGLRenderer(canvas, chartResult.gl);
+                console.log('Chart WebGL 2.0 initialized');
+            } else {
+                console.warn('Chart WebGL init failed, using Canvas 2D fallback:', chartResult.error);
+                ctx = canvas.getContext('2d');
+            }
+
+            // Terminal WebGL
+            const termCanvasEl = document.getElementById('terminalCanvas');
+            const termResult = createWebGL2Context(termCanvasEl);
+            if (termResult.success) {
+                fontAtlas = new FontAtlas(termResult.gl, termFont, window.devicePixelRatio || 1);
+                termWebGLRenderer = new TerminalWebGLRenderer(termCanvasEl, termResult.gl, fontAtlas);
+                console.log('Terminal WebGL 2.0 initialized');
+            } else {
+                console.warn('Terminal WebGL init failed, using Canvas 2D fallback:', termResult.error);
+            }
+        }
+
+        // WebSocket connection
+        function initWebSocket() {
+            const wsUrl = `ws://${window.location.host}/ws`;
+            ws = new WebSocket(wsUrl);
+
+            ws.onopen = () => {
+                console.log('WebSocket connected');
+            };
+
+            ws.onmessage = (event) => {
+                try {
+                    const data = JSON.parse(event.data);
+                    handleWebSocketMessage(data);
+                } catch (e) {
+                    console.error('Failed to parse message:', e);
+                }
+            };
+
+            ws.onclose = () => {
+                console.log('WebSocket disconnected, reconnecting...');
+                setTimeout(initWebSocket, 3000);
+            };
+
+            ws.onerror = (error) => {
+                console.error('WebSocket error:', error);
+            };
+        }
+
+        // Handle WebSocket messages
+        function handleWebSocketMessage(data) {
+            switch (data.type) {
+                case 'init':
+                    updateConnectionStatus(data.connected);
+                    if (data.stats) updateStats(data.stats);
+                    if (data.history) updateHistory(data.history);
+                    break;
+
+                case 'status':
+                    updateConnectionStatus(data.status === 'connected');
+                    addSystemMessage(data.message);
+                    break;
+
+                case 'status_update':
+                    updateConnectionStatus(data.connected);
+                    if (data.stats) updateStats(data.stats);
+                    break;
+
+                case 'data':
+                    if (data.direction === 'rx' && !isPaused) {
+                        addDataLine(data);
+                        tryParseChartData(data);
+                    } else if (data.direction === 'tx') {
+                        addDataLine(data);
+                    }
+                    if (data.stats) updateStats(data.stats);
+                    break;
+
+                case 'error':
+                    addErrorMessage(data.message);
+                    showToast(data.message, 'error');
+                    break;
+            }
+        }
+
+        // Try to parse data for chart
+        function tryParseChartData(data) {
+            const text = data.ascii || '';
+            const lines = text.split(/\r?\n/);
+
+            for (const line of lines) {
+                if (!line.trim()) continue;
+
+                let values = [];
+
+                if (chartSettings.dataFormat === 'json') {
+                    // Try to parse JSON
+                    try {
+                        const jsonData = JSON.parse(line);
+                        if (Array.isArray(jsonData)) {
+                            values = jsonData.map(v => parseFloat(v)).filter(v => !isNaN(v));
+                        } else if (typeof jsonData === 'object' && jsonData !== null) {
+                            // Extract numeric values from object
+                            values = Object.values(jsonData).map(v => parseFloat(v)).filter(v => !isNaN(v));
+                        }
+                    } catch (e) {
+                        // JSON parse failed, try CSV
+                    }
+                }
+
+                const parsedChannels = [];
+                if (values.length === 0) {
+                    // CSV format parsing with selected delimiter
+                    const delimiter = chartSettings.delimiter;
+                    const parts = line.split(delimiter);
+                    for (const part of parts) {
+                        const trimmed = part.trim();
+                        if (!trimmed) continue;
+                        // Try "name:value" format first
+                        const colonIdx = trimmed.indexOf(':');
+                        if (colonIdx > 0) {
+                            const name = trimmed.substring(0, colonIdx);
+                            const val = parseFloat(trimmed.substring(colonIdx + 1));
+                            if (!isNaN(val)) {
+                                parsedChannels.push({ name, value: val });
+                            }
+                        } else {
+                            // Plain number fallback
+                            const val = parseFloat(trimmed);
+                            if (!isNaN(val)) {
+                                parsedChannels.push({ name: null, value: val });
+                            }
+                        }
+                    }
+                }
+
+                if (parsedChannels.length > 0) {
+                    const timestamp = Date.now();
+
+                    for (let i = 0; i < parsedChannels.length; i++) {
+                        const ch = parsedChannels[i];
+                        const seriesName = ch.name || `Series ${i + 1}`;
+                        const displayName = chartSettings.seriesNames[seriesName] || seriesName;
+
+                        if (!chartSeries[seriesName]) {
+                            chartSeries[seriesName] = [];
+                            // Assign default color for new series
+                            if (!chartSettings.seriesColors[seriesName]) {
+                                const colorIndex = Object.keys(chartSeries).length - 1;
+                                chartSettings.seriesColors[seriesName] = defaultColors[colorIndex % defaultColors.length];
+                                updateSeriesSettingsInputs();
+                            }
+                        }
+                        chartSeries[seriesName].push({ x: timestamp, y: ch.value });
+
+                        // Add to WebGL renderer
+                        if (chartWebGLRenderer) {
+                            const color = chartSettings.seriesColors[seriesName] || defaultColors[i % defaultColors.length];
+                            chartWebGLRenderer.addPoint(seriesName, { x: timestamp, y: ch.value }, color);
+                        }
+
+                        // Limit data points
+                        while (chartSeries[seriesName].length > chartSettings.maxPoints) {
+                            chartSeries[seriesName].shift();
+                        }
+                        // Sync limit for WebGL renderer
+                        if (chartWebGLRenderer && chartWebGLRenderer.series[seriesName]) {
+                            while (chartWebGLRenderer.series[seriesName].points.length > chartSettings.maxPoints) {
+                                chartWebGLRenderer.series[seriesName].points.shift();
+                            }
+                        }
+                    }
+
+                    if (!chartPaused) {
+                        drawChartThrottled();
+                    }
+                }
+            }
+        }
+
+        // Draw chart with throttling support
+        function drawChartThrottled() {
+            if (chartWebGLRenderer) {
+                chartNeedsRender = true;
+                if (!chartAnimFrame) {
+                    chartAnimFrame = requestAnimationFrame(renderChartFrame);
+                }
+                return;
+            }
+            // Fallback to Canvas 2D
+            if (chartSettings.limitFPS) {
+                const now = Date.now();
+                const elapsed = now - chartSettings.lastFrameTime;
+                if (elapsed < 33) { // ~30 FPS
+                    return;
+                }
+                chartSettings.lastFrameTime = now;
+            }
+            drawChart();
+        }
+
+        function renderChartFrame() {
+            chartAnimFrame = null;
+            if (!chartNeedsRender || chartPaused) return;
+            chartNeedsRender = false;
+
+            if (chartWebGLRenderer) {
+                if (chartSettings.limitFPS) {
+                    const now = Date.now();
+                    const elapsed = now - chartSettings.lastFrameTime;
+                    if (elapsed < 33) { // ~30 FPS
+                        chartNeedsRender = true;
+                        chartAnimFrame = requestAnimationFrame(renderChartFrame);
+                        return;
+                    }
+                    chartSettings.lastFrameTime = now;
+                }
+                chartWebGLRenderer.render(chartSettings);
+            }
+        }
+
+        // Standalone smooth function for Canvas 2D fallback
+        function smoothPoints(points, window) {
+            if (!window || window < 2 || points.length < 2) return points;
+            const n = points.length;
+            const smoothed = new Array(n);
+
+            const prefix = new Float64Array(n + 1);
+            for (let i = 0; i < n; i++) {
+                prefix[i + 1] = prefix[i] + points[i].y;
+            }
+
+            const half = Math.floor(window / 2);
+            for (let i = 0; i < n; i++) {
+                const start = Math.max(0, i - half);
+                const end = Math.min(n, i + half + 1);
+                const count = end - start;
+                const sum = prefix[end] - prefix[start];
+                smoothed[i] = { x: points[i].x, y: sum / count };
+            }
+            return smoothed;
+        }
+
+        // Draw chart
+        function drawChart() {
+            if (chartWebGLRenderer) return;
+            if (!canvas.width || !canvas.height) return;
+
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+            const padding = 40;
+            const chartWidth = canvas.width - 2 * padding;
+            const chartHeight = canvas.height - 2 * padding;
+
+            // Get all data points
+            const allSeries = Object.entries(chartSeries);
+            if (allSeries.length === 0) return;
+
+            // Find min/max
+            let minY = Infinity, maxY = -Infinity;
+            let minX = Infinity, maxX = -Infinity;
+
+            for (const [, points] of allSeries) {
+                for (const point of points) {
+                    minY = Math.min(minY, point.y);
+                    maxY = Math.max(maxY, point.y);
+                    minX = Math.min(minX, point.x);
+                    maxX = Math.max(maxX, point.x);
+                }
+            }
+
+            // Apply fixed Y range if set
+            if (chartSettings.yAxisMode === 'fixed') {
+                minY = chartSettings.yMin;
+                maxY = chartSettings.yMax;
+            } else if (minY === maxY) {
+                minY -= 1;
+                maxY += 1;
+            }
+
+            if (minX === maxX) {
+                minX -= 1000;
+                maxX += 1000;
+            }
+
+            // Draw background grid
+            if (chartSettings.showGrid) {
+                ctx.strokeStyle = '#e6dfd8';
+                ctx.lineWidth = 1;
+                ctx.beginPath();
+                for (let i = 0; i <= 5; i++) {
+                    const y = padding + (chartHeight / 5) * i;
+                    ctx.moveTo(padding, y);
+                    ctx.lineTo(canvas.width - padding, y);
+                }
+                ctx.stroke();
+            }
+
+            // Draw lines
+            allSeries.forEach(([name, points]) => {
+                if (chartSettings.seriesEnabled?.[name] === false) return;
+                if (points.length < 2) return;
+
+                const pointsToDraw = (chartSettings.smooth && chartSettings.smoothWindow >= 2)
+                    ? smoothPoints(points, chartSettings.smoothWindow)
+                    : points;
+
+                const color = chartSettings.seriesColors[name] || defaultColors[0];
+                ctx.strokeStyle = color;
+                ctx.lineWidth = chartSettings.lineWidth;
+                ctx.beginPath();
+
+                for (let i = 0; i < pointsToDraw.length; i++) {
+                    const point = pointsToDraw[i];
+                    const x = padding + ((point.x - minX) / (maxX - minX)) * chartWidth;
+                    const y = padding + chartHeight - ((point.y - minY) / (maxY - minY)) * chartHeight;
+
+                    if (i === 0) {
+                        ctx.moveTo(x, y);
+                    } else {
+                        ctx.lineTo(x, y);
+                    }
+                }
+                ctx.stroke();
+
+                // Draw points
+                if (chartSettings.showPoints) {
+                    ctx.fillStyle = color;
+                    for (const point of pointsToDraw) {
+                        const x = padding + ((point.x - minX) / (maxX - minX)) * chartWidth;
+                        const y = padding + chartHeight - ((point.y - minY) / (maxY - minY)) * chartHeight;
+                        ctx.beginPath();
+                        ctx.arc(x, y, 3, 0, 2 * Math.PI);
+                        ctx.fill();
+                    }
+                }
+            });
+
+            // Draw axes
+            ctx.strokeStyle = '#6c6a64';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(padding, padding);
+            ctx.lineTo(padding, canvas.height - padding);
+            ctx.lineTo(canvas.width - padding, canvas.height - padding);
+            ctx.stroke();
+
+            // Draw legend with custom names - positioned on the right side
+            let legendY = padding + 10;
+            const legendX = canvas.width - padding - 120;
+            allSeries.forEach(([key, points]) => {
+                if (chartSettings.seriesEnabled?.[key] === false) return;
+                const displayName = chartSettings.seriesNames[key] || key;
+                const color = chartSettings.seriesColors[key] || defaultColors[0];
+
+                // Color box
+                ctx.fillStyle = color;
+                ctx.fillRect(legendX, legendY, 12, 12);
+
+                // Text with padding
+                ctx.fillStyle = '#3d3d3a';
+                ctx.font = '11px JetBrains Mono, Consolas, monospace';
+                ctx.textAlign = 'left';
+                ctx.fillText(displayName, legendX + 18, legendY + 10);
+
+                legendY += 18;
+            });
+
+            // Draw axis values
+            if (chartSettings.showAxisValues) {
+                ctx.fillStyle = '#6c6a64';
+                ctx.font = '10px JetBrains Mono, Consolas, monospace';
+                ctx.textAlign = 'right';
+
+                // Y-axis values
+                for (let i = 0; i <= 5; i++) {
+                    const y = padding + (chartHeight / 5) * i;
+                    let value = maxY - ((maxY - minY) / 5) * i;
+                    if (Math.abs(value) < 1e-10) value = 0;
+                    ctx.fillText(value.toFixed(1), padding - 5, y + 3);
+                }
+
+                // X-axis values (show time range)
+                ctx.textAlign = 'center';
+                const timeRange = maxX - minX;
+                for (let i = 0; i <= 5; i++) {
+                    const x = padding + (chartWidth / 5) * i;
+                    let value = (timeRange / 5) * i / 1000; // convert to seconds
+                    if (Math.abs(value) < 1e-10) value = 0;
+                    ctx.fillText(value.toFixed(1) + 's', x, canvas.height - padding + 15);
+                }
+            }
+        }
+
+        function resizeCanvas() {
+            const container = canvas.parentElement;
+            const dpr = window.devicePixelRatio || 1;
+            const cssWidth = container.clientWidth - 30;
+            const cssHeight = container.clientHeight - 30;
+            canvas.style.width = cssWidth + 'px';
+            canvas.style.height = cssHeight + 'px';
+            canvas.width = Math.floor(cssWidth * dpr);
+            canvas.height = Math.floor(cssHeight * dpr);
+            if (chartWebGLRenderer) {
+                chartWebGLRenderer.setSize(canvas.width, canvas.height, dpr);
+                chartWebGLRenderer.render(chartSettings);
+            } else if (ctx) {
+                drawChart();
+            }
+        }
+
+        function clearChart() {
+            chartSeries = {};
+            if (chartWebGLRenderer) {
+                chartWebGLRenderer.clear();
+                chartWebGLRenderer.render(chartSettings);
+            } else {
+                drawChart();
+            }
+        }
+
+        function toggleChart() {
+            chartPaused = !chartPaused;
+            document.getElementById('chartToggleBtn').textContent = chartPaused ? '继续' : '暂停';
+        }
+
+        // Chart settings functions
+        function toggleChartSettings() {
+            const panel = document.getElementById('chartSettingsPanel');
+            const otherPanel = document.getElementById('chartSeriesPanel');
+            panel.classList.toggle('show');
+            if (panel.classList.contains('show')) {
+                otherPanel.classList.remove('show');
+            }
+        }
+
+        function toggleSeriesSettings() {
+            const panel = document.getElementById('chartSeriesPanel');
+            const otherPanel = document.getElementById('chartSettingsPanel');
+            panel.classList.toggle('show');
+            if (panel.classList.contains('show')) {
+                otherPanel.classList.remove('show');
+            }
+            updateSeriesSettingsInputs();
+        }
+
+        function onDelimiterChange() {
+            const delimiterSelect = document.getElementById('chartDelimiter');
+            const customDelimiterInput = document.getElementById('customDelimiter');
+            if (delimiterSelect.value === 'custom') {
+                customDelimiterInput.style.display = 'block';
+            } else {
+                customDelimiterInput.style.display = 'none';
+            }
+        }
+
+        function onYAxisModeChange() {
+            const yAxisMode = document.getElementById('chartYAxisMode').value;
+            const fixedRangeInputs = document.getElementById('fixedYRangeInputs');
+            fixedRangeInputs.style.display = yAxisMode === 'fixed' ? 'flex' : 'none';
+        }
+
+        function onSmoothChange() {
+            const smoothEnabled = document.getElementById('chartSmooth').checked;
+            document.getElementById('smoothWindowGroup').style.display = smoothEnabled ? 'block' : 'none';
+        }
+
+        function selectAllSeries(checked) {
+            const allSeries = Object.keys(chartSeries);
+            allSeries.forEach(key => {
+                const input = document.getElementById(`enable_${key}`);
+                if (input) input.checked = checked;
+            });
+        }
+
+        function updateSeriesSettingsInputs() {
+            const container = document.getElementById('chartSeriesSettings');
+            const allSeries = Object.keys(chartSeries);
+
+            if (allSeries.length === 0) {
+                container.innerHTML = '<div style="color: var(--text-secondary); font-size: 0.75rem; padding: 5px;">等待数据...</div>';
+                return;
+            }
+
+            container.innerHTML = '';
+            allSeries.forEach(key => {
+                const color = chartSettings.seriesColors[key] || defaultColors[0];
+                const customName = chartSettings.seriesNames[key] || '';
+                const enabled = chartSettings.seriesEnabled[key] !== false; // default true
+                const div = document.createElement('div');
+                div.className = 'chart-settings-group';
+                div.style.display = 'flex';
+                div.style.flexDirection = 'column';
+                div.style.gap = '5px';
+                div.innerHTML = `
+                    <div style="display: flex; align-items: center; gap: 8px;">
+                        <input type="checkbox" id="enable_${key}" ${enabled ? 'checked' : ''} style="cursor: pointer;">
+                        <input type="color" class="chart-settings-color" id="color_${key}" value="${color}" style="width: 30px; height: 20px;">
+                        <span style="font-size: 0.7rem; color: var(--text-secondary);">${key}</span>
+                    </div>
+                    <input type="text" class="chart-settings-input" id="name_${key}" value="${customName}" placeholder="重命名 (可选)" style="font-size: 0.75rem;">
+                `;
+                container.appendChild(div);
+            });
+        }
+
+        function applyChartSettings() {
+            // Data delimiter
+            const delimiterSelect = document.getElementById('chartDelimiter');
+            const customDelimiterInput = document.getElementById('customDelimiter');
+
+            if (delimiterSelect.value === 'custom') {
+                chartSettings.delimiter = customDelimiterInput.value || ',';
+            } else if (delimiterSelect.value === '\\t') {
+                chartSettings.delimiter = '\t';
+            } else {
+                chartSettings.delimiter = delimiterSelect.value;
+            }
+
+            // Data format
+            chartSettings.dataFormat = document.getElementById('chartDataFormat').value;
+
+            // Max points
+            const maxPoints = parseInt(document.getElementById('chartMaxPoints').value);
+            const newMaxPoints = Math.max(100, Math.min(2000, maxPoints || 500));
+            const maxPointsChanged = newMaxPoints !== chartSettings.maxPoints;
+            chartSettings.maxPoints = newMaxPoints;
+
+            // Y axis mode
+            chartSettings.yAxisMode = document.getElementById('chartYAxisMode').value;
+            chartSettings.yMin = parseFloat(document.getElementById('chartYMin').value) || 0;
+            chartSettings.yMax = parseFloat(document.getElementById('chartYMax').value) || 100;
+
+            // Line width
+            chartSettings.lineWidth = parseInt(document.getElementById('chartLineWidth').value) || 2;
+
+            // Show options
+            chartSettings.showGrid = document.getElementById('chartShowGrid').checked;
+            chartSettings.showPoints = document.getElementById('chartShowPoints').checked;
+            chartSettings.showAxisValues = document.getElementById('chartShowAxisValues').checked;
+            chartSettings.limitFPS = document.getElementById('chartLimitFPS').checked;
+            chartSettings.smooth = document.getElementById('chartSmooth').checked;
+            const smoothWindow = parseInt(document.getElementById('chartSmoothWindow').value);
+            chartSettings.smoothWindow = Math.max(2, smoothWindow || 10);
+
+            // Series colors, names and enabled state
+            const allSeries = Object.keys(chartSeries);
+            allSeries.forEach(key => {
+                const colorInput = document.getElementById(`color_${key}`);
+                const nameInput = document.getElementById(`name_${key}`);
+                const enableInput = document.getElementById(`enable_${key}`);
+                if (colorInput) {
+                    chartSettings.seriesColors[key] = colorInput.value;
+                }
+                if (nameInput && nameInput.value.trim()) {
+                    chartSettings.seriesNames[key] = nameInput.value.trim();
+                } else {
+                    delete chartSettings.seriesNames[key];
+                }
+                if (enableInput) {
+                    chartSettings.seriesEnabled[key] = enableInput.checked;
+                }
+            });
+
+            // Trim existing data if maxPoints changed
+            if (maxPointsChanged) {
+                for (const key of allSeries) {
+                    while (chartSeries[key].length > chartSettings.maxPoints) {
+                        chartSeries[key].shift();
+                    }
+                    if (chartWebGLRenderer && chartWebGLRenderer.series[key]) {
+                        while (chartWebGLRenderer.series[key].points.length > chartSettings.maxPoints) {
+                            chartWebGLRenderer.series[key].points.shift();
+                        }
+                    }
+                }
+            }
+
+            // Redraw chart with new settings
+            drawChartThrottled();
+            showToast('图表设置已应用', 'success');
+        }
+
+        // Refresh available ports
+        async function refreshPorts() {
+            try {
+                const response = await fetch('/api/ports');
+                const data = await response.json();
+
+                const portList = document.getElementById('portList');
+                portList.innerHTML = '';
+
+                if (data.ports.length === 0) {
+                    portList.innerHTML = '<div style="padding: 10px; color: var(--text-secondary); text-align: center;">未找到可用串口</div>';
+                    return;
+                }
+
+                data.ports.forEach(port => {
+                    const item = document.createElement('div');
+                    item.className = 'port-item';
+                    if (selectedPort === port.port) {
+                        item.classList.add('selected');
+                    }
+
+                    const vidPid = (port.vid !== null && port.pid !== null)
+                        ? `VID: ${port.vid.toString(16).toUpperCase().padStart(4, '0')} PID: ${port.pid.toString(16).toUpperCase().padStart(4, '0')}`
+                        : '';
+
+                    item.innerHTML = `
+                        <div>
+                            <div class="port-name">${port.port}</div>
+                            <div class="port-desc">${port.description}${vidPid ? ' - ' + vidPid : ''}</div>
+                        </div>
+                    `;
+
+                    item.onclick = () => selectPort(port.port, item);
+                    portList.appendChild(item);
+                });
+            } catch (error) {
+                showToast('刷新串口失败: ' + error.message, 'error');
+            }
+        }
+
+        function selectPort(port, element) {
+            selectedPort = port;
+            document.querySelectorAll('.port-item').forEach(el => el.classList.remove('selected'));
+            element.classList.add('selected');
+        }
+
+        // Connection management
+        async function connectPort() {
+            if (!selectedPort) {
+                showToast('请先选择一个串口', 'warning');
+                return;
+            }
+
+            const config = {
+                port: selectedPort,
+                baudrate: parseInt(document.getElementById('baudrate').value),
+                bytesize: parseInt(document.getElementById('bytesize').value),
+                parity: document.getElementById('parity').value,
+                stopbits: parseInt(document.getElementById('stopbits').value),
+                flowcontrol: document.getElementById('flowcontrol').value,
+            };
+
+            try {
+                const response = await fetch('/api/connect', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(config),
+                });
+
+                const data = await response.json();
+                if (response.ok) {
+                    updateConnectionStatus(true);
+                    showToast(data.message, 'success');
+                } else {
+                    showToast(data.detail || '连接失败', 'error');
+                }
+            } catch (error) {
+                showToast('连接失败: ' + error.message, 'error');
+            }
+        }
+
+        async function disconnectPort() {
+            try {
+                const response = await fetch('/api/disconnect', {
+                    method: 'POST',
+                });
+
+                const data = await response.json();
+                if (response.ok) {
+                    updateConnectionStatus(false);
+                    showToast(data.message, 'success');
+                }
+            } catch (error) {
+                showToast('断开失败: ' + error.message, 'error');
+            }
+        }
+
+        function updateConnectionStatus(isConnected) {
+            connected = isConnected;
+            const statusDot = document.getElementById('connectionStatusDot');
+            const statusText = document.getElementById('connectionStatusText');
+            const connectBtn = document.getElementById('connectBtn');
+            const disconnectBtn = document.getElementById('disconnectBtn');
+
+            if (isConnected) {
+                statusDot.className = 'status-dot connected';
+                statusText.textContent = '已连接';
+                connectBtn.disabled = true;
+                disconnectBtn.disabled = false;
+                document.getElementById('terminalStatus').textContent = '已连接';
+            } else {
+                statusDot.className = 'status-dot disconnected';
+                statusText.textContent = '未连接';
+                connectBtn.disabled = false;
+                disconnectBtn.disabled = true;
+                document.getElementById('terminalStatus').textContent = '未连接';
+
+                // Stop auto-send on disconnect
+                if (autoSendEnabled) {
+                    toggleAutoSend();
+                }
+            }
+        }
+
+        // Send data
+        async function sendData() {
+            if (!connected) {
+                showToast('请先连接串口', 'warning');
+                return;
+            }
+
+            const input = document.getElementById('sendInput');
+            const data = input.value;
+
+            if (!data.trim()) {
+                showToast('请输入要发送的数据', 'warning');
+                return;
+            }
+
+            const sendData = {
+                data: data,
+                mode: sendMode,
+                add_newline: document.getElementById('addNewline').checked,
+            };
+
+            try {
+                const response = await fetch('/api/send', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(sendData),
+                });
+
+                if (response.ok) {
+                    // Add to history will be done via WebSocket broadcast
+                } else {
+                    const error = await response.json();
+                    showToast(error.detail || '发送失败', 'error');
+                }
+            } catch (error) {
+                showToast('发送失败: ' + error.message, 'error');
+            }
+        }
+
+        function setSendMode(mode) {
+            sendMode = mode;
+            document.getElementById('sendAsciiBtn').classList.toggle('active', mode === 'ascii');
+            document.getElementById('sendHexBtn').classList.toggle('active', mode === 'hex');
+        }
+
+        function clearInput() {
+            document.getElementById('sendInput').value = '';
+        }
+
+        // Auto send
+        async function toggleAutoSend() {
+            const enabled = !autoSendEnabled;
+            const data = document.getElementById('sendInput').value;
+
+            if (enabled && !data.trim()) {
+                showToast('请输入自动发送的数据', 'warning');
+                return;
+            }
+
+            autoSendEnabled = enabled;
+
+            const config = {
+                enabled: enabled,
+                data: data,
+                mode: sendMode,
+                add_newline: document.getElementById('addNewline').checked,
+                interval: parseInt(document.getElementById('autoSendInterval').value) || 1000,
+            };
+
+            try {
+                const response = await fetch('/api/auto-send', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(config),
+                });
+
+                if (response.ok) {
+                    document.getElementById('autoSendEnabled').checked = enabled;
+                    document.getElementById('autoSendBtn').textContent = enabled ? '停止' : '启动';
+                    document.getElementById('autoSendBtn').classList.toggle('danger', enabled);
+                    showToast(enabled ? '自动发送已启动' : '自动发送已停止', 'info');
+                }
+            } catch (error) {
+                showToast('自动发送配置失败: ' + error.message, 'error');
+                autoSendEnabled = !enabled;
+            }
+        }
+
+        // Terminal functions
+        function setDisplayMode(mode) {
+            displayMode = mode;
+            document.querySelectorAll('.terminal-display-mode .mode-btn').forEach(btn => {
+                btn.classList.toggle('active', btn.textContent.toLowerCase() === mode);
+            });
+        }
+
+        function togglePause() {
+            isPaused = !isPaused;
+            const pauseBtn = document.getElementById('pauseBtn');
+            const indicator = document.getElementById('pauseIndicator');
+
+            if (isPaused) {
+                pauseBtn.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align: middle; margin-right: 4px;"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>继续`;
+            } else {
+                pauseBtn.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align: middle; margin-right: 4px;"><rect x="6" y="4" width="4" height="16"></rect><rect x="14" y="4" width="4" height="16"></rect></svg>暂停`;
+            }
+            indicator.classList.toggle('visible', isPaused);
+        }
+
+        // Terminal Canvas Functions
+        function initTerminalCanvas() {
+            termCanvas = document.getElementById('terminalCanvas');
+            if (!termWebGLRenderer) {
+                termCtx = termCanvas.getContext('2d', { alpha: false });
+            }
+
+            resizeTerminalCanvas();
+
+            // Mouse wheel scrolling
+            termCanvas.addEventListener('wheel', (e) => {
+                e.preventDefault();
+                const contentHeight = terminalLines.length * termLineHeight;
+                const canvasHeight = termCanvas.height / (window.devicePixelRatio || 1);
+                const maxScroll = Math.max(0, contentHeight - canvasHeight);
+                termScrollY = Math.max(0, Math.min(maxScroll, termScrollY + e.deltaY));
+                requestTermRender();
+            }, { passive: false });
+
+            // Initial render
+            requestTermRender();
+        }
+
+        function resizeTerminalCanvas() {
+            if (!termCanvas) return;
+            const wrapper = termCanvas.parentElement;
+            const dpr = window.devicePixelRatio || 1;
+
+            termCanvas.width = wrapper.clientWidth * dpr;
+            termCanvas.height = wrapper.clientHeight * dpr;
+            termCanvas.style.width = wrapper.clientWidth + 'px';
+            termCanvas.style.height = wrapper.clientHeight + 'px';
+
+            if (termWebGLRenderer) {
+                termWebGLRenderer.setSize(termCanvas.width, termCanvas.height);
+                requestTermRender();
+                return;
+            }
+
+            termCtx.scale(dpr, dpr);
+            termCtx.font = termFont;
+
+            requestTermRender();
+        }
+
+        function requestTermRender() {
+            if (!isTermDirty) {
+                isTermDirty = true;
+                if (termWebGLRenderer) {
+                    termAnimFrame = requestAnimationFrame(() => {
+                        isTermDirty = false;
+                        termWebGLRenderer.render(terminalLines, termScrollY, termLineHeight, 12);
+                    });
+                } else {
+                    termAnimFrame = requestAnimationFrame(renderTerminal);
+                }
+            }
+        }
+
+        function renderTerminal() {
+            isTermDirty = false;
+
+            // WebGL path is handled in requestTermRender, this is Canvas 2D fallback
+            if (termWebGLRenderer) return;
+
+            const width = termCanvas.width / (window.devicePixelRatio || 1);
+            const height = termCanvas.height / (window.devicePixelRatio || 1);
+
+            // Clear background
+            termCtx.fillStyle = '#f7f5f4';
+            termCtx.fillRect(0, 0, width, height);
+
+            // Calculate visible lines
+            const startLine = Math.floor(termScrollY / termLineHeight);
+            const visibleLines = Math.ceil(height / termLineHeight) + 1;
+            const endLine = Math.min(startLine + visibleLines, terminalLines.length);
+
+            // Draw lines
+            termCtx.font = termFont;
+            const padding = 12;
+            const lineStartY = -termScrollY + startLine * termLineHeight + padding;
+
+            for (let i = startLine; i < endLine; i++) {
+                const line = terminalLines[i];
+                const y = lineStartY + (i - startLine) * termLineHeight + termLineHeight * 0.8;
+
+                // Draw timestamp
+                termCtx.fillStyle = '#8e8b82';
+                termCtx.fillText(`[${line.timestamp}]`, padding, y);
+                const timestampWidth = termCtx.measureText(`[${line.timestamp}] `).width;
+
+                // Draw direction arrow
+                termCtx.fillStyle = line.color;
+                termCtx.fillText(line.direction, padding + timestampWidth, y);
+                const dirWidth = termCtx.measureText(`${line.direction} `).width;
+
+                // Draw left border indicator (inline, next to content)
+                const indicatorX = padding + timestampWidth + dirWidth;
+                termCtx.fillStyle = line.borderColor;
+                termCtx.fillRect(indicatorX, y - termLineHeight * 0.55, 3, termLineHeight * 0.9);
+
+                // Draw content with truncation if needed
+                const contentX = indicatorX + 10;
+                const maxContentWidth = width - contentX - padding;
+                let content = line.content;
+
+                // Simple truncation
+                while (content.length > 0 && termCtx.measureText(content).width > maxContentWidth) {
+                    content = content.slice(0, -1);
+                }
+
+                termCtx.fillStyle = line.color;
+                termCtx.fillText(content, contentX, y);
+            }
+        }
+
+        function addTerminalLine(type, direction, content, timestamp) {
+            const colors = {
+                tx: '#3d8a7a',
+                rx: '#3d8a52',
+                system: '#6c6a64',
+                error: '#c64545'
+            };
+
+            const borderColors = {
+                tx: '#5db8a6',
+                rx: '#5db872',
+                system: '#8e8b82',
+                error: '#c64545'
+            };
+
+            const arrows = {
+                tx: '→',
+                rx: '←',
+                system: '*',
+                error: '✗'
+            };
+
+            terminalLines.push({
+                type: type,
+                direction: arrows[direction] || direction,
+                content: content,
+                timestamp: timestamp || getTimestamp(),
+                color: colors[type] || colors.system,
+                borderColor: borderColors[type] || borderColors.system
+            });
+
+            // Limit lines
+            if (terminalLines.length > termMaxLines) {
+                terminalLines.shift();
+            }
+
+            // Auto scroll if not paused
+            if (!isPaused) {
+                const contentHeight = terminalLines.length * termLineHeight;
+                const canvasHeight = termCanvas ? (termCanvas.height / (window.devicePixelRatio || 1)) : 0;
+                termScrollY = Math.max(0, contentHeight - canvasHeight);
+            }
+
+            requestTermRender();
+        }
+
+        function clearTerminal() {
+            terminalLines = [];
+            termScrollY = 0;
+            if (termWebGLRenderer) {
+                termWebGLRenderer.clear();
+            }
+            requestTermRender();
+        }
+
+        function addDataLine(data) {
+            const timestamp = data.timestamp || getTimestamp();
+            const direction = data.direction;
+            let content = displayMode === 'hex' ? data.hex : data.ascii;
+            // Strip channel names from RX data for cleaner terminal display
+            if (direction === 'rx' && displayMode === 'ascii' && content) {
+                content = content.replace(/([^:,]+):([\d.]+)/g, '$2');
+            }
+            addTerminalLine(direction, direction, content, timestamp);
+        }
+
+        function addSystemMessage(message) {
+            addTerminalLine('system', 'system', `*** ${message} ***`);
+        }
+
+        function addErrorMessage(message) {
+            addTerminalLine('error', 'error', `ERROR: ${message}`);
+        }
+
+        function getTimestamp() {
+            const now = new Date();
+            const hours = String(now.getHours()).padStart(2, '0');
+            const minutes = String(now.getMinutes()).padStart(2, '0');
+            const seconds = String(now.getSeconds()).padStart(2, '0');
+            const ms = String(now.getMilliseconds()).padStart(3, '0');
+            return `${hours}:${minutes}:${seconds}.${ms}`;
+        }
+
+        function escapeHtml(text) {
+            const div = document.createElement('div');
+            div.textContent = text;
+            return div.innerHTML;
+        }
+
+        // Statistics
+        function updateStats(stats) {
+            const now = Date.now();
+            const elapsed = (now - lastStats.timestamp) / 1000; // seconds
+
+            // Calculate rates
+            let txRate = 0;
+            let rxRate = 0;
+            if (elapsed > 0) {
+                txRate = Math.max(0, (stats.tx_bytes - lastStats.tx_bytes) / elapsed);
+                rxRate = Math.max(0, (stats.rx_bytes - lastStats.rx_bytes) / elapsed);
+            }
+
+            // Update values (MB)
+            document.getElementById('txBytes').textContent = (stats.tx_bytes / (1024 * 1024)).toFixed(2) + ' MB';
+            document.getElementById('rxBytes').textContent = (stats.rx_bytes / (1024 * 1024)).toFixed(2) + ' MB';
+            document.getElementById('txCount').textContent = stats.tx_count.toLocaleString();
+            document.getElementById('rxCount').textContent = stats.rx_count.toLocaleString();
+
+            // Update traffic bar
+            const txWidth = Math.min(100, (txRate / TRAFFIC_BAR_MAX) * 100);
+            const rxWidth = Math.min(100, (rxRate / TRAFFIC_BAR_MAX) * 100);
+            document.getElementById('trafficBarTx').style.width = txWidth + '%';
+            document.getElementById('trafficBarRx').style.width = rxWidth + '%';
+
+            // Update rate text
+            const totalRate = txRate + rxRate;
+            document.getElementById('trafficRate').textContent = formatTrafficRate(totalRate);
+
+            // Store for next calculation
+            lastStats = {
+                tx_bytes: stats.tx_bytes,
+                rx_bytes: stats.rx_bytes,
+                timestamp: now
+            };
+        }
+
+        function formatTrafficRate(bytesPerSec) {
+            return (bytesPerSec / (1024 * 1024)).toFixed(2) + ' MB/s';
+        }
+
+        async function resetStats() {
+            try {
+                await fetch('/api/reset-stats', { method: 'POST' });
+                lastStats = { tx_bytes: 0, rx_bytes: 0, timestamp: Date.now() };
+                document.getElementById('trafficBarTx').style.width = '0%';
+                document.getElementById('trafficBarRx').style.width = '0%';
+                document.getElementById('trafficRate').textContent = '0.00 MB/s';
+                showToast('统计已重置', 'success');
+            } catch (error) {
+                showToast('重置失败: ' + error.message, 'error');
+            }
+        }
+
+        // History
+        function updateHistory(history) {
+            const panel = document.getElementById('historyPanel');
+
+            if (history.length === 0) {
+                panel.innerHTML = '<div style="padding: 10px; color: var(--text-secondary); text-align: center;">暂无历史记录</div>';
+                return;
+            }
+
+            panel.innerHTML = '';
+            history.forEach((item, index) => {
+                const div = document.createElement('div');
+                div.className = 'history-item';
+                div.innerHTML = `
+                    <span class="history-data">${escapeHtml(item.data)}</span>
+                    <span class="history-meta">${item.mode.toUpperCase()}${item.add_newline ? ' +NL' : ''}</span>
+                `;
+                div.onclick = () => loadHistoryItem(item);
+                panel.appendChild(div);
+            });
+        }
+
+        function loadHistoryItem(item) {
+            document.getElementById('sendInput').value = item.data;
+            setSendMode(item.mode);
+            document.getElementById('addNewline').checked = item.add_newline;
+        }
+
+        async function clearHistory() {
+            try {
+                await fetch('/api/clear-history', { method: 'POST' });
+                document.getElementById('historyPanel').innerHTML = '<div style="padding: 10px; color: var(--text-secondary); text-align: center;">暂无历史记录</div>';
+                showToast('历史已清空', 'success');
+            } catch (error) {
+                showToast('清空失败: ' + error.message, 'error');
+            }
+        }
+
+        // Tabs
+        function switchTab(tab) {
+            document.querySelectorAll('.tab').forEach(el => el.classList.remove('active'));
+            document.querySelectorAll('.tab-content').forEach(el => el.classList.remove('active'));
+
+            event.target.classList.add('active');
+            document.getElementById(tab + 'Tab').classList.add('active');
+
+            if (tab === 'chart') {
+                setTimeout(resizeCanvas, 100);
+            }
+        }
+
+        // File transfer
+        function initFileDropZone() {
+            const dropZone = document.getElementById('fileDropZone');
+
+            dropZone.addEventListener('dragover', (e) => {
+                e.preventDefault();
+                dropZone.classList.add('dragover');
+            });
+
+            dropZone.addEventListener('dragleave', () => {
+                dropZone.classList.remove('dragover');
+            });
+
+            dropZone.addEventListener('drop', (e) => {
+                e.preventDefault();
+                dropZone.classList.remove('dragover');
+                const files = e.dataTransfer.files;
+                if (files.length > 0) {
+                    handleFile(files[0]);
+                }
+            });
+        }
+
+        function handleFileSelect(event) {
+            const file = event.target.files[0];
+            if (file) {
+                handleFile(file);
+            }
+        }
+
+        async function handleFile(file) {
+            if (!connected) {
+                showToast('请先连接串口', 'warning');
+                return;
+            }
+
+            const info = document.getElementById('fileTransferInfo');
+            const progressBar = document.getElementById('fileProgressBar');
+            const progressFill = document.getElementById('fileProgressFill');
+
+            info.innerHTML = `正在发送: <strong>${file.name}</strong> (${formatBytes(file.size)})`;
+            progressBar.style.display = 'block';
+
+            const reader = new FileReader();
+            reader.onload = async (e) => {
+                const data = new Uint8Array(e.target.result);
+                const packetSize = parseInt(document.getElementById('packetSize').value);
+                const interval = parseInt(document.getElementById('packetInterval').value);
+                const protocol = document.getElementById('transferProtocol').value;
+
+                try {
+                    // Simple packet-based transfer
+                    for (let offset = 0; offset < data.length; offset += packetSize) {
+                        const packet = data.slice(offset, offset + packetSize);
+
+                        // Convert to hex for sending
+                        const hexStr = Array.from(packet)
+                            .map(b => b.toString(16).padStart(2, '0'))
+                            .join(' ');
+
+                        const response = await fetch('/api/send', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({
+                                data: hexStr,
+                                mode: 'hex',
+                                add_newline: false,
+                            }),
+                        });
+
+                        if (!response.ok) {
+                            throw new Error('发送失败');
+                        }
+
+                        // Update progress
+                        const progress = Math.round((offset + packet.length) / data.length * 100);
+                        progressFill.style.width = progress + '%';
+                        progressFill.textContent = progress + '%';
+
+                        // Wait for interval
+                        if (offset + packetSize < data.length) {
+                            await new Promise(r => setTimeout(r, interval));
+                        }
+                    }
+
+                    info.innerHTML += '<br><span style="color: #5db872;">✓ 文件发送完成</span>';
+                    showToast('文件发送完成', 'success');
+                } catch (error) {
+                    info.innerHTML += `<br><span style="color: #c64545;">✗ 发送失败: ${error.message}</span>`;
+                    showToast('文件发送失败: ' + error.message, 'error');
+                }
+            };
+
+            reader.readAsArrayBuffer(file);
+        }
+
+        function formatBytes(bytes) {
+            if (bytes === 0) return '0 Bytes';
+            const k = 1024;
+            const sizes = ['Bytes', 'KB', 'MB', 'GB'];
+            const i = Math.floor(Math.log(bytes) / Math.log(k));
+            return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
+        }
+
+        // Configuration export/import
+        function exportConfig() {
+            const config = {
+                port: selectedPort,
+                baudrate: document.getElementById('baudrate').value,
+                bytesize: document.getElementById('bytesize').value,
+                parity: document.getElementById('parity').value,
+                stopbits: document.getElementById('stopbits').value,
+                flowcontrol: document.getElementById('flowcontrol').value,
+                displayMode: displayMode,
+                sendMode: sendMode,
+                addNewline: document.getElementById('addNewline').checked,
+                autoSendInterval: document.getElementById('autoSendInterval').value,
+                timestamp: new Date().toISOString(),
+            };
+
+            const blob = new Blob([JSON.stringify(config, null, 2)], { type: 'application/json' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `serial-config-${new Date().toISOString().slice(0, 10)}.json`;
+            a.click();
+            URL.revokeObjectURL(url);
+
+            showToast('配置已导出', 'success');
+        }
+
+        function importConfig() {
+            document.getElementById('configFileInput').click();
+        }
+
+        function handleConfigImport(event) {
+            const file = event.target.files[0];
+            if (!file) return;
+
+            const reader = new FileReader();
+            reader.onload = (e) => {
+                try {
+                    const config = JSON.parse(e.target.result);
+
+                    if (config.port) selectedPort = config.port;
+                    if (config.baudrate) document.getElementById('baudrate').value = config.baudrate;
+                    if (config.bytesize) document.getElementById('bytesize').value = config.bytesize;
+                    if (config.parity) document.getElementById('parity').value = config.parity;
+                    if (config.stopbits) document.getElementById('stopbits').value = config.stopbits;
+                    if (config.flowcontrol) document.getElementById('flowcontrol').value = config.flowcontrol;
+                    if (config.displayMode) setDisplayMode(config.displayMode);
+                    if (config.sendMode) setSendMode(config.sendMode);
+                    if (config.addNewline !== undefined) document.getElementById('addNewline').checked = config.addNewline;
+                    if (config.autoSendInterval) document.getElementById('autoSendInterval').value = config.autoSendInterval;
+
+                    // Refresh port list to select the port
+                    refreshPorts();
+
+                    showToast('配置已导入', 'success');
+                } catch (error) {
+                    showToast('配置导入失败: ' + error.message, 'error');
+                }
+            };
+            reader.readAsText(file);
+        }
+
+        // Toast notifications
+        function showToast(message, type = 'info') {
+            const container = document.getElementById('toastContainer');
+            const toast = document.createElement('div');
+            toast.className = `toast ${type}`;
+            toast.textContent = message;
+            container.appendChild(toast);
+
+            setTimeout(() => {
+                toast.remove();
+            }, 3000);
+        }
+    </script>
+</body>
+</html>
