@@ -21,6 +21,7 @@ serial-assistant = "serial_assistant.main:main"
 dev = [
     "pytest>=7.4.0",
     "ruff>=0.1.0",
+    "pyinstaller>=6.6.0",
 ]
 
 [build-system]
