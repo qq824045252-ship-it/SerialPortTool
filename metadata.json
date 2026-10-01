@@ -1,0 +1,9 @@
+{
+  "name": "Serial Assistant",
+  "description": "Web-based serial debugging assistant with real-time WebSocket telemetry, interactive multi-channel WebGL plotting, and simulated IoT sensor streaming.",
+  "prompt": "Serial port assistant debugging tool with real-time charts and terminal",
+  "version": "1.0.0",
+  "capabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

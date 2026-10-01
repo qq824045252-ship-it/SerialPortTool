@@ -4,6 +4,9 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Serial Assistant - 串口调试助手</title>
+    <meta name="description" content="Web-based serial debugging assistant with real-time WebSocket telemetry, interactive multi-channel WebGL plotting, and simulated IoT sensor streaming.">
+    <meta property="og:title" content="Serial Assistant - 串口调试助手">
+    <meta property="og:description" content="Web-based serial debugging assistant with real-time WebSocket telemetry, interactive multi-channel WebGL plotting, and simulated IoT sensor streaming.">
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%94%8C%3C/text%3E%3C/svg%3E">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -1376,6 +1379,18 @@
                 </button>
             </div>
 
+            <!-- Send History -->
+            <div class="section">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+                    <div class="section-title" style="margin-bottom: 0;">发送历史</div>
+                    <button class="btn btn-secondary" onclick="clearHistory()" style="padding: 2px 8px; font-size: 0.7rem;">清空</button>
+                </div>
+                <div class="history-panel" id="historyPanel">
+                    <div style="padding: 10px; color: var(--text-secondary); text-align: center; font-size: 0.75rem;">暂无历史记录</div>
+                </div>
+            </div>
+
+            <input type="file" id="configFileInput" style="display: none;" accept=".json" onchange="handleConfigImport(event)">
         </div>
 
         <div class="content">
@@ -2346,12 +2361,21 @@ class ChartWebGLRenderer {
         let hasData = false;
         let minX = 0, maxX = 0, minY = 0, maxY = 0;
 
-        if (this._boundsCache.dirty) {
+        // Auto-adapt bounds to only currently enabled series
+        let targetSeries = seriesEntries.filter(([name]) => settings.seriesEnabled?.[name] !== false);
+        if (targetSeries.length === 0 && seriesEntries.length > 0) {
+            targetSeries = seriesEntries;
+        }
+
+        const enabledKey = targetSeries.map(([name]) => name).join(',');
+
+        if (this._boundsCache.dirty || this._boundsCache.enabledKey !== enabledKey) {
             let cminX = Infinity, cmaxX = -Infinity, cminY = Infinity, cmaxY = -Infinity;
-            for (const [, s] of seriesEntries) {
+            for (const [, s] of targetSeries) {
                 if (s.points.length === 0) continue;
                 hasData = true;
-                for (const p of s.points) {
+                for (let i = 0; i < s.points.length; i++) {
+                    const p = s.points[i];
                     cminX = Math.min(cminX, p.x);
                     cmaxX = Math.max(cmaxX, p.x);
                     cminY = Math.min(cminY, p.y);
@@ -2364,6 +2388,8 @@ class ChartWebGLRenderer {
             this._boundsCache.minY = cminY;
             this._boundsCache.maxY = cmaxY;
             this._boundsCache.dirty = false;
+            this._boundsCache.enabledKey = enabledKey;
+            this._textDirty = true;
         }
 
         hasData = this._boundsCache.hasData;
@@ -2384,9 +2410,16 @@ class ChartWebGLRenderer {
         if (settings.yAxisMode === 'fixed') {
             minY = settings.yMin;
             maxY = settings.yMax;
-        } else if (minY === maxY) {
-            minY -= 1;
-            maxY += 1;
+        } else {
+            if (minY === maxY) {
+                minY -= 1;
+                maxY += 1;
+            } else {
+                const span = maxY - minY;
+                const margin = span * 0.05;
+                minY -= margin;
+                maxY += margin;
+            }
         }
 
         if (minX === maxX) {
@@ -2596,11 +2629,16 @@ class ChartWebGLRenderer {
             ctx.textAlign = 'right';
             ctx.textBaseline = 'middle';
 
+            const span = maxY - minY;
+            let decimals = 1;
+            if (span < 0.1) decimals = 3;
+            else if (span < 2) decimals = 2;
+
             for (let i = 0; i <= 5; i++) {
                 const y = (padding + (chartHeight / 5) * i) * dpr;
-                let value = maxY - ((maxY - minY) / 5) * i;
+                let value = maxY - (span / 5) * i;
                 if (Math.abs(value) < 1e-10) value = 0;
-                ctx.fillText(value.toFixed(1), (padding - 5) * dpr, y);
+                ctx.fillText(value.toFixed(decimals), (padding - 5) * dpr, y);
             }
 
             ctx.textAlign = 'center';
@@ -3369,7 +3407,8 @@ class TerminalWebGLRenderer {
 
         // WebSocket connection
         function initWebSocket() {
-            const wsUrl = `ws://${window.location.host}/ws`;
+            const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+            const wsUrl = `${protocol}//${window.location.host}/ws`;
             ws = new WebSocket(wsUrl);
 
             ws.onopen = () => {
@@ -3604,12 +3643,19 @@ class TerminalWebGLRenderer {
             const allSeries = Object.entries(chartSeries);
             if (allSeries.length === 0) return;
 
-            // Find min/max
+            // Target only enabled series for auto-scaling
+            let targetSeries = allSeries.filter(([name]) => chartSettings.seriesEnabled?.[name] !== false);
+            if (targetSeries.length === 0) {
+                targetSeries = allSeries;
+            }
+
+            // Find min/max only from enabled series
             let minY = Infinity, maxY = -Infinity;
             let minX = Infinity, maxX = -Infinity;
 
-            for (const [, points] of allSeries) {
-                for (const point of points) {
+            for (const [, points] of targetSeries) {
+                for (let i = 0; i < points.length; i++) {
+                    const point = points[i];
                     minY = Math.min(minY, point.y);
                     maxY = Math.max(maxY, point.y);
                     minX = Math.min(minX, point.x);
@@ -3621,9 +3667,16 @@ class TerminalWebGLRenderer {
             if (chartSettings.yAxisMode === 'fixed') {
                 minY = chartSettings.yMin;
                 maxY = chartSettings.yMax;
-            } else if (minY === maxY) {
-                minY -= 1;
-                maxY += 1;
+            } else {
+                if (minY === maxY) {
+                    minY -= 1;
+                    maxY += 1;
+                } else {
+                    const span = maxY - minY;
+                    const margin = span * 0.05;
+                    minY -= margin;
+                    maxY += margin;
+                }
             }
 
             if (minX === maxX) {
@@ -3721,11 +3774,16 @@ class TerminalWebGLRenderer {
                 ctx.textAlign = 'right';
 
                 // Y-axis values
+                const span = maxY - minY;
+                let decimals = 1;
+                if (span < 0.1) decimals = 3;
+                else if (span < 2) decimals = 2;
+
                 for (let i = 0; i <= 5; i++) {
                     const y = padding + (chartHeight / 5) * i;
-                    let value = maxY - ((maxY - minY) / 5) * i;
+                    let value = maxY - (span / 5) * i;
                     if (Math.abs(value) < 1e-10) value = 0;
-                    ctx.fillText(value.toFixed(1), padding - 5, y + 3);
+                    ctx.fillText(value.toFixed(decimals), padding - 5, y + 3);
                 }
 
                 // X-axis values (show time range)
@@ -3806,6 +3864,12 @@ class TerminalWebGLRenderer {
             const yAxisMode = document.getElementById('chartYAxisMode').value;
             const fixedRangeInputs = document.getElementById('fixedYRangeInputs');
             fixedRangeInputs.style.display = yAxisMode === 'fixed' ? 'flex' : 'none';
+            chartSettings.yAxisMode = yAxisMode;
+            if (chartWebGLRenderer) {
+                chartWebGLRenderer._boundsCache.dirty = true;
+                chartWebGLRenderer._textDirty = true;
+            }
+            drawChartThrottled();
         }
 
         function onSmoothChange() {
@@ -3818,7 +3882,22 @@ class TerminalWebGLRenderer {
             allSeries.forEach(key => {
                 const input = document.getElementById(`enable_${key}`);
                 if (input) input.checked = checked;
+                chartSettings.seriesEnabled[key] = checked;
             });
+            if (chartWebGLRenderer) {
+                chartWebGLRenderer._boundsCache.dirty = true;
+                chartWebGLRenderer._textDirty = true;
+            }
+            drawChartThrottled();
+        }
+
+        function onSeriesToggle(key, enabled) {
+            chartSettings.seriesEnabled[key] = enabled;
+            if (chartWebGLRenderer) {
+                chartWebGLRenderer._boundsCache.dirty = true;
+                chartWebGLRenderer._textDirty = true;
+            }
+            drawChartThrottled();
         }
 
         function updateSeriesSettingsInputs() {
@@ -3842,7 +3921,7 @@ class TerminalWebGLRenderer {
                 div.style.gap = '5px';
                 div.innerHTML = `
                     <div style="display: flex; align-items: center; gap: 8px;">
-                        <input type="checkbox" id="enable_${key}" ${enabled ? 'checked' : ''} style="cursor: pointer;">
+                        <input type="checkbox" id="enable_${key}" ${enabled ? 'checked' : ''} style="cursor: pointer;" onchange="onSeriesToggle('${key}', this.checked)">
                         <input type="color" class="chart-settings-color" id="color_${key}" value="${color}" style="width: 30px; height: 20px;">
                         <span style="font-size: 0.7rem; color: var(--text-secondary);">${key}</span>
                     </div>
@@ -3925,6 +4004,10 @@ class TerminalWebGLRenderer {
             }
 
             // Redraw chart with new settings
+            if (chartWebGLRenderer) {
+                chartWebGLRenderer._boundsCache.dirty = true;
+                chartWebGLRenderer._textDirty = true;
+            }
             drawChartThrottled();
             showToast('图表设置已应用', 'success');
         }
@@ -4424,19 +4507,20 @@ class TerminalWebGLRenderer {
         // History
         function updateHistory(history) {
             const panel = document.getElementById('historyPanel');
+            if (!panel) return;
 
-            if (history.length === 0) {
-                panel.innerHTML = '<div style="padding: 10px; color: var(--text-secondary); text-align: center;">暂无历史记录</div>';
+            if (!history || history.length === 0) {
+                panel.innerHTML = '<div style="padding: 10px; color: var(--text-secondary); text-align: center; font-size: 0.75rem;">暂无历史记录</div>';
                 return;
             }
 
             panel.innerHTML = '';
-            history.forEach((item, index) => {
+            history.forEach((item) => {
                 const div = document.createElement('div');
                 div.className = 'history-item';
                 div.innerHTML = `
-                    <span class="history-data">${escapeHtml(item.data)}</span>
-                    <span class="history-meta">${item.mode.toUpperCase()}${item.add_newline ? ' +NL' : ''}</span>
+                    <span class="history-data" title="${escapeHtml(item.data || '')}">${escapeHtml(item.data || '')}</span>
+                    <span class="history-meta">${(item.mode || 'ASCII').toUpperCase()}${item.add_newline ? ' +NL' : ''}</span>
                 `;
                 div.onclick = () => loadHistoryItem(item);
                 panel.appendChild(div);
@@ -4444,15 +4528,22 @@ class TerminalWebGLRenderer {
         }
 
         function loadHistoryItem(item) {
-            document.getElementById('sendInput').value = item.data;
-            setSendMode(item.mode);
-            document.getElementById('addNewline').checked = item.add_newline;
+            const sendInput = document.getElementById('sendInput');
+            if (sendInput) sendInput.value = item.data || '';
+            if (item.mode) setSendMode(item.mode);
+            const addNewline = document.getElementById('addNewline');
+            if (addNewline && item.add_newline !== undefined) {
+                addNewline.checked = item.add_newline;
+            }
         }
 
         async function clearHistory() {
             try {
                 await fetch('/api/clear-history', { method: 'POST' });
-                document.getElementById('historyPanel').innerHTML = '<div style="padding: 10px; color: var(--text-secondary); text-align: center;">暂无历史记录</div>';
+                const panel = document.getElementById('historyPanel');
+                if (panel) {
+                    panel.innerHTML = '<div style="padding: 10px; color: var(--text-secondary); text-align: center; font-size: 0.75rem;">暂无历史记录</div>';
+                }
                 showToast('历史已清空', 'success');
             } catch (error) {
                 showToast('清空失败: ' + error.message, 'error');
