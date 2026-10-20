@@ -1,0 +1,108 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1180" height="660" viewBox="0 0 1180 660">
+  <defs>
+    <marker id="uiArrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#4a4a4a"/>
+    </marker>
+    <pattern id="clipHatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+      <rect width="8" height="8" fill="#fbeceb"/>
+      <line x1="0" y1="0" x2="0" y2="8" stroke="#e2b3ae" stroke-width="3"/>
+    </pattern>
+  </defs>
+
+  <rect x="0" y="0" width="1180" height="660" fill="#f7f4ef"/>
+  <text x="40" y="46" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="23" font-weight="700" fill="#2b2b2b">侧栏布局：从「被窗口裁切」到「完整可见」</text>
+  <text x="40" y="74" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="14" fill="#5c5c5c">默认窗口高度 760 pt（实测内容 826 px）下，左栏的卡片总高原本超过视口；压缩排版后全部落进窗口。</text>
+
+  <!-- BEFORE -->
+  <rect x="40" y="92" width="520" height="500" rx="12" fill="#ffffff" stroke="#b23a3a" stroke-width="1.6" stroke-dasharray="6 4"/>
+  <text x="62" y="122" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="16" font-weight="700" fill="#8f2f2f">修复前：内容约 960 px，视口 783 px</text>
+
+  <!-- viewport -->
+  <rect x="76" y="140" width="300" height="360" rx="6" fill="#f7f4ef" stroke="#8c8276" stroke-width="1.2"/>
+  <!-- settings card -->
+  <rect x="86" y="150" width="280" height="196" rx="7" fill="#ffffff" stroke="#8c8276" stroke-width="1.1"/>
+  <text x="98" y="172" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13" font-weight="700" fill="#2b2b2b">串口配置 (Settings)</text>
+  <rect x="98" y="182" width="256" height="18" rx="4" fill="#eeeae2"/>
+  <rect x="98" y="206" width="256" height="18" rx="4" fill="#eeeae2"/>
+  <rect x="98" y="230" width="256" height="18" rx="4" fill="#eeeae2"/>
+  <rect x="98" y="254" width="256" height="18" rx="4" fill="#eeeae2"/>
+  <rect x="98" y="278" width="256" height="18" rx="4" fill="#eeeae2"/>
+  <text x="102" y="328" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="12" fill="#6b6b6b">4 个字段各占一整行</text>
+
+  <!-- stats card -->
+  <rect x="86" y="356" width="280" height="104" rx="7" fill="#ffffff" stroke="#8c8276" stroke-width="1.1"/>
+  <text x="98" y="378" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13" font-weight="700" fill="#2b2b2b">收发统计</text>
+  <rect x="98" y="386" width="120" height="34" rx="4" fill="#eeeae2"/>
+  <rect x="226" y="386" width="120" height="34" rx="4" fill="#eeeae2"/>
+  <rect x="98" y="424" width="248" height="26" rx="4" fill="#eeeae2"/>
+
+  <!-- history card, clipped -->
+  <rect x="86" y="470" width="280" height="96" rx="7" fill="#ffffff" stroke="#8c8276" stroke-width="1.1"/>
+  <text x="98" y="492" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13" font-weight="700" fill="#2b2b2b">发送历史</text>
+  <rect x="98" y="500" width="256" height="18" rx="4" fill="#eeeae2"/>
+  <rect x="98" y="524" width="256" height="18" rx="4" fill="#eeeae2"/>
+
+  <!-- window bottom + clipping -->
+  <line x1="76" y1="500" x2="376" y2="500" stroke="#b23a3a" stroke-width="2"/>
+  <rect x="86" y="500" width="280" height="66" fill="url(#clipHatch)" opacity="0.85"/>
+  <text x="86" y="536" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13" font-weight="700" fill="#8f2f2f">窗口下沿：实时流量 / 重置统计</text>
+  <text x="86" y="556" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13" font-weight="700" fill="#8f2f2f">被裁切，只能滚动才能看到</text>
+
+  <text x="404" y="196" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="12" fill="#5c5c5c">字段：标签 + 32 px 下拉</text>
+  <text x="404" y="216" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="12" fill="#5c5c5c">× 4 = 196 px 高</text>
+  <text x="404" y="392" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="12" fill="#5c5c5c">数字 16 px + 内边距 8 px</text>
+  <text x="404" y="412" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="12" fill="#5c5c5c">流量块再占 35 px</text>
+  <text x="404" y="486" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="12" fill="#5c5c5c">历史：4 个全宽按钮</text>
+  <text x="404" y="506" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="12" fill="#5c5c5c">再叠 150 px</text>
+
+  <!-- arrow -->
+  <line x1="572" y1="340" x2="626" y2="340" stroke="#4a4a4a" stroke-width="2.2" marker-end="url(#uiArrow)"/>
+  <text x="546" y="322" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13" font-weight="700" fill="#3a6ea5">紧凑排版</text>
+
+  <!-- AFTER -->
+  <rect x="636" y="92" width="504" height="500" rx="12" fill="#ffffff" stroke="#4b7f52" stroke-width="1.8"/>
+  <text x="658" y="122" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="16" font-weight="700" fill="#2f5c35">修复后：内容约 760 px，全部可见</text>
+
+  <rect x="672" y="140" width="300" height="360" rx="6" fill="#f7f4ef" stroke="#8c8276" stroke-width="1.2"/>
+
+  <!-- settings compact -->
+  <rect x="682" y="150" width="280" height="178" rx="7" fill="#ffffff" stroke="#8c8276" stroke-width="1.1"/>
+  <text x="694" y="172" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13" font-weight="700" fill="#2b2b2b">串口配置 (Settings)</text>
+  <rect x="694" y="182" width="256" height="18" rx="4" fill="#eeeae2"/>
+  <rect x="694" y="206" width="256" height="18" rx="4" fill="#eeeae2"/>
+  <rect x="694" y="230" width="124" height="18" rx="4" fill="#eeeae2"/>
+  <rect x="826" y="230" width="124" height="18" rx="4" fill="#eeeae2"/>
+  <rect x="694" y="254" width="124" height="18" rx="4" fill="#eeeae2"/>
+  <rect x="826" y="254" width="124" height="18" rx="4" fill="#eeeae2"/>
+  <rect x="694" y="282" width="256" height="18" rx="4" fill="#eeeae2"/>
+  <text x="698" y="318" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="12" fill="#4b7f52">四个字段排成 2×2，省 2 行</text>
+
+  <!-- stats compact -->
+  <rect x="682" y="338" width="280" height="96" rx="7" fill="#ffffff" stroke="#8c8276" stroke-width="1.1"/>
+  <text x="694" y="360" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13" font-weight="700" fill="#2b2b2b">收发统计</text>
+  <rect x="694" y="368" width="120" height="24" rx="4" fill="#eeeae2"/>
+  <rect x="822" y="368" width="120" height="24" rx="4" fill="#eeeae2"/>
+  <rect x="694" y="396" width="248" height="24" rx="4" fill="#eeeae2"/>
+
+  <!-- history compact -->
+  <rect x="682" y="444" width="280" height="46" rx="7" fill="#ffffff" stroke="#8c8276" stroke-width="1.1"/>
+  <text x="694" y="462" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13" font-weight="700" fill="#2b2b2b">发送历史</text>
+  <rect x="694" y="470" width="44" height="14" rx="3" fill="#eeeae2"/>
+  <rect x="744" y="470" width="72" height="14" rx="3" fill="#eeeae2"/>
+  <rect x="822" y="470" width="60" height="14" rx="3" fill="#eeeae2"/>
+
+  <!-- breathing room -->
+  <line x1="672" y1="500" x2="972" y2="500" stroke="#4b7f52" stroke-width="2"/>
+  <text x="690" y="528" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13" font-weight="700" fill="#2f5c35">窗口下沿：所有卡片完整，底部留 4 px 余量</text>
+  <rect x="688" y="540" width="316" height="26" rx="5" fill="#eaf3ec" stroke="#4b7f52" stroke-width="1.2"/>
+  <text x="700" y="558" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13" fill="#2f5c35">实测：实时流量 y=615 · 重置统计 y=646</text>
+
+  <text x="988" y="176" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="12" fill="#5c5c5c">选择框 96 px</text>
+  <text x="988" y="196" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="12" fill="#5c5c5c">卡片内宽 200 px</text>
+  <text x="988" y="374" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="12" fill="#5c5c5c">数字 14 px</text>
+  <text x="988" y="394" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="12" fill="#5c5c5c">卡片高 96 px</text>
+  <text x="988" y="468" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="12" fill="#5c5c5c">历史改成一行</text>
+  <text x="988" y="488" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="12" fill="#5c5c5c">胶囊按钮</text>
+
+  <text x="40" y="628" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="12" fill="#6b6b6b">回归测试：internal/app/view_test.go · TestSidebarFitsAtDefaultWindowSize（1120×760 下 实时流量 / 重置统计 / 发送历史 / AT+VERSION 均不越过窗口下沿，流量标题与读数不重叠）</text>
+</svg>

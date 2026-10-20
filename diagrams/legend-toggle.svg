@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1180" height="640" viewBox="0 0 1180 640">
+  <defs>
+    <marker id="toggleArrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#3a6ea5"/>
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="1180" height="640" fill="#f7f4ef"/>
+  <text x="40" y="48" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="23" font-weight="700" fill="#2b2b2b">实时曲线图例：点击只变灰，参数不消失</text>
+  <text x="40" y="76" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="14" fill="#5c5c5c">图例始终列出全部 20 个通道；visible 只决定「画不画曲线」，不再决定「图例里有没有这一行」。</text>
+
+  <!-- visible state -->
+  <rect x="60" y="120" width="380" height="210" rx="12" fill="#ffffff" stroke="#4b7f52" stroke-width="1.8"/>
+  <text x="82" y="152" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="16" font-weight="700" fill="#2f5c35">visible = true（显示）</text>
+  <circle cx="96" cy="186" r="7" fill="#d6306a"/>
+  <text x="112" y="191" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13" fill="#2b2b2b">彩色圆点：通道自身颜色</text>
+  <text x="112" y="217" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13" fill="#2b2b2b">名称：主题正文色、加粗</text>
+  <text x="112" y="243" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13" fill="#2b2b2b">drawSeries 绘制该曲线</text>
+  <text x="112" y="269" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13" fill="#2b2b2b">自动缩放把该通道计入 Y 轴范围</text>
+  <text x="82" y="302" font-family="Consolas, Microsoft YaHei, monospace" font-size="12" fill="#6b6b6b">Chart.Visible(i) == true</text>
+
+  <!-- hidden state -->
+  <rect x="740" y="120" width="380" height="210" rx="12" fill="#ffffff" stroke="#8c8276" stroke-width="1.8"/>
+  <text x="762" y="152" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="16" font-weight="700" fill="#5c5c5c">visible = false（隐藏）</text>
+  <circle cx="776" cy="186" r="7" fill="#9a9a9a"/>
+  <text x="792" y="191" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13" fill="#6b6b6b">灰色圆点（主题 TextMuted）</text>
+  <text x="792" y="217" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13" fill="#6b6b6b">名称仍显示：灰色，不删除</text>
+  <text x="792" y="243" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13" fill="#6b6b6b">drawSeries 跳过该曲线</text>
+  <text x="792" y="269" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13" fill="#6b6b6b">样本继续写入环形区，恢复时补上历史</text>
+  <text x="762" y="302" font-family="Consolas, Microsoft YaHei, monospace" font-size="12" fill="#6b6b6b">Chart.Visible(i) == false</text>
+
+  <!-- arrows -->
+  <line x1="444" y1="188" x2="732" y2="188" stroke="#3a6ea5" stroke-width="2" marker-end="url(#toggleArrow)"/>
+  <text x="470" y="172" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13" font-weight="700" fill="#3a6ea5">点击图例行</text>
+  <text x="470" y="214" font-family="Consolas, Microsoft YaHei, monospace" font-size="12" fill="#3a6ea5">SetVisible(i, false)</text>
+
+  <line x1="732" y1="272" x2="444" y2="272" stroke="#3a6ea5" stroke-width="2" marker-end="url(#toggleArrow)"/>
+  <text x="470" y="258" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13" font-weight="700" fill="#3a6ea5">再次点击同一行</text>
+  <text x="470" y="298" font-family="Consolas, Microsoft YaHei, monospace" font-size="12" fill="#3a6ea5">SetVisible(i, true)</text>
+
+  <!-- how it is wired -->
+  <rect x="60" y="372" width="500" height="216" rx="12" fill="#eef3ea" stroke="#4b7f52" stroke-width="1.6"/>
+  <text x="80" y="402" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="15" font-weight="700" fill="#2f5c35">现在的实现（internal/uikit/chart.go）</text>
+  <text x="80" y="430" font-family="Consolas, Microsoft YaHei, monospace" font-size="13" fill="#2b2b2b">legend(ctx): for k := range c.channels { … }</text>
+  <text x="80" y="454" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13" fill="#2b2b2b">每一行都构建；visible=false 时把圆点与名称换成灰色</text>
+  <text x="80" y="480" font-family="Consolas, Microsoft YaHei, monospace" font-size="13" fill="#2b2b2b">OnClick: c.SetVisible(i, !c.Visible(i))</text>
+  <text x="80" y="506" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13" fill="#2b2b2b">同一个图例行既是状态显示，也是双向开关</text>
+  <text x="80" y="534" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13" fill="#2b2b2b">参数面板的复选框与图例共用 Chart.Visible(i)</text>
+  <text x="80" y="560" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="12" fill="#4b7f52">隐藏通道仍记录样本 → 再次显示时曲线没有断档</text>
+
+  <!-- old behaviour -->
+  <rect x="600" y="372" width="520" height="216" rx="12" fill="#fbeceb" stroke="#b23a3a" stroke-width="1.6" stroke-dasharray="6 4"/>
+  <text x="620" y="402" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="15" font-weight="700" fill="#8f2f2f">旧行为（你截图里的问题）</text>
+  <text x="620" y="430" font-family="Consolas, Microsoft YaHei, monospace" font-size="13" fill="#5c2222">if !ch.visible { continue }  // 整行不构建</text>
+  <text x="620" y="456" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13" fill="#5c2222">点击「温度」→ 曲线消失，参数行也一起消失</text>
+  <text x="620" y="482" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13" fill="#5c2222">图例里没有可点的入口，只能去「参数显示」面板找回</text>
+  <text x="620" y="508" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13" fill="#5c2222">视觉上无法区分「已隐藏」与「不存在这个参数」</text>
+  <text x="620" y="542" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="12" fill="#8f2f2f">修复后新增回归测试：TestChartLegendTogglesAChannel</text>
+  <text x="620" y="566" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="12" fill="#8f2f2f">（点一次变灰仍在、点第二次恢复）</text>
+</svg>

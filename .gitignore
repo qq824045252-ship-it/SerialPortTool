@@ -1,5 +1,15 @@
-node_modules/
-dist/
-build/
-__pycache__/
-*.pyc
+# MyGo build output. mygo.json sets "out": "build", so this is the app
+# binary, the NSIS installer and mygo's staging -- and nothing else.
+# Matched on the leading slash so a source directory named build elsewhere
+# is still tracked.
+/build/
+/.mygo/
+mygo_windows_*.syso
+
+# Rendered diagram previews; the sources are diagrams/*.svg.
+/diagrams/*.png
+
+# Editor / OS noise
+.DS_Store
+Thumbs.db
+*.swp

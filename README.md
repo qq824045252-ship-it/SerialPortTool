@@ -1,215 +1,177 @@
-# Serial Assistant - 串口调试助手
+# SerialPortTool — Serial Assistant
 
-一个基于 **uv + Python + FastAPI + 原生 WebSocket** 构建的跨平台串口调试工具。
+A cross-platform serial (COM) debugging tool: enumerate ports, open them at a
+chosen baud rate, send ASCII or HEX, watch a scrolling terminal and a live
+multi-channel chart.
 
-![Python](https://img.shields.io/badge/Python-3.10+-blue)
-![FastAPI](https://img.shields.io/badge/FastAPI-0.104+-green)
-![License](https://img.shields.io/badge/License-MIT-yellow)
+> **Status: Native rebuild completed.** The tool has been rewritten as a high-performance **native Go desktop
+> app** using [MyGo](https://github.com/egoist/mygo). The serial core, UI components (virtualized terminal and
+> 20-channel GPU chart), application shell, and standalone NSIS installer build are all delivered and verified.
+> See [Feature status](#feature-status) and [`docs/acceptance-s0-s1.md`](docs/acceptance-s0-s1.md).
 
-## 功能特性
+## Why the rebuild
 
-### 串口管理
-- 自动扫描可用串口，显示名称、描述、VID/PID
-- 支持配置波特率（9600-921600）、数据位、校验位、停止位、流控
-- 实时同步串口状态（已连接/已断开/连接中）
-- 串口异常断开自动检测并通知前端
+The previous implementation was a Python/FastAPI app plus a single-file
+HTML/JS frontend. That whole stack has been **removed from the working tree and
+from `HEAD`**: no `server.ts`, no `server.js`, no `public/index.html`, no
+`package.json`, no `.venv`, no `node_modules`. It survives only in git history
+(before the native-rewrite commit), for reference. Its reason for dying was also
+its reason for the rewrite: **it never talked to a serial port.** `server.ts`
+hardcoded three ports and its send endpoint only broadcast to browsers. There
+was no hardware behind the UI at all.
 
-### 数据收发
-- **发送**: 支持 ASCII/Hex 模式切换，支持发送新行（\r\n），支持定时自动发送
-- **接收**: 支持 ASCII/Hex 显示，自动滚动，支持暂停/继续接收
-- **历史**: 保存最近 20 条发送记录，可快速重发
+The replacement uses MyGo, which draws the entire interface itself on the GPU
+(Metal / Direct3D 11 / OpenGL, with WARP as a software fallback). No WebView2, no
+browser runtime, no bundled HTML, no Node.
 
-### 日志与显示
-- 接收区带时间戳 `[HH:MM:SS.mmm]`
-- 区分显示发送（蓝色）与接收（绿色）数据
-- 一键清空接收区
-- 显示收发字节统计（TX/RX bytes）
+The plan and its reasoning are in
+[`docs/mygo-native-ui-assessment.md`](docs/mygo-native-ui-assessment.md).
 
-### 图表可视化
-- 支持解析 CSV 格式数据（如 `value1,value2,value3`）
-- 实时绘制成多系列折线图
-- 使用 HTML5 Canvas 绘制，无需外部库
+## Requirements
 
-### 文件传输
-- 支持选择文件通过串口发送
-- 支持简单分包发送
-- 显示发送进度条
+| | |
+|---|---|
+| Go | 1.27.1 |
+| MyGo | 0.5.5 |
+| Onevra | 0.2026.13 |
+| Serial driver | `go.bug.st/serial` v1.8.0 (pure Go, no cgo) |
 
-### 配置管理
-- 支持配置导出/导入（JSON 格式）
+On this machine `go` and `mygo` are **not on `PATH`**. Prefix your shell with:
 
-## 技术栈
-
-- **包管理**: uv (使用 pyproject.toml)
-- **后端**: Python 3.10+, FastAPI, pyserial, websockets
-- **前端**: 纯 HTML + Vanilla JavaScript
-- **架构**: 前后端通过 WebSocket 实时双向通信
-
-## 快速开始
-
-### 1. 安装 uv
-
-```bash
-curl -LsSf https://astral.sh/uv/install.sh | sh
-# 或
-pip install uv
+```powershell
+$env:PATH="C:\Users\servi\AppData\Local\Programs\Go\bin;C:\Users\servi\go\bin;$env:PATH"
 ```
 
-### 2. 克隆并进入项目目录
+or call them by absolute path:
 
-```bash
-cd serial-assistant
+- go — `C:\Users\servi\AppData\Local\Programs\Go\bin\go.exe`
+- mygo — `C:\Users\servi\go\bin\mygo.exe`
+
+`mygo doctor` should report 6/6 green before you start.
+
+## Build, test, run
+
+```powershell
+# everything that exists and builds — all green
+go build ./...
+go vet ./...
+gofmt -l .                                    # empty == good
+go test -count=1 ./...                        # internal/{serial,uikit,app}
+$env:CGO_ENABLED=0; go test -count=1 ./...   # matches the native, no-cgo build
+go test -race -count=1 ./...                  # clean
+
+# MyGo
+mygo vet                                      # go vet + MyGo ui-lifetime checks
+mygo dev                                      # dev build with live reload
+mygo build                                    # production exe + NSIS installer
 ```
 
-### 3. 安装依赖
+The full suite — serial core, terminal, chart, app shell and model — is green
+under `vet`, `gofmt`, `-race` and `CGO_ENABLED=0`.
 
-```bash
-uv sync
+`mygo build` compiles the production standalone binary and NSIS installer:
+
+```powershell
+& "C:\Users\servi\go\bin\mygo.exe" build
 ```
 
-### 4. 启动应用
+Output lands in `build/windows-amd64/`:
+- `SerialAssistant.exe` (~10.1 MB standalone executable)
+- `SerialAssistant Setup 0.1.0 amd64.exe` (~3.4 MB NSIS installer)
 
-```bash
-uv run python -m serial_assistant
+### A note on `go tool mygo`
+
+`go.mod` includes the `tool github.com/egoist/mygo/cmd/mygo` directive. Both
+`go tool mygo vet .` and standalone `mygo vet` run cleanly.
+
+## Feature status
+
+### Done, and verified by tests
+
+| Area | State |
+|---|---|
+| Port contract (`Settings`, `Validate`, `PortInfo`, `Port`, `Backend`) | done, 90 tests green |
+| Real backend over `go.bug.st/serial` — enumerate, open, read, write, DTR/RTS, close | done, **never run against hardware** |
+| Virtual 20-channel IoT simulator (`VIRTUAL_IOT`) for testing without hardware | done |
+| Mock backend for hardware-free tests | done |
+| Session state machine (Disconnected/Opening/Connected/Error/Closing), close-while-opening, reconnect | done |
+| RX ring buffer with overflow counting; pause/resume; TX/RX byte, packet and rate counters | done |
+| HEX send parsing (`0x` prefix, `:` `-` space separators, odd-length and bad-digit errors) | done |
+| Timed sending (repeating auto-send loop with interval) | done |
+| File sending with packet size and interval, cancellable | done |
+| Native UI Terminal (`uikit.Terminal`) — virtualized rope buffer, autoscroll, pause, hex mode, timestamp | done |
+| Native UI Chart (`uikit.Chart`) — 20-channel GPU polyline, MinMax downsampling, channel toggles | done |
+| Telemetry decoder (`app.TelemetryDecoder`) — CSV numbers, key:value, JSON format parsing | done |
+| App Shell & Layout (`app.Model`, `view.go`) — header, sidebar, 4 tabs (Terminal, Chart, File, Config) | done |
+| Headless UI testing with `ui.NewTester` | done |
+| Standalone Windows AMD64 build + NSIS installer packaging | done |
+
+### Not implemented, on purpose
+
+**Hardware flow control (RTS/CTS and XON/XOFF) is not implemented.**
+`Settings.FlowControl` accepts the values, but `RealBackend.Open` refuses
+anything other than `FlowNone` with `serial.ErrFlowControlUnsupported`, *before*
+touching the driver. This is deliberate: `go.bug.st/serial` exposes no flow
+control switch and actively clears the handshake bits when it opens a port, so
+opening "successfully" with handshake requested would hand back a port that
+silently disagrees with the settings the user picked — worse than a refusal. The
+exact DCB and termios constants needed to implement it are written up in
+`internal/serial/backend.go`.
+
+## No hardware has been verified
+
+**Serial port enumeration on the machine this was developed on returns an empty
+list.** `internal/serial/Ports()` returns zero ports, and that is not an error —
+it is a fact about the machine.
+
+Consequently:
+
+- **No real port was ever opened.**
+- **No baud rate was ever driven.** 921600 for 30 minutes with byte accounting
+  is unverified.
+- **No cable was ever unplugged.** Hot-plug detection and auto-recovery are
+  unverified.
+- **No flow control was ever exercised**, because it is not implemented.
+
+The native window, terminal, chart, file transfer and configuration tabs have
+all been launched and exercised against `VIRTUAL_IOT`, including 500 Hz
+telemetry; that is UI verification, not hardware verification.
+
+Everything that is green today is green against a mock backend. "Mock verified"
+is not "hardware verified". The open hardware items, with the exact procedure
+for each, are in
+[`docs/hardware-verification-checklist.md`](docs/hardware-verification-checklist.md).
+
+## Repository layout
+
+```text
+main.go                 MyGo window + glue to internal/app
+internal/serial/        the serial core — hardware-independent contract
+  port.go               Settings, Validate, PortInfo, Port/Backend interfaces
+  backend.go            RealBackend (go.bug.st/serial) + the flow-control gap
+  mock.go               MockBackend/MockPort for hardware-free tests
+  session.go            the state machine, reader goroutine and counters
+  codec.go              HEX codec, packet splitting, the RX ring buffer
+  virtual.go            VIRTUAL_IOT 20-channel simulator backend
+internal/uikit/         terminal + 20-channel chart components
+internal/app/           model, view (4 tabs), telemetry decoder, config
+diagrams/               self-contained SVG architecture/UI diagrams
+docs/                   assessment, acceptance evidence, hardware checklist,
+                        screenshots used by the acceptance notes
+AGENT-BRIEF.md          the live agent work plan for the current wave
+AGENTS.md               operating manual for AI agents on this repo
+mygo.json               MyGo app config (name, identifier, version, out dir)
 ```
 
-### 5. 访问
+## Legacy stack
 
-打开浏览器访问: http://localhost:8000
+The Python/FastAPI service and the TypeScript/HTML simulator are **not part of
+this repository any more** — they were deleted from `HEAD` when the native app
+landed. They remain reachable in git history (`git show 125ccf1:server.ts`,
+`git show 17666ed:src/serial_assistant/serial_manager.py`) if a behaviour has to
+be checked against the old implementation, but nothing in this project builds,
+installs or runs them.
 
-## 项目结构
+## License
 
-```
-serial-assistant/
-├── pyproject.toml
-├── README.md
-├── src/
-│   └── serial_assistant/
-│       ├── __init__.py
-│       ├── main.py              # FastAPI 服务器 + WebSocket
-│       ├── serial_manager.py    # 串口管理核心
-│       └── static/
-│           └── index.html       # 前端界面
-```
-
-## 使用说明
-
-### 串口连接
-1. 点击 **刷新串口** 按钮扫描可用串口
-2. 选择要连接的串口
-3. 配置波特率等参数
-4. 点击 **连接** 按钮
-
-### 数据发送
-1. 在输入框中输入数据
-2. 选择 ASCII 或 HEX 模式
-3. 可选勾选 "添加换行"
-4. 点击 **发送** 按钮或按 Enter 键
-
-### 自动发送
-1. 输入要发送的数据
-2. 勾选 "自动发送" 并设置间隔时间
-3. 点击 **启动** 按钮
-4. 再次点击 **停止** 按钮停止自动发送
-
-### 数据可视化
-1. 切换到 **图表** 标签页
-2. 串口接收到 CSV 格式数据（如 `23.5,45.2,67.8`）
-3. 数据将自动实时绘制为折线图
-
-### 文件传输
-1. 切换到 **文件传输** 标签页
-2. 拖拽或点击选择要发送的文件
-3. 设置分包大小和间隔
-4. 系统将自动分包发送
-
-### 配置导出/导入
-- 点击 **导出配置** 按钮保存当前设置
-- 点击 **导入配置** 按钮加载已保存的设置
-
-## API 端点
-
-### REST API
-
-| 方法 | 端点 | 说明 |
-|------|------|------|
-| GET | `/api/ports` | 列出可用串口 |
-| POST | `/api/connect` | 连接串口 |
-| POST | `/api/disconnect` | 断开串口 |
-| GET | `/api/status` | 获取连接状态 |
-| POST | `/api/send` | 发送数据 |
-| GET | `/api/history` | 获取发送历史 |
-| POST | `/api/clear-history` | 清空历史 |
-| POST | `/api/reset-stats` | 重置统计 |
-| POST | `/api/auto-send` | 配置自动发送 |
-
-### WebSocket
-
-- **端点**: `/ws`
-- **消息类型**:
-  - `init`: 初始化数据
-  - `status`: 状态更新
-  - `data`: 串口数据（发送/接收）
-  - `error`: 错误信息
-
-## 代码架构
-
-### 后端架构
-
-```
-┌─────────────┐     ┌──────────────┐     ┌─────────────┐
-│   FastAPI   │────▶│ SerialManager│────▶│   pyserial  │
-│  WebSocket  │     │ (async+thread)│     │  (blocking) │
-└─────────────┘     └──────────────┘     └─────────────┘
-       │                     │
-       │                     ▼
-       │            ┌──────────────┐
-       └────────────│ asyncio.Queue│
-                    └──────────────┘
-```
-
-- 串口读写使用独立线程处理阻塞 I/O
-- 通过 `asyncio.Queue` 实现线程与异步代码的数据传递
-- WebSocket 连接使用集合管理，支持广播消息
-
-### 前端架构
-
-- 单页面应用，无构建工具依赖
-- 原生 WebSocket API 实现实时通信
-- 现代 CSS 布局（flex/grid）
-- 暗色主题 UI 设计
-
-## 注意事项
-
-1. **权限问题**: Linux 系统下可能需要将用户加入 `dialout` 组:
-   ```bash
-   sudo usermod -a -G dialout $USER
-   ```
-
-2. **串口占用**: 如果串口被其他程序占用，连接会失败
-
-3. **依赖安装**: 确保已安装 `uv` 包管理器
-
-## 开发
-
-### 运行开发服务器
-
-```bash
-uv run python -m serial_assistant
-```
-
-### 代码格式化
-
-```bash
-uv run ruff format
-```
-
-### 类型检查
-
-```bash
-uv run ruff check
-```
-
-## 许可证
-
-MIT License
+MIT

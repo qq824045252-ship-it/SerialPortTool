@@ -1,0 +1,90 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1180" height="700" viewBox="0 0 1180 700">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#4a4a4a"/>
+    </marker>
+    <marker id="arrowRed" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#b23a3a"/>
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="1180" height="700" fill="#f7f4ef"/>
+  <text x="40" y="48" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="23" font-weight="700" fill="#2b2b2b">实时流量速率：修复后的真实链路</text>
+  <text x="40" y="76" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="14" fill="#5c5c5c">TX/RX 速率不再按「上次调用以来」计时，而是固定 250 ms 窗口；采样率在端口真正存在后才下发。</text>
+
+  <!-- Row 1: data path -->
+  <rect x="50" y="120" width="210" height="110" rx="10" fill="#ffffff" stroke="#8c8276" stroke-width="1.4"/>
+  <text x="66" y="148" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="14" font-weight="700" fill="#2b2b2b">VirtualPort.runGenerator</text>
+  <text x="66" y="172" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13" fill="#4a4a4a">time.Ticker(2 ms)</text>
+  <text x="66" y="194" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13" fill="#4a4a4a">→ 每秒 500 行遥测</text>
+  <text x="66" y="216" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="12" fill="#7a7266">SetInterval 每 tick 生效</text>
+
+  <line x1="262" y1="175" x2="300" y2="175" stroke="#4a4a4a" stroke-width="1.6" marker-end="url(#arrow)"/>
+
+  <rect x="304" y="120" width="200" height="110" rx="10" fill="#ffffff" stroke="#8c8276" stroke-width="1.4"/>
+  <text x="320" y="148" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="14" font-weight="700" fill="#2b2b2b">Session.readLoop</text>
+  <text x="320" y="172" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13" fill="#4a4a4a">复用一个 4 KB 读缓冲</text>
+  <text x="320" y="194" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13" fill="#4a4a4a">Read → onData(副本)</text>
+  <text x="320" y="216" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="12" fill="#7a7266">旧代码直接传读缓冲</text>
+
+  <line x1="506" y1="175" x2="544" y2="175" stroke="#4a4a4a" stroke-width="1.6" marker-end="url(#arrow)"/>
+
+  <rect x="548" y="120" width="220" height="110" rx="10" fill="#ffffff" stroke="#8c8276" stroke-width="1.4"/>
+  <text x="564" y="148" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="14" font-weight="700" fill="#2b2b2b">Session.onData</text>
+  <text x="564" y="172" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13" fill="#4a4a4a">txBytes / rxBytes 计数</text>
+  <text x="564" y="194" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13" fill="#4a4a4a">RXBuffer 环形区</text>
+  <text x="564" y="216" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="12" fill="#7a7266">cb(append(nil, p...))</text>
+
+  <line x1="770" y1="175" x2="808" y2="175" stroke="#4a4a4a" stroke-width="1.6" marker-end="url(#arrow)"/>
+
+  <rect x="812" y="120" width="320" height="110" rx="10" fill="#ffffff" stroke="#8c8276" stroke-width="1.4"/>
+  <text x="828" y="148" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="14" font-weight="700" fill="#2b2b2b">win.Update → Model.HandleRX</text>
+  <text x="828" y="172" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13" fill="#4a4a4a">Terminal.Append / TelemetryDecoder</text>
+  <text x="828" y="194" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13" fill="#4a4a4a">Chart.Push(pkt.Values...)</text>
+  <text x="828" y="216" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="12" fill="#7a7266">都在 UI 线程串行执行</text>
+
+  <!-- counters down to Stats -->
+  <polyline points="670,232 670,286 300,286 300,318" fill="none" stroke="#4a4a4a" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <text x="340" y="278" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13" fill="#4a4a4a">原子计数 txBytes / rxBytes</text>
+
+  <!-- Row 2: rate measurement -->
+  <rect x="50" y="322" width="500" height="168" rx="10" fill="#eef3ea" stroke="#4b7f52" stroke-width="1.8"/>
+  <text x="70" y="352" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="15" font-weight="700" fill="#2f5c35">Session.Stats（固定窗口测量）</text>
+  <text x="70" y="378" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13" fill="#2b2b2b">① rateAt 为空 → 记录基线，返回上一次值（初始 0）</text>
+  <text x="70" y="402" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13" fill="#2b2b2b">② elapsed &lt; RateWindow(250 ms) → 直接返回上次值，不做除法</text>
+  <text x="70" y="426" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13" fill="#2b2b2b">③ elapsed ≥ 250 ms → 速率 = Δ字节 / Δ秒，保存并移动基线</text>
+  <text x="70" y="456" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="12" fill="#4b7f52">任何调用频率都读到一个稳定值；无流量时下一个窗口归零</text>
+  <text x="70" y="476" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="12" fill="#6b6b6b">常量：internal/serial/session.go · RateWindow</text>
+
+  <line x1="552" y1="406" x2="610" y2="406" stroke="#4a4a4a" stroke-width="1.6" marker-end="url(#arrow)"/>
+
+  <rect x="614" y="346" width="226" height="120" rx="10" fill="#ffffff" stroke="#8c8276" stroke-width="1.4"/>
+  <text x="630" y="374" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="14" font-weight="700" fill="#2b2b2b">Model.TrafficRates()</text>
+  <text x="630" y="398" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13" fill="#4a4a4a">侧栏每帧调用，返回</text>
+  <text x="630" y="420" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13" fill="#4a4a4a">Stats.TXRate / RXRate</text>
+  <text x="630" y="444" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="12" fill="#6b6b6b">不再二次平滑、不再节流</text>
+
+  <line x1="842" y1="406" x2="896" y2="406" stroke="#4a4a4a" stroke-width="1.6" marker-end="url(#arrow)"/>
+
+  <rect x="900" y="346" width="232" height="120" rx="10" fill="#ffffff" stroke="#8c8276" stroke-width="1.4"/>
+  <text x="916" y="374" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="14" font-weight="700" fill="#2b2b2b">实时流量 UI</text>
+  <text x="916" y="398" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13" fill="#2b2b2b">TX: 0 B/s | RX: 126.0 KB/s</text>
+  <text x="916" y="420" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13" fill="#4a4a4a">进度条满量程 256 KB/s</text>
+  <text x="916" y="444" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="12" fill="#6b6b6b">连接时每 250 ms 请求一帧</text>
+
+  <!-- old behaviour -->
+  <rect x="50" y="522" width="520" height="146" rx="10" fill="#fbeceb" stroke="#b23a3a" stroke-width="1.6" stroke-dasharray="6 4"/>
+  <text x="70" y="550" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="14" font-weight="700" fill="#8f2f2f">旧行为（两个真实根因）</text>
+  <text x="70" y="576" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13" fill="#5c2222">1. Stats 按「上次调用以来」计时；侧栏每帧调用它两次</text>
+  <text x="70" y="598" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13" fill="#5c2222">   → 测量窗口只剩几毫秒，多数窗口 0 字节 → 恒显示 0 B/s</text>
+  <text x="70" y="622" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13" fill="#5c2222">2. Open 在端口创建前调用 SetInterval；端口为 nil，设置丢失</text>
+  <text x="70" y="644" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13" fill="#5c2222">   → 选择 500 Hz，实际只有 50 Hz（每秒约 49 个样本）</text>
+
+  <!-- current fix -->
+  <rect x="600" y="522" width="532" height="146" rx="10" fill="#eaf3ec" stroke="#4b7f52" stroke-width="1.6"/>
+  <text x="620" y="550" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="14" font-weight="700" fill="#2f5c35">修复后（本机实测）</text>
+  <text x="620" y="576" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13" fill="#2b2b2b">连接成功回调里 applyStreamingRate(SelectedRate)</text>
+  <text x="620" y="598" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13" fill="#2b2b2b">VirtualPort 用 Ticker 保持节拍：500 Hz ≈ 499.6 样本/s</text>
+  <text x="620" y="622" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13" fill="#2b2b2b">实时流量：TX 0 B/s | RX 126.5 KB/s（≈129 KB/s 实际值）</text>
+  <text x="620" y="644" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="12" fill="#4b7f52">RX 回调改传独立副本，500 Hz 下不再与读缓冲发生数据竞争</text>
+</svg>

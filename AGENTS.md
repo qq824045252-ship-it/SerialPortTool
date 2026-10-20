@@ -1,23 +1,221 @@
 # AGENTS.md
 
-## Commands
-- Install deps: `uv sync`
-- Run app: `uv run serial-assistant` or `uv run python -m serial_assistant`
-- Build standalone exe: `build_standalone.cmd` (or `uv run pyinstaller --noconfirm --clean --onefile --console --name SerialAssistant --version-file build/version_info.txt --add-data "src/serial_assistant/static;serial_assistant/static" --hidden-import serial.tools.list_ports --hidden-import serial.tools.list_ports_windows --hidden-import uvicorn.logging --hidden-import uvicorn.loops --hidden-import uvicorn.loops.auto --hidden-import uvicorn.protocols.http.auto --hidden-import uvicorn.protocols.websockets.auto --hidden-import uvicorn.lifespan.on standalone.py`)
-- Lint: `uv run ruff check`
-- Format: `uv run ruff format`
-- Test: `uv run pytest` (no test files exist yet)
+Operating manual for an AI coding agent on **SerialPortTool**.
+Read `AGENT-BRIEF.md` for the live wave plan and `docs/` for the plan and the
+acceptance evidence. This file is the contract: what the project *is*, how to
+build it, and which mistakes are already known to be real.
 
-## Gotchas
-- Default port is **8001** (not 8000; README is wrong)
-- Ruff uses **double quotes** (differs from Python default single quotes)
-- `ruff check` is the lint/formatter only — no type checker is configured (README mislabels it)
-- `package.json` is empty and unused; ignore `node_modules`
-- **Exe build**: entry point is `standalone.py` (passes app object to uvicorn directly; string import `"serial_assistant.main:app"` fails in frozen PyInstaller apps). `dist/SerialAssistant.exe` auto-opens browser at http://localhost:8001 unless `--no-browser`; accepts `--host`/`--port`. Smoke test: `uv run build/ws_smoke_test.py` while exe is running.
+## What this project is
+
+A **Go + MyGo native-UI serial assistant** (route B). MyGo draws the whole
+interface itself with the `github.com/egoist/mygo/ui` package — there is no
+WebView2, no browser runtime, no HTML.
+
+The legacy stack has been **removed from the working tree and from `HEAD`**: the
+TypeScript/HTML simulator (`server.ts`, `server.js`, `public/index.html`,
+`package.json`, `tsconfig.json`) and the older Python/FastAPI service (`.venv`,
+`src/serial_assistant/`, PyInstaller `dist/`). Nothing here builds, installs or
+runs them; they remain only in git history (`125ccf1` and earlier), which is
+where to look when a behaviour has to be compared with the old implementation.
+
+## Toolchain
+
+`go` and `mygo` are **not on PATH** on this machine. Prefix every shell command:
+
+```powershell
+$env:PATH="C:\Users\servi\AppData\Local\Programs\Go\bin;C:\Users\servi\go\bin;$env:PATH"
+```
+
+| Tool | Absolute path | Version |
+|---|---|---|
+| go | `C:\Users\servi\AppData\Local\Programs\Go\bin\go.exe` | go1.27.1 windows/amd64 |
+| mygo | `C:\Users\servi\go\bin\mygo.exe` | mygo 0.5.5 |
+
+Module: `github.com/servi/SerialPortTool`, `go 1.27.1`.
+Dependencies (`go list -m all`, verified): `github.com/egoist/mygo v0.5.5`,
+`github.com/oneo-me/onevra/source v0.2026.13` (UI components and palette),
+`go.bug.st/serial v1.8.0`, plus transitive `purego`, `typesetting`, `x/image`,
+`x/text`, `x/sys`, and four audio-codec modules pulled in by MyGo.
+
+## Commands
+
+```powershell
+go build ./...                          # build every package
+go vet ./...                            # static analysis
+gofmt -l .                              # list unformatted files (empty == good)
+go test -count=1 ./...                  # the test suite
+$env:CGO_ENABLED=0; go test -count=1 ./...   # matches MyGo native, no cgo
+go test -race -count=1 ./...            # shared state; must be clean
+go test -list '.*' ./...                # enumerate test functions
+```
+
+All of the above are green as of 2026-10-20; `gofmt -l .` is empty.
+
+### `go tool mygo` works now
+
+`go.mod` carries `tool github.com/egoist/mygo/cmd/mygo`. If a fresh checkout
+reports `go: no such tool "mygo"`, restore it with:
+
+```powershell
+go get -tool github.com/egoist/mygo/cmd/mygo@v0.5.5
+```
+
+Standalone commands, which always work:
+
+```powershell
+& "C:\Users\servi\go\bin\mygo.exe" vet       # go vet ./... + MyGo ui-lifetime checks
+& "C:\Users\servi\go\bin\mygo.exe" dev       # dev build with live reload
+& "C:\Users\servi\go\bin\mygo.exe" build     # production app + NSIS installer
+& "C:\Users\servi\go\bin\mygo.exe" doctor    # environment check (6/6 here)
+```
+
+`mygo build` produces `build/windows-amd64/SerialAssistant.exe` plus the NSIS
+installer; both are git-ignored. `mygo vet` is meaningful — it walks the whole
+`internal/` tree. Caveat: it only walks `GoFiles`/`CgoFiles`, so `_test.go`
+files are never analysed.
 
 ## Architecture
-- Single FastAPI app at `src/serial_assistant/main.py:main`, served by uvicorn
-- Frontend: `src/serial_assistant/static/index.html` — single HTML file, vanilla JS, no build tools
-- Serial I/O: `serial_manager.py` runs blocking pyserial calls in a background thread, feeds data to asyncio via `asyncio.Queue`
-- `uv.lock` pins all dependency versions
-- Packaging: PyInstaller (dev dep) bundles the app into onefile exe; static files are added as data (`serial_assistant/static`), uvicorn submodules passed as hidden imports
+
+```text
+main.go                     MyGo window; installs app.Model as the view
+internal/serial/            the serial layer, hardware-independent contract
+  port.go      Settings, Settings.Validate, PortInfo, Port/Enumerator/Opener/Backend
+  backend.go   RealBackend (go.bug.st/serial v1.8.0) + realPort wrapper
+  mock.go      MockBackend/MockPort — a hardware-free backend for tests
+  session.go   Session: the state machine, the reader goroutine, the counters and rates
+  codec.go     ParseHex/FormatHex, SplitPackets/ChunkPacket, the RXBuffer ring
+  virtual.go   VIRTUAL_IOT 20-channel simulator + AppBackend (virtual + real)
+internal/uikit/             reusable native UI components
+  terminal.go  virtualized rope terminal: autoscroll, pause, hex, timestamp
+  chart.go     20-channel GPU chart: MinMax downsampling, axes, legend toggles
+  package.go   package docs and the component contract
+internal/app/               the application shell and its state
+  app.go       Model, connection lifecycle, send/file/config actions, rate wiring
+  view.go      header, sidebar, Terminal/Chart/File/Config tabs
+  telemetry.go line-oriented telemetry decoder (CSV, key:value, JSON)
+  config.go    JSON configuration import/export
+  theme.go     editorial card/stat/traffic chrome
+  *_test.go    model, layout and headless-UI tests
+docs/                       assessment, acceptance evidence, screenshots
+diagrams/                   self-contained SVG architecture/UI diagrams
+```
+
+### The `internal/serial` contract
+
+- **`Settings`** — `Port, BaudRate, DataBits, Parity, StopBits, FlowControl,
+  ReadTimeout`. The zero value is *not* valid; `Settings.Validate()` is the one
+  rule both the UI form and a backend consult, so a form that accepts settings
+  can always open them. `BaudRate == -1` means "ask the driver"; it is resolved
+  to 9600 on the wire, because passing `-1` through becomes `uint32(0xFFFFFFFF)`
+  in the Windows DCB.
+- **`Port`** — one open connection: `Settings/Read/Write/SetDTR/SetRTS/Close`.
+  `Read` returns `(0, nil)` on a quiet line, an error only when the connection
+  is gone. `Close` is idempotent. One reader, any number of writers.
+- **`Backend`** — `Enumerator` + `Opener`. Enumerating zero ports is a fact,
+  not an error (`Ports()` returns an empty slice and `nil`).
+- **`Session`** — owns the lifecycle. States are `Disconnected → Opening →
+  Connected`, with `Error` on failure and `Closing` as a real, observable state
+  so a `Close` during `Opening` joins the attempt instead of leaking a port.
+  `Open` returns immediately and does the driver work on a goroutine. The UI only
+  ever *reads* (`State()`, `Stats()`, `RXBuffer()`); every mutation goes through
+  a `Session` method, so the state machine here is the single source of truth.
+- **Rates are windowed, not per-call.** `Stats.TXRate/RXRate` are measured over
+  at least `RateWindow` (250 ms) and held between measurements. The app polls
+  `Stats` from several places per frame (sidebar counters and traffic meter), so
+  going back to "bytes since the previous call" instantly reports 0 B/s.
+- **The RX callback owns its bytes.** `onData` hands `OnRX` an independent copy:
+  the reader reuses one buffer, while the app queues the bytes to `win.Update`.
+  Passing the reader's slice is a real data race and garbles the terminal/chart.
+- **Mock-first testing** — `MockBackend` is a real `Backend`, not a test double
+  bolted on afterwards. Every `Session` behaviour — disconnect mid-read, overflow,
+  pause, reconnect, close races — is proven with it, with no device. That is what
+  "mock verified" means in `docs/acceptance-s0-s1.md`, and it is **not** the
+  same as hardware verified.
+
+### `internal/uikit` (delivered)
+
+`terminal.go`, `chart.go` and `package.go`, with headless tests for both
+components. They compile, `mygo vet` passes, and the chart's legend behaviour is
+covered by `TestChartLegendTogglesAChannel`.
+
+The rules that keep them working:
+
+- Each component is a plain model struct with a `View(*ui.Context)` method —
+  **not** a stored widget value.
+- The chart keeps a fixed-size ring per channel, downsamples with
+  `chart.MinMax`, and reuses its point buckets; do not allocate per frame.
+- The legend lists **every** channel. A hidden channel keeps its row with a gray
+  swatch and gray name; clicking toggles it. Hiding must not remove the row, or
+  the legend has no way back.
+- Headless tests use `ui.NewTester` and its clock (`tt.Advance`), never
+  `time.Sleep`.
+- `internal/uikit` must not import `internal/serial`'s concrete backends; it
+  takes models/values so a mock can drive it.
+
+### `internal/app`
+
+- `Model` owns the view state. Slow work happens off the UI thread and publishes
+  through the injected `Updater` (production: `win.Update`).
+- **The sampling-rate control is virtual-only.** The sidebar builds it only when
+  `SelectedPort == serial.VirtualIOTPortName`, and the Connected callback applies
+  it only if the opened port is `VIRTUAL_IOT`. A real line's throughput follows
+  its baud rate and traffic; offering the control there was a dead setting.
+- The traffic meter reads `Session.Stats` (already windowed) and the sidebar asks
+  for a frame every `serial.RateWindow`, so a silent line decays to 0 instead of
+  freezing at its last reading.
+- **Layout budget: 1120×760.** The sidebar must fit without clipping and the
+  terminal send bar keeps at least 24 px to the window bottom/right. Tests:
+  `TestSidebarFitsAtDefaultWindowSize`, `TestSamplingRateControlIsVirtualOnly`,
+  `TestTerminalTabKeepsBottomMargin`.
+
+## MyGo rules that prevent real bugs
+
+- **Elements are single-build-pass values.** Never store an `ui.Element` in a
+  struct or field. Store a `ui.Handle` (`.Bind(&handle)`) plus your own model
+  fields, and rebuild each frame.
+- **Slow I/O never runs on the UI thread.** Enumeration, `Open`, `Read` and file
+  sends go on goroutines; publish results with `win.Update(func(){ ... })`, which
+  hops to the main thread. `win.Invalidate()` only redraws.
+- **Headless UI tests use `ui.NewTester(view, w, h)`** and the tester's own
+  clock: `tt.Advance(d)` — never `time.Sleep`. `tt.Click`, `tt.Type`,
+  `tt.HasText`, `tt.Texts`, `tt.Find`, `tt.Frame`, `tt.FramePending()`.
+- **`mygo vet` catches stored build values** — the class of bug where a value
+  built during one frame is reused in the next and goes stale. Run it whenever
+  `internal/uikit` exists.
+- Virtualise anything long: `ui.ListState` + a builder that constructs only the
+  visible rows. `ui/chart.MinMax` downsamples per pixel column;
+  `Painter.StrokePolyline` submits the polyline in one call.
+- Terminal text goes through `ui.NewTextBuffer` (a rope with `Snapshot()`,
+  `LineCount()`, `Replace(start, end, s)`, `Set`) rendered by `ui.TextAreaBuffer`.
+- `MYGO_FRAME_STATS=1` logs any frame over 8 ms; `MYGO_FRAME_STATS=4` sets
+  another threshold in ms.
+
+## Gotchas found the hard way
+
+- **A port handed out by `MockBackend` starts open.** `Open` returns a live
+  `MockPort` with `isOpen: true`. Do not "fix" this by having tests close it
+  first — that models nothing.
+- **Flow control is deliberately not implemented.** `Settings.FlowControl`
+  accepts `FlowRTSCTS` and `FlowXonXoff`, but `RealBackend.Open` refuses both
+  with `ErrFlowControlUnsupported`, *before* touching the driver, so a port is
+  never briefly opened in the wrong mode. This is gap G2 / risk R2 in
+  `docs/mygo-native-ui-assessment.md`, and `internal/serial/backend.go` carries
+  the full write-up: the exact DCB and termios constants to program, per
+  platform. **Do not remove the refusal** — `go.bug.st/serial` actively disables
+  handshake bits on open (`serial_windows.go:412-417`, `serial_unix.go:242`), so
+  opening "successfully" with handshake requested would give a port that
+  silently disagrees with the form the user filled in.
+- **The driver actively disables handshake.** Read the block comment above
+  `flowControlApplier` in `backend.go` before touching anything on that path.
+  Trap already documented there: once handshake is live, the driver's
+  `SetDTR`/`SetRTS` rewrite the DCB control bits and will silently downgrade
+  `RTS_CONTROL_HANDSHAKE` back to `RTS_CONTROL_ENABLE`.
+- **Driver read timeout floor is 1 ms.** The Windows driver truncates to whole
+  milliseconds and a zero `ReadTotalTimeoutConstant` makes `ReadFile` return
+  immediately; a sub-millisecond bound would turn the reader into a spin.
+- **Enumeration returns nothing on this machine.** `Ports()` is empty here, and
+  that is not an error. Nothing about a real port can be proven on this host.
+- **The legacy stack is history, not source.** It was removed from the working
+  tree and `HEAD`; `git show 125ccf1:server.ts` or
+  `git show 17666ed:src/serial_assistant/serial_manager.py` only if a behaviour
+  must be compared. Never reintroduce Node, npm or Python into the build.

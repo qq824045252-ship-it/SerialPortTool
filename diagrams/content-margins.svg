@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1180" height="560" viewBox="0 0 1180 560">
+  <rect x="0" y="0" width="1180" height="560" fill="#f7f4ef"/>
+  <text x="40" y="44" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="23" font-weight="700" fill="#2b2b2b">边框距离：统一 16 px 页面留白 + 明确内衬</text>
+  <text x="40" y="72" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="14" fill="#5c5c5c">右侧内容区从 12 px 统一到 16 px（与顶部标题对齐）；终端输出框加 6/8 px 内衬，正文不再贴着边框。</text>
+
+  <!-- vertical section -->
+  <rect x="40" y="100" width="520" height="176" rx="10" fill="#ffffff" stroke="#8c8276" stroke-width="1.2"/>
+  <text x="60" y="128" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="15" font-weight="700" fill="#2b2b2b">竖向：发送按钮 → 窗口下边</text>
+
+  <rect x="70" y="146" width="400" height="24" rx="5" fill="#e9dfd0" stroke="#b89b73" stroke-width="1"/>
+  <text x="180" y="162" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="12" fill="#4a3a24">发送 (Send) / 清空 按钮</text>
+  <rect x="70" y="170" width="400" height="8" fill="#f3e6d8"/>
+  <line x1="70" y1="178" x2="470" y2="178" stroke="#8c8276" stroke-width="1.6"/>
+  <rect x="70" y="178" width="400" height="16" fill="#dfe9da"/>
+  <line x1="70" y1="194" x2="470" y2="194" stroke="#2b2b2b" stroke-width="2.2"/>
+  <text x="70" y="209" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="11" fill="#2b2b2b">窗口下边</text>
+
+  <line x1="478" y1="146" x2="478" y2="170" stroke="#8c8276" stroke-width="1.4"/>
+  <text x="486" y="152" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="12" fill="#7a5a33">8 px</text>
+  <text x="486" y="166" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="11" fill="#6b6b6b">卡片内衬</text>
+  <line x1="478" y1="178" x2="478" y2="194" stroke="#8c8276" stroke-width="1.4"/>
+  <text x="486" y="184" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="12" fill="#2f5c35">16 px</text>
+  <text x="486" y="197" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="11" fill="#6b6b6b">页面留白</text>
+
+  <text x="60" y="238" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13" fill="#2b2b2b">实测：按钮下沿到窗口底边 <tspan font-weight="700" fill="#2f5c35">26 px</tspan>（16 + 8 + 边框），原先只有约 8 px</text>
+  <text x="60" y="258" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="12" fill="#6b6b6b">view.go：右侧内容列 Padding(12, 16, 16, 12) · 输入卡片 Padding(8, 10)</text>
+
+  <!-- horizontal section -->
+  <rect x="620" y="100" width="520" height="176" rx="10" fill="#ffffff" stroke="#8c8276" stroke-width="1.2"/>
+  <text x="640" y="128" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="15" font-weight="700" fill="#2b2b2b">横向：输入框 → 窗口右边</text>
+
+  <rect x="660" y="146" width="424" height="24" rx="5" fill="#e9dfd0" stroke="#b89b73" stroke-width="1"/>
+  <text x="790" y="162" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="12" fill="#4a3a24">输入框 / 按钮</text>
+  <rect x="1084" y="146" width="10" height="24" fill="#f3e6d8"/>
+  <line x1="1094" y1="146" x2="1094" y2="170" stroke="#8c8276" stroke-width="1.6"/>
+  <rect x="1094" y="146" width="16" height="24" fill="#dfe9da"/>
+  <line x1="1110" y1="138" x2="1110" y2="180" stroke="#2b2b2b" stroke-width="2.2"/>
+  <text x="1058" y="196" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="11" fill="#2b2b2b">窗口右边</text>
+
+  <text x="640" y="222" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="12" fill="#6b6b6b">橙 = 10 px 卡片内衬　绿 = 16 px 页面留白</text>
+  <text x="640" y="238" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13" fill="#2b2b2b">实测：清空按钮右沿到窗口右边 <tspan font-weight="700" fill="#2f5c35">27 px</tspan>（16 + 10 + 边框）</text>
+  <text x="640" y="258" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="12" fill="#6b6b6b">与左侧栏、顶部标题的留白节奏一致</text>
+
+  <!-- terminal inset -->
+  <rect x="40" y="300" width="1100" height="176" rx="10" fill="#ffffff" stroke="#8c8276" stroke-width="1.2"/>
+  <text x="60" y="330" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="15" font-weight="700" fill="#2b2b2b">终端输出框：正文到边框的距离</text>
+
+  <rect x="60" y="348" width="520" height="86" rx="6" fill="#2b2a27" stroke="#8c8276" stroke-width="1.2"/>
+  <rect x="68" y="354" width="504" height="6" fill="#4b7f52"/>
+  <rect x="60" y="360" width="8" height="74" fill="#4b7f52"/>
+  <text x="82" y="384" font-family="Consolas, Microsoft YaHei, monospace" font-size="12" fill="#e8e2d8">13:10:10.966 温度:24.68,湿度:51.95,压力:92.49...</text>
+  <text x="82" y="402" font-family="Consolas, Microsoft YaHei, monospace" font-size="12" fill="#e8e2d8">13:10:10.966 温度:24.36,湿度:51.54,压力:92.55...</text>
+  <text x="82" y="420" font-family="Consolas, Microsoft YaHei, monospace" font-size="12" fill="#e8e2d8">13:10:10.966 温度:24.05,湿度:51.26,压力:92.78...</text>
+  <text x="596" y="376" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13" fill="#2b2b2b">绿色区域 = 内衬：<tspan font-weight="700" fill="#2f5c35">上/下 6 px、左/右 8 px</tspan></text>
+  <text x="596" y="400" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13" fill="#b23a3a">原来只有 4 px：首行文字直接贴在边框上</text>
+  <text x="596" y="424" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="12" fill="#6b6b6b">view.go：终端输出框 .Padding(6, 8, 6, 8)</text>
+  <text x="596" y="448" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="12" fill="#6b6b6b">终端卡片 .Padding(6, 8, 6, 8) · 工具栏 .Padding(4, 10)</text>
+
+  <text x="40" y="512" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="12" fill="#6b6b6b">回归测试：internal/app/view_test.go · TestTerminalTabKeepsBottomMargin（1120×760 下发送按钮距底 ≥24 px、距右 ≥24 px，终端输出不与发送栏相交）</text>
+  <text x="40" y="534" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="12" fill="#6b6b6b">保留 TestSidebarFitsAtDefaultWindowSize：左栏卡片、实时流量、重置统计、发送历史全部落在窗口内。</text>
+</svg>

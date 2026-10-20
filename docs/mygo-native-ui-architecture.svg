@@ -1,0 +1,211 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1320 1000" width="1320" height="1000" font-family="'Segoe UI','Microsoft YaHei','PingFang SC',sans-serif">
+  <defs>
+    <marker id="arw" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#6b7a89"/>
+    </marker>
+    <marker id="arwR" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#b4763a"/>
+    </marker>
+    <style>
+      .lt { font-size: 13px; font-weight: 600; fill: #1f2b36; }
+      .ls { font-size: 10.5px; fill: #4d5b68; }
+      .lbl { font-size: 12.5px; font-weight: 700; }
+      .arr { font-size: 10.5px; fill: #5d6b78; }
+      .pt { font-size: 12.5px; font-weight: 700; fill: #1f2b36; }
+      .pb { font-size: 11px; fill: #3f4c58; }
+      .flow { font-size: 11px; fill: #24313d; }
+      .note { font-size: 10.5px; fill: #7a5a2e; }
+    </style>
+  </defs>
+
+  <rect width="1320" height="1000" fill="#faf9f5"/>
+
+  <!-- header -->
+  <rect x="24" y="20" width="1272" height="64" rx="14" fill="#1e2a36"/>
+  <text x="48" y="50" font-size="19" font-weight="700" fill="#ffffff">SerialPortTool → MyGo native ui（路线 B · 范围 P2 全量对等）</text>
+  <text x="48" y="71" font-size="11.5" fill="#9fb3c8">Go 自绘窗口 · 无 WebView2 · 单主线程帧循环 · 串口读线程经聚合器汇入</text>
+
+  <!-- ============ layer 1 ============ -->
+  <rect x="24" y="104" width="856" height="150" rx="14" fill="#e8f1fb" stroke="#7aa7d9" stroke-width="1.5"/>
+  <text x="44" y="127" class="lbl" fill="#1e3a5f">① 表现层 · mygo/ui 自绘（Windows 用 Direct3D 11，无驱动时 WARP）</text>
+
+  <rect x="44" y="140" width="196" height="100" rx="10" fill="#ffffff" stroke="#a9c6e4"/>
+  <text x="60" y="166" class="lt">终端视图</text>
+  <text x="60" y="188" class="ls">ui.List + Selectable</text>
+  <text x="60" y="206" class="ls">行虚拟化 · 等宽字体</text>
+  <text x="60" y="224" class="ls">时间戳列 · 收发着色</text>
+
+  <rect x="256" y="140" width="196" height="100" rx="10" fill="#ffffff" stroke="#a9c6e4"/>
+  <text x="272" y="166" class="lt">曲线视图</text>
+  <text x="272" y="188" class="ls">ui.Canvas + ui/chart</text>
+  <text x="272" y="206" class="ls">MinMax 降采样</text>
+  <text x="272" y="224" class="ls">StrokePolyline → GPU</text>
+
+  <rect x="468" y="140" width="196" height="100" rx="10" fill="#ffffff" stroke="#a9c6e4"/>
+  <text x="484" y="166" class="lt">控制面板</text>
+  <text x="484" y="188" class="ls">Form·Select·NumberInput</text>
+  <text x="484" y="206" class="ls">校验 + 主题 + 无障碍</text>
+  <text x="484" y="224" class="ls">端口列表 Grid/List</text>
+
+  <rect x="680" y="140" width="180" height="100" rx="10" fill="#ffffff" stroke="#a9c6e4"/>
+  <text x="696" y="166" class="lt">文件与配置</text>
+  <text x="696" y="188" class="ls">Dialog.Open/Save</text>
+  <text x="696" y="206" class="ls">PathUserData JSON</text>
+  <text x="696" y="224" class="ls">分包发送进度</text>
+
+  <!-- arrow 1-2 -->
+  <line x1="452" y1="254" x2="452" y2="284" stroke="#6b7a89" stroke-width="1.6" marker-end="url(#arw)"/>
+  <text x="470" y="275" class="arr">点击/输入 → 只改状态，不改 DOM</text>
+
+  <!-- ============ layer 2 ============ -->
+  <rect x="24" y="290" width="856" height="130" rx="14" fill="#eaf6ef" stroke="#79b98d" stroke-width="1.5"/>
+  <text x="44" y="313" class="lbl" fill="#1d4a2c">② 应用状态 · 视图每帧由状态重建（保留式元素树，无虚拟 DOM）</text>
+
+  <rect x="44" y="326" width="268" height="80" rx="10" fill="#ffffff" stroke="#a8d4b6"/>
+  <text x="60" y="351" class="lt">App 结构体</text>
+  <text x="60" y="372" class="ls">串口配置 · 曲线缓冲 · 终端行</text>
+  <text x="60" y="390" class="ls">只持指针与切片，跨帧复用</text>
+
+  <rect x="328" y="326" width="268" height="80" rx="10" fill="#ffffff" stroke="#a8d4b6"/>
+  <text x="344" y="351" class="lt">Window.Update / Invalidate</text>
+  <text x="344" y="372" class="ls">读线程 goroutine → 主线程</text>
+  <text x="344" y="390" class="ls">写状态后请求下一帧</text>
+
+  <rect x="612" y="326" width="248" height="80" rx="10" fill="#ffffff" stroke="#a8d4b6"/>
+  <text x="628" y="351" class="lt">帧预算 16.7 ms</text>
+  <text x="628" y="372" class="ls">空闲不重绘；动画帧拉取样本</text>
+  <text x="628" y="390" class="ls">MYGO_FRAME_STATS=1 观测</text>
+
+  <!-- arrow 2-3 -->
+  <line x1="452" y1="420" x2="452" y2="444" stroke="#6b7a89" stroke-width="1.6" marker-end="url(#arw)"/>
+  <text x="470" y="437" class="arr">调用绑定方法（同步返回，错误经 error 回传）</text>
+
+  <!-- ============ layer 3 ============ -->
+  <rect x="24" y="450" width="856" height="160" rx="14" fill="#fdf1e3" stroke="#d9a86c" stroke-width="1.5"/>
+  <text x="44" y="473" class="lbl" fill="#6b4415">③ 服务层 · 纯 Go，可单测，不依赖 UI</text>
+
+  <rect x="44" y="486" width="196" height="80" rx="10" fill="#ffffff" stroke="#e3c49b"/>
+  <text x="60" y="510" class="lt">SerialService</text>
+  <text x="60" y="531" class="ls">枚举 · 连接 · 读写</text>
+  <text x="60" y="549" class="ls">断线检测与重连</text>
+
+  <rect x="256" y="486" width="196" height="80" rx="10" fill="#ffffff" stroke="#e3c49b"/>
+  <text x="272" y="510" class="lt">Batcher</text>
+  <text x="272" y="531" class="ls">16–20 ms 聚合一次提交</text>
+  <text x="272" y="549" class="ls">环形缓冲 + 溢出计数</text>
+
+  <rect x="468" y="486" width="196" height="80" rx="10" fill="#ffffff" stroke="#e3c49b"/>
+  <text x="484" y="510" class="lt">AutoSend</text>
+  <text x="484" y="531" class="ls">ticker 定时发送</text>
+  <text x="484" y="549" class="ls">HEX/ASCII · 换行 · 间隔</text>
+
+  <rect x="680" y="486" width="180" height="80" rx="10" fill="#ffffff" stroke="#e3c49b"/>
+  <text x="696" y="510" class="lt">Stats &amp; History</text>
+  <text x="696" y="531" class="ls">TX/RX 字节与次数</text>
+  <text x="696" y="549" class="ls">最近 20 条发送</text>
+
+  <rect x="44" y="572" width="816" height="28" rx="8" fill="#fff8ec" stroke="#e3c49b"/>
+  <text x="58" y="591" class="pb">状态机：Disconnected → Opening → Connected → Error → 自动重连 Opening；断开时停 ticker、停批处理、保留统计</text>
+
+  <!-- arrow 3-4 -->
+  <line x1="452" y1="610" x2="452" y2="634" stroke="#6b7a89" stroke-width="1.6" marker-end="url(#arw)"/>
+  <text x="470" y="627" class="arr">Read/Write 在非主线程阻塞；超时 300 ms 轮询退出</text>
+
+  <!-- ============ layer 4 ============ -->
+  <rect x="24" y="640" width="856" height="130" rx="14" fill="#f0ecfa" stroke="#9b8ad0" stroke-width="1.5"/>
+  <text x="44" y="663" class="lbl" fill="#3f2f6b">④ 适配层 · 可替换，单测立足点（无硬件也能全绿）</text>
+
+  <rect x="44" y="676" width="268" height="80" rx="10" fill="#ffffff" stroke="#c2b7e6"/>
+  <text x="60" y="700" class="lt">Port 接口</text>
+  <text x="60" y="721" class="ls">Open·Read·Write·Close·Timeout</text>
+  <text x="60" y="739" class="ls">GetModemStatusBits·Break</text>
+
+  <rect x="328" y="676" width="268" height="80" rx="10" fill="#ffffff" stroke="#c2b7e6"/>
+  <text x="344" y="700" class="lt">realPort</text>
+  <text x="344" y="721" class="ls">go.bug.st/serial v1.8.0（纯 Go）</text>
+  <text x="344" y="739" class="ls">BSD-style · 无 cgo</text>
+
+  <rect x="612" y="676" width="248" height="80" rx="10" fill="#ffffff" stroke="#c2b7e6"/>
+  <text x="628" y="700" class="lt">mockPort</text>
+  <text x="628" y="721" class="ls">回环 · 延迟 · 故障注入</text>
+  <text x="628" y="739" class="ls">拔插/取消/溢出用例</text>
+
+  <!-- arrow 4-5 -->
+  <line x1="452" y1="770" x2="452" y2="794" stroke="#6b7a89" stroke-width="1.6" marker-end="url(#arw)"/>
+  <text x="470" y="787" class="arr">syscall / 系统 API（仅 Windows 侧需要流控 shim）</text>
+
+  <!-- ============ layer 5 ============ -->
+  <rect x="24" y="800" width="856" height="110" rx="14" fill="#eceff3" stroke="#9aa6b4" stroke-width="1.5"/>
+  <text x="44" y="823" class="lbl" fill="#2b3540">⑤ 平台层</text>
+
+  <rect x="44" y="834" width="268" height="62" rx="10" fill="#ffffff" stroke="#c3ccd6"/>
+  <text x="60" y="857" class="lt">Win32 COM</text>
+  <text x="60" y="878" class="ls">SetCommState(DCB) · 重叠 I/O · 流控 shim</text>
+
+  <rect x="328" y="834" width="268" height="62" rx="10" fill="#ffffff" stroke="#c3ccd6"/>
+  <text x="344" y="857" class="lt">系统对话框</text>
+  <text x="344" y="878" class="ls">Dialog.Open / Save / Message</text>
+
+  <rect x="612" y="834" width="248" height="62" rx="10" fill="#ffffff" stroke="#c3ccd6"/>
+  <text x="628" y="857" class="lt">用户数据目录</text>
+  <text x="628" y="878" class="ls">App.Path(PathUserData)</text>
+
+  <!-- ============ right panel 1 : RX chain ============ -->
+  <rect x="912" y="104" width="384" height="376" rx="14" fill="#ffffff" stroke="#d8d5cc"/>
+  <rect x="912" y="104" width="384" height="40" rx="14" fill="#f3efe6"/>
+  <rect x="912" y="130" width="384" height="14" fill="#f3efe6"/>
+  <text x="932" y="130" class="pt">RX 数据链（921600 baud ≈ 92 KB/s 上限）</text>
+
+  <rect x="932" y="156" width="344" height="40" rx="8" fill="#f7f9fb" stroke="#c9d4de"/>
+  <text x="948" y="181" class="flow">reader goroutine · 阻塞 Read（300 ms 超时，1–4 KB/次）</text>
+  <line x1="1104" y1="196" x2="1104" y2="208" stroke="#6b7a89" stroke-width="1.4" marker-end="url(#arw)"/>
+
+  <rect x="932" y="210" width="344" height="40" rx="8" fill="#f7f9fb" stroke="#c9d4de"/>
+  <text x="948" y="235" class="flow">Ring buffer · 定长，溢出丢旧并计数（可见告警）</text>
+  <line x1="1104" y1="250" x2="1104" y2="262" stroke="#6b7a89" stroke-width="1.4" marker-end="url(#arw)"/>
+
+  <rect x="932" y="264" width="344" height="40" rx="8" fill="#f7f9fb" stroke="#c9d4de"/>
+  <text x="948" y="289" class="flow">Batcher · 20 ms 聚合，一次交给主线程</text>
+  <line x1="1104" y1="304" x2="1104" y2="316" stroke="#6b7a89" stroke-width="1.4" marker-end="url(#arw)"/>
+
+  <rect x="932" y="318" width="344" height="40" rx="8" fill="#f7f9fb" stroke="#c9d4de"/>
+  <text x="948" y="343" class="flow">Window.Update · 追加到环形样本区 + 请求帧</text>
+  <line x1="1104" y1="358" x2="1104" y2="370" stroke="#6b7a89" stroke-width="1.4" marker-end="url(#arw)"/>
+
+  <rect x="932" y="372" width="344" height="40" rx="8" fill="#f7f9fb" stroke="#c9d4de"/>
+  <text x="948" y="397" class="flow">chart.MinMax · 每像素列取 min/max（保留尖峰）</text>
+  <line x1="1104" y1="412" x2="1104" y2="424" stroke="#6b7a89" stroke-width="1.4" marker-end="url(#arw)"/>
+
+  <rect x="932" y="426" width="344" height="40" rx="8" fill="#fdf1e3" stroke="#d9a86c"/>
+  <text x="948" y="451" class="flow">StrokePolyline → GPU · 每段圆角矩形，单帧一次提交</text>
+
+  <!-- ============ right panel 2 : acceptance ============ -->
+  <rect x="912" y="500" width="384" height="210" rx="14" fill="#ffffff" stroke="#d8d5cc"/>
+  <rect x="912" y="500" width="384" height="38" rx="14" fill="#eaf6ef"/>
+  <rect x="912" y="524" width="384" height="14" fill="#eaf6ef"/>
+  <text x="932" y="525" class="pt">验收门槛（可测）</text>
+  <text x="932" y="560" class="pb">· 帧构建 ≤ 8 ms（MYGO_FRAME_STATS=1 日志）</text>
+  <text x="932" y="584" class="pb">· 921600 baud 连续 30 min：字节计数对账无差</text>
+  <text x="932" y="608" class="pb">· 拔插/断线 20 次：自动回到 Connected</text>
+  <text x="932" y="632" class="pb">· 无头用例：状态机、分包边界、HEX 奇数位</text>
+  <text x="932" y="656" class="pb">· 终端 1 万行滚动：单帧 ≤ 8 ms</text>
+  <line x1="932" y1="672" x2="1276" y2="672" stroke="#e2ddd2" stroke-width="1"/>
+  <text x="932" y="694" class="note">无真机 → 第 2、3 项标「未验证」，交付结论降级</text>
+
+  <!-- ============ right panel 3 : constraints ============ -->
+  <rect x="912" y="730" width="384" height="180" rx="14" fill="#ffffff" stroke="#d8d5cc"/>
+  <rect x="912" y="730" width="384" height="38" rx="14" fill="#fdecea"/>
+  <rect x="912" y="754" width="384" height="14" fill="#fdecea"/>
+  <text x="932" y="755" class="pt">硬约束与未验证项</text>
+  <text x="932" y="790" class="pb">· 本机 enumerator 返回空：无串口设备</text>
+  <text x="932" y="812" class="pb">· go.bug.st/serial Mode 无流控字段</text>
+  <text x="932" y="834" class="pb">· 官方基准取自 M5/macOS，非 Windows/D3D11</text>
+  <text x="932" y="856" class="pb">· 半透明多序列退化为 StrokePath（CPU 光栅）</text>
+  <text x="932" y="878" class="pb">· 现有 117 KB JS + 33 KB CSS 全部作废</text>
+  <text x="932" y="900" class="pb">· 旧 Python 实现已删（git 17666ed 可恢复）</text>
+
+  <!-- footer -->
+  <line x1="24" y1="928" x2="1296" y2="928" stroke="#ddd8cc" stroke-width="1"/>
+  <text x="24" y="950" class="arr">实测基线：mygo 0.5.5 · Go 1.27.1 · mygo build 8.5 s → 9.3 MB exe + 3.1 MB NSIS · 无 cgo · 不需要 WebView2</text>
+  <text x="24" y="972" class="arr">未验证：Windows/D3D11 帧耗时、真机断线恢复与流控握手、921600 baud 长期稳定性</text>
+</svg>
