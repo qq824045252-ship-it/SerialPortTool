@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1180" height="540" viewBox="0 0 1180 540">
+  <defs>
+    <marker id="cleanArrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#4a4a4a"/>
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="1180" height="540" fill="#f7f4ef"/>
+  <text x="40" y="44" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="23" font-weight="700" fill="#2b2b2b">仓库清理：主提交只剩原生 Go + MyGo</text>
+  <text x="40" y="72" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="14" fill="#5c5c5c">Python/FastAPI 与 TypeScript/HTML 从工作区和 HEAD 移除；提交 5455b5f 已推送到 origin/main。</text>
+
+  <!-- removed -->
+  <rect x="40" y="96" width="392" height="322" rx="12" fill="#ffffff" stroke="#b23a3a" stroke-width="1.8"/>
+  <text x="60" y="126" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="16" font-weight="700" fill="#8f2f2f">已删除（不再被构建）</text>
+
+  <text x="60" y="158" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13" fill="#8f2f2f">✕  server.ts · server.js（Express + WebSocket 模拟器）</text>
+  <text x="60" y="184" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13" fill="#8f2f2f">✕  public/index.html（4,746 行单文件前端）</text>
+  <text x="60" y="210" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13" fill="#8f2f2f">✕  package.json · tsconfig.json · .env.example</text>
+  <text x="60" y="236" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13" fill="#8f2f2f">✕  metadata.json（web/Gemini 能力声明）</text>
+  <text x="60" y="262" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13" fill="#8f2f2f">✕  .venv/（65.8 MB，Python 运行时）</text>
+  <text x="60" y="288" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13" fill="#8f2f2f">✕  node_modules/（Playwright 残留）</text>
+
+  <text x="60" y="324" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="12" fill="#6b6b6b">.gitignore 同步删除 Python / Node 规则，只保留：</text>
+  <text x="60" y="346" font-family="Consolas, Microsoft YaHei, monospace" font-size="12" fill="#2b2b2b">/build/  /.mygo/  mygo_windows_*.syso</text>
+  <text x="60" y="366" font-family="Consolas, Microsoft YaHei, monospace" font-size="12" fill="#2b2b2b">/diagrams/*.png  .DS_Store  Thumbs.db</text>
+  <text x="60" y="396" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="12" fill="#8f2f2f">旧文件仅存在于历史提交（125ccf1 及更早）</text>
+
+  <!-- arrow -->
+  <line x1="440" y1="250" x2="492" y2="250" stroke="#4a4a4a" stroke-width="2.2" marker-end="url(#cleanArrow)"/>
+  <text x="446" y="232" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="12" fill="#3a6ea5">commit</text>
+  <text x="446" y="272" font-family="Consolas, Microsoft YaHei, monospace" font-size="11" fill="#3a6ea5">5455b5f</text>
+
+  <!-- HEAD -->
+  <rect x="500" y="96" width="640" height="322" rx="12" fill="#ffffff" stroke="#4b7f52" stroke-width="1.8"/>
+  <text x="520" y="126" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="16" font-weight="700" fill="#2f5c35">主提交 5455b5f · 原生应用</text>
+
+  <rect x="520" y="142" width="284" height="120" rx="8" fill="#eef3ea" stroke="#4b7f52" stroke-width="1.2"/>
+  <text x="536" y="166" font-family="Consolas, Microsoft YaHei, monospace" font-size="12" fill="#2b2b2b">main.go · go.mod · go.sum</text>
+  <text x="536" y="188" font-family="Consolas, Microsoft YaHei, monospace" font-size="12" fill="#2b2b2b">mygo.json</text>
+  <text x="536" y="210" font-family="Consolas, Microsoft YaHei, monospace" font-size="12" fill="#2b2b2b">internal/serial/  协议·会话·虚拟设备</text>
+  <text x="536" y="232" font-family="Consolas, Microsoft YaHei, monospace" font-size="12" fill="#2b2b2b">internal/uikit/   终端·曲线组件</text>
+  <text x="536" y="254" font-family="Consolas, Microsoft YaHei, monospace" font-size="12" fill="#2b2b2b">internal/app/     模型·四页签 UI</text>
+
+  <rect x="820" y="142" width="300" height="120" rx="8" fill="#eef3ea" stroke="#4b7f52" stroke-width="1.2"/>
+  <text x="836" y="166" font-family="Consolas, Microsoft YaHei, monospace" font-size="12" fill="#2b2b2b">README.md · AGENTS.md</text>
+  <text x="836" y="188" font-family="Consolas, Microsoft YaHei, monospace" font-size="12" fill="#2b2b2b">AGENT-BRIEF.md · DESIGN.md</text>
+  <text x="836" y="210" font-family="Consolas, Microsoft YaHei, monospace" font-size="12" fill="#2b2b2b">docs/（验收·历史报告·截图）</text>
+  <text x="836" y="232" font-family="Consolas, Microsoft YaHei, monospace" font-size="12" fill="#2b2b2b">diagrams/（SVG 说明图）</text>
+  <text x="836" y="254" font-family="Consolas, Microsoft YaHei, monospace" font-size="12" fill="#2b2b2b">.gitignore</text>
+
+  <rect x="520" y="278" width="600" height="46" rx="8" fill="#ffffff" stroke="#8c8276" stroke-width="1.2"/>
+  <text x="536" y="306" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="12" fill="#4a4a4a">build/windows-amd64/ 有 exe + 安装包，但被 /build/ 忽略，不进入仓库</text>
+
+  <text x="520" y="350" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="12" fill="#2f5c35">验证：gofmt / go vet / go test / -race / CGO_ENABLED=0 / mygo vet / mygo build 全绿</text>
+  <text x="520" y="374" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="12" fill="#2f5c35">主提交跟踪文件 64 个：+13,284 / −6,066（含 4,746 行旧前端）</text>
+  <text x="520" y="398" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="12" fill="#6b6b6b">历史报告已加“Historical record”横幅，避免旧路径描述误导</text>
+
+  <!-- remote -->
+  <rect x="40" y="438" width="1100" height="74" rx="10" fill="#eef2f8" stroke="#3a6ea5" stroke-width="1.4"/>
+  <text x="60" y="464" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="14" font-weight="700" fill="#3a6ea5">远端同步</text>
+  <text x="60" y="488" font-family="Consolas, Microsoft YaHei, monospace" font-size="12" fill="#2b2b2b">origin/main = 5455b5f  ←  main 已推送（125ccf1..5455b5f）</text>
+  <text x="650" y="464" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="12" fill="#6b6b6b">注意：旧分支 claude/recursing-tu-21c575 仍指向 web 版本；</text>
+  <text x="650" y="484" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="12" fill="#6b6b6b">历史提交里也仍有旧文件，需要的话可另行清理/删除。</text>
+</svg>
