@@ -38,17 +38,26 @@ var (
 	SendNewlineOptions = []string{"CRLF", "LF", "CR", "None"}
 	DelimiterOptions   = []string{",", " ", "\\t", ";", "自定义"}
 	ChartWindowOptions = []string{"100", "200", "500", "1000", "2000", "5000"}
-	TabLabels          = []string{"终端 (Terminal)", "实时曲线 (Chart)", "文件传输 (File)", "配置 (Config)"}
+	TabLabels          = []string{"终端 (Terminal)", "实时曲线 (Chart)", "文件传输 (File)", "配置 (Config)", "示波器 (Scope)"}
 )
 
 // Model holds the state and controllers for the native UI serial assistant.
 type Model struct {
-	Backend serial.Backend
-	Session *serial.Session
-	Term    *uikit.Terminal
-	Chart   *uikit.Chart
-	Decoder *TelemetryDecoder
-	Updater func(func())
+	Backend                                                                                serial.Backend
+	Session                                                                                *serial.Session
+	Term                                                                                   *uikit.Terminal
+	Chart                                                                                  *uikit.Chart
+	Decoder                                                                                *TelemetryDecoder
+	Scope                                                                                  *Oscilloscope
+	ScopePlot                                                                              *uikit.Scope
+	ScopePaused                                                                            bool
+	ScopeSettingsOpen                                                                      bool
+	ScopeLevel, ScopeChannel, ScopeEdge, ScopeTiming, ScopeRate, ScopeWindow, ScopeMessage string
+	scopeNames                                                                             map[string]int
+	scopeLast                                                                              ScopeFrame
+	cursor                                                                                 scopeCursorState
+	ScopePre, ScopePost                                                                    string
+	Updater                                                                                func(func())
 
 	// Port form selections
 	Ports            []serial.PortInfo
@@ -137,6 +146,7 @@ func New(backend serial.Backend, updater func(func())) *Model {
 	term := uikit.NewTerminal(uikit.DefaultTerminalCapacity)
 	chart := uikit.NewChart(uikit.DefaultChannels, uikit.DefaultPointsPerChannel)
 	decoder := NewTelemetryDecoder(",")
+	scope, _ := NewMultiChannelOscilloscope(5000, uikit.DefaultChannels)
 
 	m := &Model{
 		Backend:             backend,
@@ -144,6 +154,18 @@ func New(backend serial.Backend, updater func(func())) *Model {
 		Term:                term,
 		Chart:               chart,
 		Decoder:             decoder,
+		Scope:               scope,
+		ScopePlot:           uikit.NewScope(uikit.DefaultChannels, 10*time.Second, 5000),
+		ScopeLevel:          "0",
+		ScopeChannel:        "1",
+		ScopeEdge:           "上升沿",
+		ScopeTiming:         "接收时间",
+		ScopeRate:           "100",
+		ScopeWindow:         "10",
+		ScopePre:            "100",
+		ScopePost:           "100",
+		cursor:              scopeCursorState{A: "0", B: "0", Result: "暂停或完成捕获后应用游标"},
+		scopeNames:          make(map[string]int),
 		Updater:             updater,
 		SelectedBaud:        "115200",
 		CustomBaud:          "115200",
@@ -178,6 +200,10 @@ func New(backend serial.Backend, updater func(func())) *Model {
 		Tab:                 0,
 	}
 
+	for i := 1; i < uikit.DefaultChannels; i++ {
+		m.ScopePlot.SetVisible(i, false)
+	}
+
 	session.OnStateChange(func(st serial.State) {
 		m.Updater(func() {
 			m.mu.Lock()
@@ -205,8 +231,9 @@ func New(backend serial.Backend, updater func(func())) *Model {
 	})
 
 	session.OnRX(func(data []byte) {
+		received := time.Now()
 		m.Updater(func() {
-			m.HandleRX(data)
+			m.handleRXAt(data, received)
 		})
 	})
 
@@ -561,6 +588,10 @@ func (m *Model) IsFileSending() bool {
 
 // HandleRX processes an incoming byte slice: updating terminal and chart.
 func (m *Model) HandleRX(data []byte) {
+	m.handleRXAt(data, time.Now())
+}
+
+func (m *Model) handleRXAt(data []byte, received time.Time) {
 	m.Stats = m.Session.Stats()
 
 	// The terminal and the chart consume this callback's bytes directly, so
@@ -592,6 +623,7 @@ func (m *Model) HandleRX(data []byte) {
 	m.Decoder.Delimiter = m.ChartDelimiter
 	packets := m.Decoder.Feed(string(data))
 	for _, pkt := range packets {
+		m.scopeReceive(pkt, received)
 		if m.ChartPaused {
 			continue
 		}

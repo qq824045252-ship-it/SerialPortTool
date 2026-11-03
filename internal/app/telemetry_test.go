@@ -1,6 +1,7 @@
 package app
 
 import (
+	"math"
 	"reflect"
 	"testing"
 )
@@ -70,6 +71,73 @@ func TestTelemetryDecoderJSON(t *testing.T) {
 	}
 	if len(pkts[0].Values) != 1 || pkts[0].Values[0] != 25.5 {
 		t.Errorf("JSON object parsed values = %v", pkts[0].Values)
+	}
+}
+
+func TestTelemetryDecoderJSONArrayGaps(t *testing.T) {
+	td := NewTelemetryDecoder(",")
+	pkts := td.Feed("[null,0,1.5,\"2\",true,{},[3,4],1e999,null]\n[null,null]\n")
+	if len(pkts) != 2 {
+		t.Fatalf("got %d packets, want 2", len(pkts))
+	}
+	tests := []struct {
+		names  []string
+		values []float64
+	}{
+		{[]string{"CH1", "CH2", "CH3", "CH4", "CH5", "CH6", "CH7", "CH8", "CH9"}, []float64{math.NaN(), 0, 1.5, math.NaN(), math.NaN(), math.NaN(), math.NaN(), math.NaN(), math.NaN()}},
+		{[]string{"CH1", "CH2"}, []float64{math.NaN(), math.NaN()}},
+	}
+	for i, want := range tests {
+		if !reflect.DeepEqual(pkts[i].Names, want.names) || len(pkts[i].Values) != len(want.values) {
+			t.Fatalf("packet %d = %+v, want names %v and %d values", i, pkts[i], want.names, len(want.values))
+		}
+		for j, v := range want.values {
+			got := pkts[i].Values[j]
+			if got != v && !(math.IsNaN(got) && math.IsNaN(v)) {
+				t.Errorf("packet %d value %d = %v, want %v", i, j, got, v)
+			}
+		}
+	}
+}
+
+func TestTelemetryDecoderFieldPositions(t *testing.T) {
+	td := NewTelemetryDecoder(",")
+	pkts := td.Feed(",2,bad,4,\n温度:1, 湿度=bad, 电压:, 4\ninvalid,,bad\n")
+	if len(pkts) != 2 {
+		t.Fatalf("got %d packets, want 2", len(pkts))
+	}
+	tests := []struct {
+		names  []string
+		values []float64
+	}{
+		{[]string{"CH1", "CH2", "CH3", "CH4", "CH5"}, []float64{math.NaN(), 2, math.NaN(), 4, math.NaN()}},
+		{[]string{"温度", "湿度", "电压", "CH4"}, []float64{1, math.NaN(), math.NaN(), 4}},
+	}
+	for i, want := range tests {
+		if !reflect.DeepEqual(pkts[i].Names, want.names) || len(pkts[i].Values) != len(want.values) {
+			t.Fatalf("packet %d = %+v, want names %v and %d values", i, pkts[i], want.names, len(want.values))
+		}
+		for j, v := range want.values {
+			got := pkts[i].Values[j]
+			if got != v && !(math.IsNaN(got) && math.IsNaN(v)) {
+				t.Errorf("packet %d value %d = %v, want %v", i, j, got, v)
+			}
+		}
+	}
+}
+
+func TestTelemetryDecoderJSONObjectOrder(t *testing.T) {
+	td := NewTelemetryDecoder(",")
+	for i := 0; i < 100; i++ {
+		pkts := td.Feed("{\"z\":3,\"a\":1,\"ignored\":\"text\",\"m\":2}\n{\"m\":2,\"z\":3,\"a\":1}\n")
+		if len(pkts) != 2 {
+			t.Fatalf("got %d packets, want 2", len(pkts))
+		}
+		for _, pkt := range pkts {
+			if !reflect.DeepEqual(pkt.Names, []string{"a", "m", "z"}) || !reflect.DeepEqual(pkt.Values, []float64{1, 2, 3}) {
+				t.Fatalf("unexpected packet: %+v", pkt)
+			}
+		}
 	}
 }
 

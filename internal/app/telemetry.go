@@ -2,6 +2,8 @@ package app
 
 import (
 	"encoding/json"
+	"math"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -84,35 +86,29 @@ func (td *TelemetryDecoder) parseLine(line string) (TelemetryPacket, bool) {
 		delim = "\t"
 	}
 	parts := strings.Split(trimmed, delim)
-	var values []float64
-	var names []string
+	values := make([]float64, len(parts))
+	names := make([]string, len(parts))
+	valid := false
 
 	for i, part := range parts {
 		token := strings.TrimSpace(part)
-		if len(token) == 0 {
-			continue
-		}
+		values[i] = math.NaN()
+		names[i] = "CH" + strconv.Itoa(i+1)
 
-		// Check for "name:value" or "name=value"
-		sepIdx := strings.IndexAny(token, ":=")
-		if sepIdx > 0 && sepIdx < len(token)-1 {
-			name := strings.TrimSpace(token[:sepIdx])
-			valStr := strings.TrimSpace(token[sepIdx+1:])
-			if val, err := strconv.ParseFloat(valStr, 64); err == nil {
-				values = append(values, val)
-				names = append(names, name)
-				continue
+		// A named field retains its name even when its value is missing or invalid.
+		if sepIdx := strings.IndexAny(token, ":="); sepIdx > 0 {
+			if name := strings.TrimSpace(token[:sepIdx]); name != "" {
+				names[i] = name
+				token = strings.TrimSpace(token[sepIdx+1:])
 			}
 		}
-
-		// Direct float
 		if val, err := strconv.ParseFloat(token, 64); err == nil {
-			values = append(values, val)
-			names = append(names, "CH"+strconv.Itoa(i+1))
+			values[i] = val
+			valid = true
 		}
 	}
 
-	if len(values) > 0 {
+	if valid {
 		return TelemetryPacket{Values: values, Names: names}, true
 	}
 
@@ -120,14 +116,23 @@ func (td *TelemetryDecoder) parseLine(line string) (TelemetryPacket, bool) {
 }
 
 func (td *TelemetryDecoder) tryParseJSON(s string) (TelemetryPacket, bool) {
-	// Try JSON array first
-	var arr []float64
+	// Decode each array element independently so invalid values retain their
+	// channel positions as gaps, including JSON null (which otherwise becomes 0).
+	var arr []json.RawMessage
 	if err := json.Unmarshal([]byte(s), &arr); err == nil && len(arr) > 0 {
+		values := make([]float64, len(arr))
 		names := make([]string, len(arr))
-		for i := range arr {
+		for i, item := range arr {
+			values[i] = math.NaN()
+			if string(item) != "null" {
+				var value float64
+				if err := json.Unmarshal(item, &value); err == nil {
+					values[i] = value
+				}
+			}
 			names[i] = "CH" + strconv.Itoa(i+1)
 		}
-		return TelemetryPacket{Values: arr, Names: names}, true
+		return TelemetryPacket{Values: values, Names: names}, true
 	}
 
 	// Try JSON object with float values
@@ -136,10 +141,13 @@ func (td *TelemetryDecoder) tryParseJSON(s string) (TelemetryPacket, bool) {
 		var values []float64
 		var names []string
 		for k, v := range obj {
-			if f, ok := v.(float64); ok {
-				values = append(values, f)
+			if _, ok := v.(float64); ok {
 				names = append(names, k)
 			}
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			values = append(values, obj[name].(float64))
 		}
 		if len(values) > 0 {
 			return TelemetryPacket{Values: values, Names: names}, true

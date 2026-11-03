@@ -53,6 +53,8 @@ func (m *Model) View(c *ui.Context) {
 						m.renderFileTab(c)
 					case 3:
 						m.renderConfigTab(c)
+					case 4:
+						m.renderScopeTab(c)
 					}
 				})
 			})
@@ -465,6 +467,103 @@ func (m *Model) renderTerminalTab(c *ui.Context) {
 				}
 			})
 		})
+	})
+}
+
+func (m *Model) renderScopeTab(c *ui.Context) {
+	t := c.Theme()
+	ui.Column(c).Grow(1).Fill().Background(t.Surface).Border(1, t.Border).Radius(10).Padding(10).Gap(8).Children(func() {
+		ui.Row(c).AlignItems(ui.Center).Gap(8).Wrap().Children(func() {
+			status := "采集中"
+			if m.Session.State() != serial.StateConnected {
+				status = "未连接"
+			}
+			if m.Scope == nil {
+				status = "未初始化"
+			} else if m.Scope.Triggered() {
+				status = "采集完成"
+			} else if m.ScopePaused {
+				status = "已暂停"
+			} else if m.Scope.Armed() {
+				status = "等待触发 / 采集中"
+			}
+			components.Text(c, status).FontSize(11).Bold().SingleLine()
+			pause := "暂停"
+			if m.ScopePaused || (m.Scope != nil && m.Scope.Triggered()) {
+				pause = "继续"
+			}
+			if components.Button(c, pause, components.ButtonSecondary).Clicked() {
+				m.ScopeTogglePause()
+			}
+			if components.Button(c, "清空", components.ButtonSecondary).Clicked() {
+				m.ScopeReset()
+			}
+			if components.Button(c, "单次捕获", components.ButtonPrimary).Clicked() {
+				m.ScopeArm()
+			}
+			settings := "设置 ▾"
+			if m.ScopeSettingsOpen {
+				settings = "设置 ▴"
+			}
+			if components.Button(c, settings, components.ButtonSecondary).Clicked() {
+				m.ScopeSettingsOpen = !m.ScopeSettingsOpen
+			}
+			if m.ScopePlot != nil {
+				components.Text(c, fmt.Sprintf("显示窗口 %s", m.ScopePlot.Window())).FontSize(11).TextColor(t.TextMuted).SingleLine()
+			}
+		})
+		if m.ScopeSettingsOpen {
+			ui.Column(c).Gap(6).Padding(8).Background(t.SurfaceHover).Radius(6).Children(func() {
+				ui.Row(c).AlignItems(ui.Center).Gap(6).Wrap().Children(func() {
+					components.Text(c, "时间基准").FontSize(11).SingleLine()
+					selectField(c, &m.ScopeTiming, []string{"接收时间", "固定采样率"}, "时间基准").Width(130)
+					components.Text(c, "采样率 Hz").FontSize(11).SingleLine()
+					components.TextBox(c, &m.ScopeRate, components.TextBoxOptions{}).Width(80).Label("采样率 Hz")
+					components.Text(c, "窗口 s").FontSize(11).SingleLine()
+					components.TextBox(c, &m.ScopeWindow, components.TextBoxOptions{}).Width(75).Label("时间窗口 秒")
+					if components.Button(c, "应用时间", components.ButtonSecondary).Clicked() {
+						m.ScopeApplyTiming()
+					}
+				})
+				ui.Row(c).AlignItems(ui.Center).Gap(6).Wrap().Children(func() {
+					components.Text(c, "通道（从 1 开始）").FontSize(11).SingleLine()
+					components.TextBox(c, &m.ScopeChannel, components.TextBoxOptions{}).Width(55).Label("触发及统计通道，从 1 开始")
+					if channel, err := strconv.Atoi(m.ScopeChannel); err == nil && m.ScopePlot != nil && channel >= 1 && channel <= m.ScopePlot.ChannelCount() {
+						components.Text(c, fmt.Sprintf("图例 %d · %s", channel, m.ScopePlot.Channel(channel-1).Name())).FontSize(11).SingleLine()
+					}
+					selectField(c, &m.ScopeEdge, []string{"上升沿", "下降沿"}, "触发沿").Width(100)
+					components.Text(c, "阈值").FontSize(11).SingleLine()
+					components.TextBox(c, &m.ScopeLevel, components.TextBoxOptions{}).Width(65).Label("触发阈值")
+					components.Text(c, "前/后帧").FontSize(11).SingleLine()
+					components.TextBox(c, &m.ScopePre, components.TextBoxOptions{}).Width(55).Label("触发前帧数")
+					components.TextBox(c, &m.ScopePost, components.TextBoxOptions{}).Width(55).Label("触发后帧数")
+				})
+			})
+		}
+		if m.ScopeMessage != "" {
+			components.Text(c, m.ScopeMessage).FontSize(11).TextColor(t.TextMuted).SingleLine()
+		}
+		ui.Column(c).Grow(1).Fill().Background(t.Background).Border(1, t.Border).Radius(6).Padding(8).Children(func() {
+			if m.ScopePlot != nil {
+				m.ScopePlot.View(c).Grow(1).Fill()
+			}
+		})
+		readings := "统计（保留帧）: 暂无数据"
+		if channel, err := strconv.Atoi(m.ScopeChannel); err == nil && m.Scope != nil && channel >= 1 && channel <= m.Scope.channels {
+			if values, ok := m.Scope.Measurements(channel - 1); ok {
+				readings = fmt.Sprintf("CH%d · N %d · 最小 %.4g · 最大 %.4g · 均值 %.4g · RMS %.4g · 峰峰 %.4g", channel, values.Count, values.Min, values.Max, values.Mean, values.RMS, values.PeakToPeak)
+				if hz, ok := m.Scope.Frequency(channel - 1); ok {
+					readings += fmt.Sprintf(" · 频率 %.4g Hz", hz)
+				} else {
+					readings += " · 频率 --"
+				}
+			}
+		}
+		components.Text(c, readings).FontSize(11).TextColor(t.TextMuted).SingleLine()
+		if m.ScopePlot != nil {
+			a, b := m.ScopePlot.CursorTimes()
+			components.Text(c, m.scopeGraphCursorText(a, b)).FontSize(11).TextColor(t.TextMuted).SingleLine()
+		}
 	})
 }
 
