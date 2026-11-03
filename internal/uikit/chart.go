@@ -295,6 +295,7 @@ func (c *Chart) SetWindow(n int) {
 	newData := make([][]float32, len(c.channels))
 	for k := range c.channels {
 		newData[k] = make([]float32, n)
+		c.ys[k] = make([]float32, n)
 		for i := range newData[k] {
 			newData[k][i] = float32(math.NaN())
 		}
@@ -304,6 +305,8 @@ func (c *Chart) SetWindow(n int) {
 	c.xs = make([]float32, n)
 	c.head = 0
 	c.laid = 0
+	c.samples = 0
+	c.live = false
 	c.dirty = true
 }
 

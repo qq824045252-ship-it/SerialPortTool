@@ -139,6 +139,26 @@ func TestModelHandleRXFeedsTerminalAndChart(t *testing.T) {
 	}
 }
 
+func TestChartPauseKeepsTerminalReceiving(t *testing.T) {
+	m, _ := newTestModel(t)
+	m.HandleRX([]byte("1,2\n"))
+	m.ChartPaused = true
+	m.Chart.SetLive(false)
+	m.HandleRX([]byte("3,4\n"))
+	m.HandleRX([]byte("5,"))
+	if got := m.Chart.Samples(); got != 1 {
+		t.Fatalf("paused chart received %d samples, want 1", got)
+	}
+	if !strings.Contains(m.Term.Text(), "3,4") {
+		t.Fatal("terminal stopped receiving while chart was paused")
+	}
+	m.ChartPaused = false
+	m.HandleRX([]byte("6\n7,8\n"))
+	if got := m.Chart.Samples(); got != 3 {
+		t.Fatalf("resumed chart has %d samples, want 3", got)
+	}
+}
+
 func TestModelTimedSend(t *testing.T) {
 	m, mb := newTestModel(t)
 	if err := m.Open(); err != nil {

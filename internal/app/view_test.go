@@ -249,7 +249,7 @@ func TestSidebarFitsAtDefaultWindowSize(t *testing.T) {
 	}, 1120, 760)
 	tt.Frame()
 
-	for _, label := range []string{"实时流量", "重置统计", "发送历史", "AT+VERSION"} {
+	for _, label := range []string{"实时流量", "重置统计"} {
 		r, ok := tt.Find(label)
 		if !ok {
 			t.Fatalf("%q is not in the sidebar; texts %q", label, tt.Texts())
@@ -272,6 +272,38 @@ func TestSidebarFitsAtDefaultWindowSize(t *testing.T) {
 	}
 	if readout.X+readout.W > 1120 {
 		t.Errorf("the traffic readout runs off the window: %+v", readout)
+	}
+}
+
+func TestSendHistoryNearInput(t *testing.T) {
+	m, _ := newTestModel(t)
+	tt := ui.NewTester(func(c *ui.Context) { m.View(c) }, 1120, 760)
+	tt.Frame()
+	history, ok := tt.Find("发送历史")
+	if !ok {
+		t.Fatal("send history is missing")
+	}
+	send, ok := tt.Find("发送 (Send)")
+	if !ok || history.X < 236 || history.Y != send.Y {
+		t.Fatalf("history is not beside send: history=%+v send=%+v", history, send)
+	}
+	if err := tt.Click("发送历史"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("AT+VERSION"); err != nil {
+		t.Fatal(err)
+	}
+	if m.SendInput != "AT+VERSION" {
+		t.Fatalf("history selection set input to %q", m.SendInput)
+	}
+	if err := tt.Click("发送历史"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("清空历史"); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.SendHistory) != 0 {
+		t.Fatal("history was not cleared")
 	}
 }
 
@@ -301,7 +333,7 @@ func TestSamplingRateControlIsVirtualOnly(t *testing.T) {
 	if tt.HasText("数据传输/采样速率") {
 		t.Error("the old ambiguous rate label is still in the settings card")
 	}
-	for _, label := range []string{"重置统计", "发送历史", "AT+VERSION"} {
+	for _, label := range []string{"重置统计"} {
 		r, ok := tt.Find(label)
 		if !ok {
 			t.Fatalf("%q is missing with the virtual rate row present", label)

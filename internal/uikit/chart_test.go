@@ -258,6 +258,36 @@ func TestChartChannelRename(t *testing.T) {
 	}
 }
 
+func TestChartResizeWithSmoothing(t *testing.T) {
+	c := NewChart(2, 3)
+	c.Push(1, 2)
+	c.Push(3, 4)
+	c.SetSmooth(true)
+	c.SetSmoothWindow(10)
+	c.SetWindow(8)
+	if c.Samples() != 0 {
+		t.Fatalf("resized chart retained %d samples", c.Samples())
+	}
+	for i := range 12 {
+		c.Push(float64(i), float64(i*2))
+	}
+	tt := chartTester(c, 900, 600)
+	tt.Frame()
+	if !tt.HasText("Live plot") || c.laid != 8 {
+		t.Fatalf("resized chart did not render its eight samples: laid=%d", c.laid)
+	}
+	if got := c.ys[0][0]; got != 6.5 {
+		t.Errorf("smoothed first sample = %v, want 6.5", got)
+	}
+	c.SetWindow(2)
+	c.Push(7, 8)
+	c.Push(9, 10)
+	tt.Frame()
+	if got := c.ys[0][0]; got != 8 {
+		t.Errorf("smoothed sample after shrinking = %v, want 8", got)
+	}
+}
+
 func TestChartRollingWindow(t *testing.T) {
 	// The window rolls: the ring holds exactly the last N samples, so a
 	// session that streams for hours costs what a new one does.

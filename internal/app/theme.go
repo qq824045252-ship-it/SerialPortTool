@@ -37,8 +37,8 @@ func renderSectionCard(c *ui.Context, title string, children func()) {
 		Background(t.Surface).
 		Border(1, t.Border).
 		Radius(t.Radius).
-		Padding(8).
-		Gap(5).
+		Padding(10, 8).
+		Gap(7).
 		Children(func() {
 			renderSectionHeader(c, title)
 			children()
@@ -56,11 +56,11 @@ func renderStatItem(c *ui.Context, label string, val string, valCol ui.Color) {
 		Background(t.Background).
 		Border(1, t.Border).
 		Radius(6).
-		Padding(4, 8).
+		Padding(6, 8).
 		AlignItems(ui.Center).
 		Gap(2).
 		Children(func() {
-			components.Text(c, label).FontSize(9).Bold().TextColor(t.TextMuted)
+			components.Text(c, label).FontSize(10).Bold().TextColor(t.TextMuted)
 			components.Text(c, val).FontSize(14).Bold().TextColor(valCol)
 		})
 }

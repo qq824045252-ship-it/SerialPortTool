@@ -116,6 +116,7 @@ type Model struct {
 	ChannelCustomNames  [20]string
 	ChartSettingsOpen   bool
 	ChartSeriesOpen     bool
+	ChartPaused         bool
 
 	// UI Navigation
 	Tab           int
@@ -591,6 +592,9 @@ func (m *Model) HandleRX(data []byte) {
 	m.Decoder.Delimiter = m.ChartDelimiter
 	packets := m.Decoder.Feed(string(data))
 	for _, pkt := range packets {
+		if m.ChartPaused {
+			continue
+		}
 		// Update channel names if newly discovered
 		for i, name := range pkt.Names {
 			if i < m.Chart.ChannelCount() && name != "" {

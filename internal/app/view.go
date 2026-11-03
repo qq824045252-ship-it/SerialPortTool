@@ -145,11 +145,7 @@ func (m *Model) renderSidebar(c *ui.Context) {
 
 	ui.Column(c).Width(236).Grow(0).FillHeight().Background(t.Background).
 		BorderWidth(0, 1, 0, 0).BorderColor(t.Border).Children(func() {
-		// The sidebar is the densest part of the screen. At the default
-		// window height its cards have to fit without being cut off, so the
-		// scroll column keeps a 10 px scrollbar gutter inside the 236 px
-		// rail: 8 px card inset + 216 px card + 12 px gutter. The old 250 px
-		// rail left a 26 px empty strip between the cards and the divider.
+		// Keep a narrow scrollbar gutter inside the sidebar.
 		components.ScrollView(c, components.ScrollViewOptions{}).Grow(1).Fill().Children(func() {
 			ui.Column(c).Width(232).Shrink(0).Padding(8).Gap(8).Children(func() {
 				// Card 1: 串口配置 (Settings) - Clean, consolidated, never off-screen
@@ -164,7 +160,7 @@ func (m *Model) renderSidebar(c *ui.Context) {
 					})
 
 					// Port details label
-					components.Text(c, m.SelectedPortDetails()).FontSize(9).TextColor(t.TextMuted).SingleLine()
+					components.Text(c, m.SelectedPortDetails()).FontSize(10).TextColor(t.TextMuted).SingleLine()
 
 					// Baud Rate
 					components.Text(c, "波特率 (Baud Rate)").FontSize(10).TextColor(t.TextMuted).SingleLine()
@@ -260,11 +256,11 @@ func (m *Model) renderSidebar(c *ui.Context) {
 					ui.Column(c).Background(t.Background).Border(1, t.Border).
 						Radius(6).Padding(5, 7).Gap(3).Children(func() {
 						ui.Row(c).Gap(6).Children(func() {
-							components.Text(c, "实时流量").FontSize(9).TextColor(t.TextMuted).SingleLine().Shrink(0)
+							components.Text(c, "实时流量").FontSize(10).TextColor(t.TextMuted).SingleLine().Shrink(0)
 							ui.Spacer(c)
 							rateStr := fmt.Sprintf("TX %s · RX %s",
 								FormatTrafficRate(txRate), FormatTrafficRate(rxRate))
-							components.Text(c, rateStr).FontSize(9).TextColor(t.Text).SingleLine().Shrink(0)
+							components.Text(c, rateStr).FontSize(10).TextColor(t.Text).SingleLine().Shrink(0)
 						})
 						// Traffic track
 						ui.Row(c).Height(5).Radius(2.5).Background(t.SurfaceHover).Children(func() {
@@ -308,32 +304,6 @@ func (m *Model) renderSidebar(c *ui.Context) {
 						m.ClearCounters()
 					}
 				})
-
-				// Card 3: 发送历史 (Send History) — one wrapping row of
-				// compact chips. A vertical column of full-width buttons made
-				// the history card outgrow the window by itself; chips cost
-				// a line or two and stay one click away.
-				if len(m.SendHistory) > 0 {
-					renderSectionCard(c, "发送历史", func() {
-						ui.Row(c).Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
-							for i, h := range m.SendHistory {
-								if i >= 6 {
-									break
-								}
-								item := h
-								if len(item) > 14 {
-									item = item[:12] + ".."
-								}
-								if components.Button(c, item, components.ButtonGhost).Clicked() {
-									m.SendInput = h
-								}
-							}
-							if components.Button(c, "清空", components.ButtonGhost).Clicked() {
-								m.SendHistory = nil
-							}
-						})
-					})
-				}
 
 				// Breathing room so the last card never sits flush against
 				// the clipped edge of the scroll viewport.
@@ -461,6 +431,29 @@ func (m *Model) renderTerminalTab(c *ui.Context) {
 
 			// Input Text Field & Action Buttons
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				if len(m.SendHistory) > 0 {
+					history := components.Select(c, &m.SendInput)
+					history.Trigger.Width(120).Label("发送历史").Children(func() {
+						components.Text(c, "发送历史").SingleLine()
+					})
+					history.Popup(func(panel ui.Element) {
+						panel.Width(280).Children(func() {
+							components.ScrollView(c, components.ScrollViewOptions{}).Height(180).FillWidth().Children(func() {
+								ui.Column(c).FillWidth().Children(func() {
+									for _, h := range m.SendHistory {
+										item := history.Item(h)
+										item.Children(func() {
+											components.Text(c, h).SingleLine()
+										})
+									}
+								})
+							})
+							if components.Button(c, "清空历史", components.ButtonGhost).Clicked() {
+								m.SendHistory = nil
+							}
+						})
+					})
+				}
 				components.TextBox(c, &m.SendInput, components.TextBoxOptions{}).
 					Fill().Placeholder("输入要发送的数据 (ASCII 或 HEX)...").Label("发送数据")
 
@@ -486,11 +479,11 @@ func (m *Model) renderChartTab(c *ui.Context) {
 		ui.Row(c).Padding(6, 12).Radius(6).Background(t.SurfaceHover).
 			Border(1, t.Border).
 			AlignItems(ui.Center).Gap(10).Children(func() {
-			isLive := m.Chart.Live()
+			isPaused := m.ChartPaused
 			// Telemetry stats summary on the left
 			components.Text(c, fmt.Sprintf("遥测样本: %d", m.Chart.Samples())).
 				FontSize(11).Bold().TextColor(t.Text).SingleLine().Shrink(0)
-			if isLive {
+			if !isPaused {
 				ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 					ui.Box(c).Size(6, 6).Radius(3).Background(t.Success)
 					components.Text(c, "实时采集中").FontSize(10).TextColor(t.Success).SingleLine()
@@ -510,11 +503,12 @@ func (m *Model) renderChartTab(c *ui.Context) {
 			}
 
 			pauseLabel := "暂停"
-			if !isLive {
+			if isPaused {
 				pauseLabel = "继续"
 			}
 			if components.Button(c, pauseLabel, components.ButtonSecondary).Clicked() {
-				m.Chart.SetLive(!isLive)
+				m.ChartPaused = !isPaused
+				m.Chart.SetLive(isPaused && m.Chart.Samples() > 0)
 			}
 
 			// Series Settings Toggle Button (Matches public/index.html:1507)
