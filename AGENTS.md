@@ -168,6 +168,31 @@ The rules that keep them working:
   `TestSidebarFitsAtDefaultWindowSize`, `TestSamplingRateControlIsVirtualOnly`,
   `TestTerminalTabKeepsBottomMargin`.
 
+### Settings live in one rail, in one order
+
+The instrument tabs used to grow three different settings surfaces: a 280 px chart
+drawer with its own ✕, a 330 px spectrum drawer, and a 150 px scroll box buried
+inside the scope's plot card. Same controls, three look-alikes.
+
+- **`internal/app/settings_rail.go` is the only rail.** `settingsRail(c, title,
+  hint, scroll, body)` fixes the width (`settingsRailWidth = 320`), the title, the
+  one-line contract hint and the scroll state; `settingsSection` names a group and
+  states when it takes effect (`即时生效` / `应用后生效` / `工具栏按钮布防`).
+- **One toggle, spelled the same.** `settingsToggleLabel(open)` returns
+  `设置 ▾` / `设置 ▴` on every tab, and the tab's toolbar owns it — a rail never
+  draws a second close button. `ChartSeriesOpen` and the second chart drawer are
+  gone; channel visibility and renames are a `通道` section of the same rail.
+- **Section order is the same everywhere**: 采集 → 触发/选区 → 显示 → 测量 →
+  参考与导出. An apply button belongs to the group it applies, not to the bottom
+  of a panel that also holds unrelated fields.
+- **A captioned control is a column.** `settingsSelect`/`settingsField` put the
+  caption above its trigger; dropping a caption and a drop-down into one `ui.Row`
+  truncates both to a dash (seen in the 显示 group).
+
+Layout tests: `TestScopeViewAcceptance`, `TestScopePulseViewAcceptance`,
+`TestSpectrumFullViewReferenceAndLayout`, `TestSpectrumAdvancedControlsAndPlotSpace`,
+`TestApplyButtonsKeepOtherFormPending`.
+
 ### Time base and frequency axis are measured, never assumed
 
 Every Hz the scope or the spectrum reports is derived from the time between

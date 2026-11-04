@@ -92,8 +92,8 @@ func TestScopeViewAcceptance(t *testing.T) {
 	if !m.ScopeSettingsOpen {
 		t.Fatal("settings did not open")
 	}
-	checkBounds("设置 ▴", "应用时间", "Oscilloscope plot")
-	if !tt.HasText("采样率 Hz") || !tt.HasText("前/后帧") {
+	checkBounds("设置 ▴", "应用采集", "Oscilloscope plot")
+	if !tt.HasText("采样率 Hz") || !tt.HasText("前帧") || !tt.HasText("后帧") {
 		t.Fatalf("settings controls missing: %q", tt.Texts())
 	}
 	if err := tt.Click("设置 ▴"); err != nil {

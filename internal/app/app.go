@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/egoist/mygo/ui"
 	"github.com/servi/SerialPortTool/internal/serial"
 	"github.com/servi/SerialPortTool/internal/uikit"
 )
@@ -48,6 +49,7 @@ type Model struct {
 	ScopePlot                                                                              *uikit.Scope
 	ScopePaused                                                                            bool
 	ScopeSettingsOpen                                                                      bool
+	scopeSettingsScroll                                                                    ui.ScrollState
 	ScopeLevel, ScopeChannel, ScopeEdge, ScopeTiming, ScopeRate, ScopeWindow, ScopeMessage string
 	scopeNames                                                                             map[string]int
 	scopeLast                                                                              ScopeFrame
@@ -127,7 +129,7 @@ type Model struct {
 	ChartSmoothWindow   string // default "10"
 	ChannelCustomNames  [20]string
 	ChartSettingsOpen   bool
-	ChartSeriesOpen     bool
+	chartSettingsScroll ui.ScrollState
 	ChartPaused         bool
 
 	// UI Navigation

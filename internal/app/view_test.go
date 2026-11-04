@@ -149,50 +149,29 @@ func TestAppViewInteractions(t *testing.T) {
 		t.Errorf("chart samples should be 0 after clear, got %d", m.Chart.Samples())
 	}
 
-	// Test Chart Settings Menu toggle
-	if !tt.HasText("设置") {
-		t.Errorf("expected '设置' button on chart toolbar")
+	// One rail holds parsing, display and channels: opening it once must show
+	// all three groups, and the toolbar toggle is the only close affordance.
+	if !tt.HasText("设置 ▾") {
+		t.Errorf("expected '设置 ▾' toggle on chart toolbar")
 	}
-	if err := tt.Click("设置"); err != nil {
-		t.Fatalf("click '设置': %v", err)
+	if err := tt.Click("设置 ▾"); err != nil {
+		t.Fatalf("click '设置 ▾': %v", err)
 	}
 	tt.Frame()
 	if !m.ChartSettingsOpen {
 		t.Errorf("expected ChartSettingsOpen == true")
 	}
-	if !tt.HasText("图表设置") || !tt.HasText("数据格式") || !tt.HasText("限制刷新率 (30 FPS)") {
-		t.Errorf("expected chart settings panel content, got texts=%v", tt.Texts())
+	for _, label := range []string{"图表设置", "解析", "显示", "通道", "数据格式", "限制刷新率 (30 FPS)", "全选", "全不选", "CH1"} {
+		if !tt.HasText(label) {
+			t.Errorf("chart settings rail missing %q, got texts=%v", label, tt.Texts())
+		}
 	}
-	// Toggle close with "✕" button in drawer
-	if err := tt.Click("✕"); err != nil {
-		t.Fatalf("click '✕': %v", err)
-	}
-	tt.Frame()
-	if m.ChartSettingsOpen {
-		t.Errorf("expected ChartSettingsOpen == false after clicking ✕")
-	}
-
-	// Test Series Settings Menu toggle
-	if !tt.HasText("参数显示") {
-		t.Errorf("expected '参数显示' button on chart toolbar")
-	}
-	if err := tt.Click("参数显示"); err != nil {
-		t.Fatalf("click '参数显示': %v", err)
+	if err := tt.Click("设置 ▴"); err != nil {
+		t.Fatalf("click '设置 ▴': %v", err)
 	}
 	tt.Frame()
-	if !m.ChartSeriesOpen {
-		t.Errorf("expected ChartSeriesOpen == true")
-	}
-	if !tt.HasText("全选") || !tt.HasText("全不选") || !tt.HasText("CH1") {
-		t.Errorf("expected chart series panel content, got texts=%v", tt.Texts())
-	}
-	// Toggle close with "✕" button in drawer
-	if err := tt.Click("✕"); err != nil {
-		t.Fatalf("click '✕': %v", err)
-	}
-	tt.Frame()
-	if m.ChartSeriesOpen {
-		t.Errorf("expected ChartSeriesOpen == false after clicking ✕")
+	if m.ChartSettingsOpen || tt.HasText("图表设置") {
+		t.Errorf("expected the rail to close from the toolbar toggle")
 	}
 
 	// Close port by clicking Close button

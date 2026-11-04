@@ -21,7 +21,7 @@ func TestApplyButtonsKeepOtherFormPending(t *testing.T) {
 	m.Tab, m.ScopeSettingsOpen = 4, true
 	tt := ui.NewTester(func(c *ui.Context) { m.View(c) }, 1120, 760)
 	tt.Frame()
-	if err := tt.Click("应用时间"); err != nil {
+	if err := tt.Click("应用采集"); err != nil {
 		t.Fatal(err)
 	}
 	if m.Scope.interval != 20*time.Millisecond || m.spectrum.analyzer != analyzer || m.spectrum.interval != 10*time.Millisecond || m.spectrum.Size != "16" || m.spectrum.Rate != "200" {
@@ -30,12 +30,12 @@ func TestApplyButtonsKeepOtherFormPending(t *testing.T) {
 	m.ScopeWindow, m.ScopeRate = "2", "25"
 	m.Tab = 5
 	tt.Frame()
-	if err := tt.Click("设置与工具 ▾"); err != nil {
+	if err := tt.Click("设置 ▾"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	tt.Scroll(1000, 500, 0, 500)
-	tt.Frame()
+	// The apply button of the first group is on screen without scrolling; the
+	// rail exists so that a pending form never hides behind a drawer.
 	if err := tt.Click("应用频谱设置"); err != nil {
 		t.Fatal(err)
 	}

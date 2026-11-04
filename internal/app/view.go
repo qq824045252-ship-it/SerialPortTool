@@ -213,6 +213,13 @@ func (m *Model) renderSidebar(c *ui.Context) {
 						components.Text(c, fmt.Sprintf("%s：%.6g Hz", rateLabel, 1/streamingInterval(m.SelectedRate).Seconds())).FontSize(10).Bold().TextColor(t.TextMuted).SingleLine()
 					}
 
+					// The card holds two kinds of settings, and they used to run
+					// together in one undifferentiated column: how to reach the
+					// port (port, baud) and how each byte is framed. A divider and
+					// a caption is the whole fix; the fields keep their order.
+					ui.Box(c).Height(1).Background(t.Border)
+					components.Text(c, "帧格式 (Framing)").FontSize(10).Bold().TextColor(t.TextMuted).SingleLine()
+
 					// Data bits, parity, stop bits and flow control share two
 					// compact rows: four full-width fields would push the
 					// statistics card below the fold on a 760-point window.
@@ -499,21 +506,11 @@ func (m *Model) renderTerminalTab(c *ui.Context) {
 func (m *Model) renderScopeTab(c *ui.Context) {
 	t := c.Theme()
 	ui.Column(c).Grow(1).Fill().Background(t.Surface).Border(1, t.Border).Radius(10).Padding(10).Gap(8).Children(func() {
+		// Toolbar: what the scope is doing, and the four actions that change it.
+		// Settings live in the rail so the plot is never shrunk by a drawer that
+		// pushes the trace into a 150-point strip.
 		ui.Row(c).AlignItems(ui.Center).Gap(8).Wrap().Children(func() {
-			status := "采集中"
-			if m.Session.State() != serial.StateConnected {
-				status = "未连接"
-			}
-			if m.Scope == nil {
-				status = "未初始化"
-			} else if m.Scope.Triggered() {
-				status = "采集完成"
-			} else if m.ScopePaused {
-				status = "已暂停"
-			} else if m.Scope.Armed() {
-				status = "等待触发 / 采集中"
-			}
-			components.Text(c, status).FontSize(11).Bold().SingleLine()
+			components.Text(c, m.scopeStatusText()).FontSize(11).Bold().SingleLine()
 			pause := "暂停"
 			if m.ScopePaused || (m.Scope != nil && m.Scope.Triggered()) {
 				pause = "继续"
@@ -531,11 +528,8 @@ func (m *Model) renderScopeTab(c *ui.Context) {
 			if components.Button(c, armLabel, components.ButtonPrimary).Clicked() {
 				m.ScopeArm()
 			}
-			settings := "设置 ▾"
-			if m.ScopeSettingsOpen {
-				settings = "设置 ▴"
-			}
-			if components.Button(c, settings, components.ButtonSecondary).Clicked() {
+			ui.Spacer(c)
+			if components.Button(c, settingsToggleLabel(m.ScopeSettingsOpen), components.ButtonSecondary).Clicked() {
 				m.ScopeSettingsOpen = !m.ScopeSettingsOpen
 			}
 			if m.ScopePlot != nil {
@@ -546,324 +540,253 @@ func (m *Model) renderScopeTab(c *ui.Context) {
 				}
 			}
 		})
-		if m.ScopeSettingsOpen {
-			components.ScrollView(c, components.ScrollViewOptions{}).Height(150).FillWidth().Children(func() {
-				ui.Column(c).Gap(6).Padding(8).Background(t.SurfaceHover).Radius(6).Children(func() {
-					ui.Row(c).AlignItems(ui.Center).Gap(6).Wrap().Children(func() {
-						if m.scopeVirtualLive() {
-							components.Text(c, fmt.Sprintf("当前虚拟设备采样率 %.6g Hz", 1/streamingInterval(m.SelectedRate).Seconds())).FontSize(11).SingleLine()
-							components.Text(c, "时间基准").FontSize(11).SingleLine()
-							selectField(c, &m.ScopeTiming, []string{"接收时间", "固定采样率"}, "时间基准").Width(130)
-						} else if m.recording.replayDisplay {
-							components.Text(c, "来源：回放时间").FontSize(11).SingleLine()
-						} else {
-							components.Text(c, "时间基准").FontSize(11).SingleLine()
-							selectField(c, &m.ScopeTiming, []string{"接收时间", "固定采样率"}, "时间基准").Width(130)
-							components.Text(c, "指定采样率 Hz（实测前回退）").FontSize(11).SingleLine()
-							components.TextBox(c, &m.ScopeRate, components.TextBoxOptions{}).Width(80).Label("采样率 Hz")
-						}
-						components.Text(c, "窗口 s").FontSize(11).SingleLine()
-						components.TextBox(c, &m.ScopeWindow, components.TextBoxOptions{}).Width(75).Label("时间窗口 秒")
-						if components.Button(c, "应用时间", components.ButtonSecondary).Clicked() {
-							m.ScopeApplyTiming()
-						}
-						components.Text(c, m.cadenceText()).FontSize(11).TextColor(t.TextMuted).SingleLine()
-					})
-					ui.Row(c).AlignItems(ui.Center).Gap(6).Wrap().Children(func() {
-						components.Text(c, "通道（从 1 开始）").FontSize(11).SingleLine()
-						components.TextBox(c, &m.ScopeChannel, components.TextBoxOptions{}).Width(55).Label("触发及统计通道，从 1 开始")
-						if channel, err := strconv.Atoi(m.ScopeChannel); err == nil && m.ScopePlot != nil && channel >= 1 && channel <= m.ScopePlot.ChannelCount() {
-							components.Text(c, fmt.Sprintf("图例 %d · %s", channel, m.ScopePlot.Channel(channel-1).Name())).FontSize(11).SingleLine()
-						}
-						components.Text(c, "触发模式").FontSize(11).SingleLine()
-						selectField(c, &m.ScopeMode, []string{"单次", "正常", "自动"}, "触发模式").Width(90)
-						selectField(c, &m.ScopeEdge, []string{"上升沿", "下降沿"}, "触发沿").Width(100)
-						components.Text(c, "阈值").FontSize(11).SingleLine()
-						components.TextBox(c, &m.ScopeLevel, components.TextBoxOptions{}).Width(65).Label("触发阈值")
-						components.Text(c, "迟滞").FontSize(11).SingleLine()
-						components.TextBox(c, &m.ScopeHysteresis, components.TextBoxOptions{}).Width(65).Label("触发迟滞：上升沿先低于阈值减迟滞，下降沿先高于阈值加迟滞")
-						components.Text(c, "前/后帧").FontSize(11).SingleLine()
-						components.TextBox(c, &m.ScopePre, components.TextBoxOptions{}).Width(55).Label("触发前帧数")
-						components.TextBox(c, &m.ScopePost, components.TextBoxOptions{}).Width(55).Label("触发后帧数")
-					})
-					ui.Row(c).AlignItems(ui.Center).Gap(6).Wrap().Children(func() {
-						state := m.scopeCursor()
-						if state.triggerKind == "" {
-							state.triggerKind, state.pulseMin, state.pulseMax = "边沿", "1ms", "100ms"
-						}
-						components.Text(c, "触发类型").FontSize(11).SingleLine()
-						selectField(c, &state.triggerKind, []string{"边沿", "脉宽"}, "触发类型").Width(100)
-						if state.triggerKind == "脉宽" {
-							components.Text(c, "脉宽范围（含边界）").FontSize(11).SingleLine()
-							components.TextBox(c, &state.pulseMin, components.TextBoxOptions{}).Width(80).Label("最小脉宽")
-							components.TextBox(c, &state.pulseMax, components.TextBoxOptions{}).Width(80).Label("最大脉宽")
-							components.Text(c, "上升沿=高脉冲，下降沿=低脉冲").FontSize(11).SingleLine()
-							components.Text(c, "需应用固定采样率；假设间隔准确且无缺帧").FontSize(11).SingleLine()
-						}
-					})
-					m.RecordingControls(c)
-				})
-			})
-		}
 		components.Text(c, m.samplingQualityText()).FontSize(11).TextColor(t.TextMuted).SingleLine()
 		if m.ScopeMessage != "" {
-			components.Text(c, m.ScopeMessage).FontSize(11).TextColor(t.Text).Bold()
+			components.Text(c, m.ScopeMessage).FontSize(11).TextColor(t.Text).Bold().SingleLine()
 		}
 		if m.recording.Message != "" {
-			components.Text(c, m.recording.Message).FontSize(11).TextColor(t.Text).Bold()
+			components.Text(c, m.recording.Message).FontSize(11).TextColor(t.Text).Bold().SingleLine()
 		}
-		ui.Column(c).Grow(1).Fill().Background(t.Background).Border(1, t.Border).Radius(6).Padding(8).Children(func() {
-			if m.ScopePlot != nil {
-				m.ScopePlot.OnLegendClick = func(channel int) { m.ScopeChannel = strconv.Itoa(channel + 1) }
-				m.ScopePlot.View(c).Grow(1).Fill()
+		ui.Row(c).Grow(1).Fill().Gap(8).Children(func() {
+			ui.Column(c).Grow(1).Fill().Gap(6).Children(func() {
+				ui.Column(c).Grow(1).Fill().Background(t.Background).Border(1, t.Border).Radius(6).Padding(8).Children(func() {
+					if m.ScopePlot != nil {
+						m.ScopePlot.OnLegendClick = func(channel int) { m.ScopeChannel = strconv.Itoa(channel + 1) }
+						m.ScopePlot.View(c).Grow(1).Fill()
+					}
+				})
+				components.Text(c, m.scopeReadingsText()).FontSize(11).TextColor(t.TextMuted).SingleLine()
+				if m.ScopePlot != nil {
+					a, b := m.ScopePlot.CursorTimes()
+					components.Text(c, m.scopeGraphCursorText(a, b)).FontSize(11).TextColor(t.TextMuted).SingleLine()
+				}
+			})
+			if m.ScopeSettingsOpen {
+				m.renderScopeSettings(c)
 			}
 		})
-		readings := "统计（显示窗口）: 暂无数据"
-		if channel, err := strconv.Atoi(m.ScopeChannel); err == nil && m.Scope != nil && channel >= 1 && channel <= m.Scope.channels {
-			if values, ok := m.Scope.DisplayWindowMeasurements(channel-1, m.ScopePlot.Window()); ok {
-				readings = fmt.Sprintf("CH%d · N %d · 最小 %.4g · 最大 %.4g · 均值 %.4g · RMS %.4g · 峰峰 %.4g", channel, values.Count, values.Min, values.Max, values.Mean, values.RMS, values.PeakToPeak)
-				if values.FrequencyAvailable {
-					readings += fmt.Sprintf(" · 频率 %.4g Hz", values.FrequencyHz)
-				} else {
-					readings += " · 频率 --"
-				}
-				if values.DutyCycleAvailable {
-					readings += fmt.Sprintf(" · 占空比 %.4g%%", values.DutyCyclePercent)
-				} else {
-					readings += " · 占空比 --"
-				}
-			}
-		}
-		components.Text(c, readings).FontSize(11).TextColor(t.TextMuted).SingleLine()
-		if m.ScopePlot != nil {
-			a, b := m.ScopePlot.CursorTimes()
-			components.Text(c, m.scopeGraphCursorText(a, b)).FontSize(11).TextColor(t.TextMuted).SingleLine()
-		}
 	})
 }
 
-// renderChartTab renders the 20-channel telemetry waveform chart in an editorial card.
+// scopeStatusText names the acquisition state once, for the toolbar.
+func (m *Model) scopeStatusText() string {
+	// The capture state wins over the link state: an armed capture that is
+	// waiting for its trigger says so even when the port form is not connected.
+	switch {
+	case m.Scope == nil:
+		return "未初始化"
+	case m.Scope.Triggered():
+		return "采集完成"
+	case m.ScopePaused:
+		return "已暂停"
+	case m.Scope.Armed():
+		return "等待触发 / 采集中"
+	case m.Session.State() != serial.StateConnected:
+		return "未连接"
+	}
+	return "采集中"
+}
+
+// scopeReadingsText summarises the channel inside the displayed window.
+func (m *Model) scopeReadingsText() string {
+	channel, err := strconv.Atoi(m.ScopeChannel)
+	if err != nil || m.Scope == nil || channel < 1 || channel > m.Scope.channels {
+		return "统计（显示窗口）: 暂无数据"
+	}
+	values, ok := m.Scope.DisplayWindowMeasurements(channel-1, m.ScopePlot.Window())
+	if !ok {
+		return "统计（显示窗口）: 暂无数据"
+	}
+	text := fmt.Sprintf("CH%d · N %d · 最小 %.4g · 最大 %.4g · 均值 %.4g · RMS %.4g · 峰峰 %.4g", channel, values.Count, values.Min, values.Max, values.Mean, values.RMS, values.PeakToPeak)
+	if values.FrequencyAvailable {
+		text += fmt.Sprintf(" · 频率 %.4g Hz", values.FrequencyHz)
+	} else {
+		text += " · 频率 --"
+	}
+	if values.DutyCycleAvailable {
+		text += fmt.Sprintf(" · 占空比 %.4g%%", values.DutyCyclePercent)
+	} else {
+		text += " · 占空比 --"
+	}
+	return text
+}
+
+// renderScopeSettings is the scope's settings rail: acquisition, trigger, then
+// recording. Acquisition and trigger apply separately because they change
+// different things: the time base restarts the capture, the trigger arms it.
+func (m *Model) renderScopeSettings(c *ui.Context) {
+	state := m.scopeCursor()
+	if state.triggerKind == "" {
+		state.triggerKind, state.pulseMin, state.pulseMax = "边沿", "1ms", "100ms"
+	}
+	settingsRail(c, "示波器设置", "采集与触发分别应用；工具栏负责暂停、清空与布防", &m.scopeSettingsScroll, func() {
+		settingsSection(c, "采集", "应用后重启采集", func() {
+			switch {
+			case m.scopeVirtualLive():
+				settingsNote(c, fmt.Sprintf("虚拟设备采样率 %.6g Hz 由左侧配置决定", 1/streamingInterval(m.SelectedRate).Seconds()))
+				settingsSelect(c, "时间基准", "时间基准", &m.ScopeTiming, []string{"接收时间", "固定采样率"}, settingsControlWidth)
+			case m.recording.replayDisplay:
+				settingsNote(c, "来源：回放时间")
+			default:
+				settingsSelect(c, "时间基准", "时间基准", &m.ScopeTiming, []string{"接收时间", "固定采样率"}, settingsControlWidth)
+				// Kept visible on reception timing too: the field is what the user
+				// fills in before switching to a grid, and hiding it made "应用采集"
+				// silently fall back to a value that could not be edited.
+				settingsField(c, "指定采样率 Hz（实测前回退）", "采样率 Hz", &m.ScopeRate, 110)
+			}
+			settingsField(c, "窗口 s", "时间窗口 秒", &m.ScopeWindow, 110)
+			settingsAction(c, "应用采集", true, m.ScopeApplyTiming)
+			settingsNote(c, m.cadenceText())
+		})
+		settingsSection(c, "触发", "工具栏按钮布防", func() {
+			ui.Row(c).Gap(8).Children(func() {
+				settingsField(c, "通道（从 1 开始）", "触发及统计通道，从 1 开始", &m.ScopeChannel, 70)
+				settingsField(c, "阈值", "触发阈值", &m.ScopeLevel, 80)
+			})
+			if channel, err := strconv.Atoi(m.ScopeChannel); err == nil && m.ScopePlot != nil && channel >= 1 && channel <= m.ScopePlot.ChannelCount() {
+				settingsNote(c, fmt.Sprintf("图例 %d · %s", channel, m.ScopePlot.Channel(channel-1).Name()))
+			}
+			settingsSelect(c, "触发类型", "触发类型", &state.triggerKind, []string{"边沿", "脉宽"}, settingsControlWidth)
+			// The pulse bounds sit next to the selector that reveals them; below
+			// the trigger mode they were a screenful away from the control that
+			// makes them matter.
+			if state.triggerKind == "脉宽" {
+				ui.Row(c).Gap(8).Children(func() {
+					settingsField(c, "最小脉宽", "最小脉宽", &state.pulseMin, 80)
+					settingsField(c, "最大脉宽", "最大脉宽", &state.pulseMax, 80)
+				})
+				settingsNote(c, "上升沿=高脉冲，下降沿=低脉冲；脉宽需要固定采样率，且假定间隔准确、无缺帧")
+			}
+			ui.Row(c).Gap(8).Children(func() {
+				settingsSelect(c, "触发模式", "触发模式", &m.ScopeMode, []string{"单次", "正常", "自动"}, 128)
+				settingsSelect(c, "触发沿", "触发沿", &m.ScopeEdge, []string{"上升沿", "下降沿"}, 128)
+			})
+			settingsField(c, "迟滞", "触发迟滞：上升沿先低于阈值减迟滞，下降沿先高于阈值加迟滞", &m.ScopeHysteresis, 80)
+			ui.Row(c).Gap(8).Children(func() {
+				settingsField(c, "前帧", "触发前帧数", &m.ScopePre, 80)
+				settingsField(c, "后帧", "触发后帧数", &m.ScopePost, 80)
+			})
+			settingsNote(c, "配置后点工具栏的「应用触发」或「单次捕获」布防")
+		})
+		settingsSection(c, "记录", "采集到录制文件", func() {
+			m.RecordingControls(c)
+		})
+	})
+}
+
+// renderChartTab renders the 20-channel telemetry waveform chart with the same
+// settings rail as the other instruments.
 func (m *Model) renderChartTab(c *ui.Context) {
 	t := c.Theme()
 
 	ui.Column(c).Grow(1).Fill().Background(t.Surface).
 		Border(1, t.Border).
 		Radius(10).Padding(10).Gap(8).Children(func() {
-		// Chart Toolbar matching public/index.html:1504-1509
 		ui.Row(c).Padding(6, 12).Radius(6).Background(t.SurfaceHover).
 			Border(1, t.Border).
 			AlignItems(ui.Center).Gap(10).Children(func() {
-			isPaused := m.ChartPaused
-			// Telemetry stats summary on the left
 			components.Text(c, fmt.Sprintf("遥测样本: %d", m.Chart.Samples())).
 				FontSize(11).Bold().TextColor(t.Text).SingleLine().Shrink(0)
-			if !isPaused {
-				ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-					ui.Box(c).Size(6, 6).Radius(3).Background(t.Success)
-					components.Text(c, "实时采集中").FontSize(10).TextColor(t.Success).SingleLine()
-				})
+			if !m.ChartPaused {
+				ui.Box(c).Size(6, 6).Radius(3).Background(t.Success)
+				components.Text(c, "实时采集中").FontSize(10).TextColor(t.Success).SingleLine()
 			} else {
-				ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-					ui.Box(c).Size(6, 6).Radius(3).Background(t.TextMuted)
-					components.Text(c, "已暂停").FontSize(10).TextColor(t.TextMuted).SingleLine()
-				})
+				ui.Box(c).Size(6, 6).Radius(3).Background(t.TextMuted)
+				components.Text(c, "已暂停").FontSize(10).TextColor(t.TextMuted).SingleLine()
 			}
 
 			ui.Spacer(c)
 
-			// Original 4 Toolbar Buttons from public/index.html:1504-1509:
 			if components.Button(c, "清空图表", components.ButtonSecondary).Clicked() {
 				m.ClearChart()
 			}
-
 			pauseLabel := "暂停"
-			if isPaused {
+			if m.ChartPaused {
 				pauseLabel = "继续"
 			}
 			if components.Button(c, pauseLabel, components.ButtonSecondary).Clicked() {
-				m.ChartPaused = !isPaused
-				m.Chart.SetLive(isPaused && m.Chart.Samples() > 0)
+				m.ChartPaused = !m.ChartPaused
+				m.Chart.SetLive(m.ChartPaused && m.Chart.Samples() > 0)
 			}
-
-			// Series Settings Toggle Button (Matches public/index.html:1507)
-			if components.Button(c, "参数显示", components.ButtonSecondary).Clicked() {
-				m.ChartSeriesOpen = !m.ChartSeriesOpen
-				if m.ChartSeriesOpen {
-					m.ChartSettingsOpen = false
-				}
-			}
-
-			// Chart Settings Toggle Button (Matches public/index.html:1508)
-			if components.Button(c, "设置", components.ButtonSecondary).Clicked() {
+			if components.Button(c, settingsToggleLabel(m.ChartSettingsOpen), components.ButtonSecondary).Clicked() {
 				m.ChartSettingsOpen = !m.ChartSettingsOpen
-				if m.ChartSettingsOpen {
-					m.ChartSeriesOpen = false
-				}
 			}
 		})
 
-		// Main Chart Body: Waveform Plot on Left + Toggleable Settings/Series Drawer on Right
 		ui.Row(c).Grow(1).Fill().Gap(8).Children(func() {
-			// Live Waveform Plot Area on the recessed theme surface (Grow 1, Fill)
 			ui.Column(c).Grow(1).Fill().Background(t.Background).
 				Border(1, t.Border).
 				Radius(6).Padding(8, 12, 8, 8).Children(func() {
 				m.Chart.View(c).Grow(1).Fill()
 			})
-
-			// 1. Chart Settings Panel (Original web index.html:1511-1610)
 			if m.ChartSettingsOpen {
-				m.renderChartSettingsPanel(c)
-			}
-
-			// 2. Series Settings Panel (Original web index.html:1613-1625)
-			if m.ChartSeriesOpen {
-				m.renderChartSeriesPanel(c)
+				m.renderChartSettings(c)
 			}
 		})
 	})
 }
 
-// renderChartSettingsPanel renders the original Chart Settings Panel matching index.html:1511-1610.
-func (m *Model) renderChartSettingsPanel(c *ui.Context) {
-	t := c.Theme()
-
-	ui.Column(c).Width(280).Shrink(0).AlignSelf(ui.Stretch).Background(t.Surface).
-		Border(1, t.Border).
-		Radius(8).Padding(10).Gap(8).Children(func() {
-		// Header row with close button
-		ui.Row(c).AlignItems(ui.Center).Children(func() {
-			renderSectionHeader(c, "图表设置")
-			ui.Spacer(c)
-			if components.Button(c, "✕", components.ButtonGhost).Clicked() {
-				m.ChartSettingsOpen = false
+// renderChartSettings is the chart's settings rail: parsing, display and channels
+// in one panel, each group applied by its own button.
+func (m *Model) renderChartSettings(c *ui.Context) {
+	settingsRail(c, "图表设置", "解析即时生效；显示与通道按组应用", &m.chartSettingsScroll, func() {
+		settingsSection(c, "解析", "即时生效", func() {
+			settingsSelect(c, "数据分隔符", "数据分隔符", &m.ChartDelimiter, DelimiterOptions, settingsControlWidth)
+			if m.ChartDelimiter == "自定义" {
+				settingsField(c, "自定义分隔符", "自定义分隔符", &m.CustomDelimiter, settingsControlWidth)
 			}
+			settingsSelect(c, "数据格式", "数据格式", &m.ChartFormat, []string{"CSV (逗号分隔)", "JSON"}, settingsControlWidth)
 		})
-
-		// Scrollable settings groups
-		components.ScrollView(c, components.ScrollViewOptions{}).Grow(1).Fill().Children(func() {
-			ui.Column(c).Gap(10).Padding(0, 4, 0, 0).Children(func() {
-				// 1. 数据解析 (Data Parsing)
-				components.Text(c, "数据分隔符").FontSize(11).Bold().TextColor(t.Text).SingleLine()
-				selectField(c, &m.ChartDelimiter, DelimiterOptions, "数据分隔符").Width(250)
-				if m.ChartDelimiter == "自定义" {
-					components.TextBox(c, &m.CustomDelimiter, components.TextBoxOptions{}).
-						Placeholder("输入自定义分隔符...").Width(250).Label("自定义分隔符")
+		settingsSection(c, "显示", "应用后生效", func() {
+			ui.Row(c).Gap(8).Children(func() {
+				settingsSelect(c, "数据点数量", "数据点数量", &m.ChartWindow, ChartWindowOptions, 128)
+				settingsSelect(c, "Y轴范围", "Y轴范围", &m.ChartYAxisMode, []string{"自动缩放", "固定范围"}, 128)
+			})
+			if m.ChartYAxisMode == "固定范围" {
+				ui.Row(c).Gap(8).Children(func() {
+					settingsField(c, "最小值", "Y轴最小值", &m.ChartYMin, 120)
+					settingsField(c, "最大值", "Y轴最大值", &m.ChartYMax, 120)
+				})
+			}
+			settingsSelect(c, "线条粗细", "线条粗细", &m.ChartLineWidth, []string{"1px", "2px", "3px", "4px", "5px"}, 120)
+			components.Checkbox(c, &m.ChartShowGrid, "显示网格")
+			components.Checkbox(c, &m.ChartShowPoints, "显示数据点")
+			components.Checkbox(c, &m.ChartFPSLimit, "限制刷新率 (30 FPS)")
+			components.Checkbox(c, &m.ChartShowAxisValues, "显示 X/Y 轴数值")
+			components.Checkbox(c, &m.ChartSmooth, "开启平滑")
+			if m.ChartSmooth {
+				settingsField(c, "平滑窗口", "平滑窗口", &m.ChartSmoothWindow, 90)
+			}
+			settingsAction(c, "应用显示设置", true, m.ApplyChartSettings)
+		})
+		settingsSection(c, "通道", "勾选即显示；名称应用后生效", func() {
+			ui.Row(c).Gap(8).Children(func() {
+				if components.Button(c, "全选", components.ButtonSecondary).Width(128).Clicked() {
+					m.SelectAllChannels(true)
 				}
-
-				components.Text(c, "数据格式").FontSize(11).Bold().TextColor(t.Text).SingleLine()
-				chartFormats := []string{"CSV (逗号分隔)", "JSON"}
-				selectField(c, &m.ChartFormat, chartFormats, "数据格式").Width(250)
-
-				// 2. 显示设置 (Display Settings)
-				components.Text(c, "数据点数量 (100-2000)").FontSize(11).Bold().TextColor(t.Text).SingleLine()
-				selectField(c, &m.ChartWindow, ChartWindowOptions, "数据点数量").Width(250)
-
-				components.Text(c, "Y轴范围").FontSize(11).Bold().TextColor(t.Text).SingleLine()
-				yAxisModes := []string{"自动缩放", "固定范围"}
-				selectField(c, &m.ChartYAxisMode, yAxisModes, "Y轴范围").Width(250)
-
-				if m.ChartYAxisMode == "固定范围" {
-					ui.Row(c).Gap(8).Children(func() {
-						ui.Column(c).Width(120).Gap(2).Children(func() {
-							components.Text(c, "最小值").FontSize(10).TextColor(t.TextMuted).SingleLine()
-							components.TextBox(c, &m.ChartYMin, components.TextBoxOptions{}).
-								Placeholder("0").Width(120).Label("Y轴最小值")
-						})
-						ui.Column(c).Width(120).Gap(2).Children(func() {
-							components.Text(c, "最大值").FontSize(10).TextColor(t.TextMuted).SingleLine()
-							components.TextBox(c, &m.ChartYMax, components.TextBoxOptions{}).
-								Placeholder("100").Width(120).Label("Y轴最大值")
-						})
-					})
-				}
-
-				// 3. 样式与功能 (Style & Functionality)
-				components.Text(c, "线条粗细").FontSize(11).Bold().TextColor(t.Text).SingleLine()
-				lineWidthOptions := []string{"1px", "2px", "3px", "4px", "5px"}
-				selectField(c, &m.ChartLineWidth, lineWidthOptions, "线条粗细").Width(250)
-
-				components.Checkbox(c, &m.ChartShowGrid, "显示网格")
-				components.Checkbox(c, &m.ChartShowPoints, "显示数据点")
-				components.Checkbox(c, &m.ChartFPSLimit, "限制刷新率 (30 FPS)")
-				components.Checkbox(c, &m.ChartShowAxisValues, "显示 X/Y 轴数值")
-				components.Checkbox(c, &m.ChartSmooth, "开启平滑")
-				if m.ChartSmooth {
-					ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-						components.Text(c, "平滑窗口:").FontSize(11).TextColor(t.TextMuted).SingleLine()
-						components.TextBox(c, &m.ChartSmoothWindow, components.TextBoxOptions{}).
-							Placeholder("10").Width(80).Label("平滑窗口")
-					})
-				}
-
-				// 4. Action Buttons (Apply & Clear)
-				ui.Box(c).Height(4)
-				if components.Button(c, "应用设置", components.ButtonPrimary).Width(250).Clicked() {
-					m.ApplyChartSettings()
-				}
-				if components.Button(c, "清空图表数据", components.ButtonSecondary).Width(250).Clicked() {
-					m.ClearChart()
+				if components.Button(c, "全不选", components.ButtonSecondary).Width(128).Clicked() {
+					m.SelectAllChannels(false)
 				}
 			})
-		})
-	})
-}
-
-// renderChartSeriesPanel renders the original Series Settings Panel matching index.html:1613-1625.
-func (m *Model) renderChartSeriesPanel(c *ui.Context) {
-	t := c.Theme()
-
-	ui.Column(c).Width(280).Shrink(0).AlignSelf(ui.Stretch).Background(t.Surface).
-		Border(1, t.Border).
-		Radius(8).Padding(10).Gap(8).Children(func() {
-		// Header row with close button
-		ui.Row(c).AlignItems(ui.Center).Children(func() {
-			renderSectionHeader(c, "参数显示")
-			ui.Spacer(c)
-			if components.Button(c, "✕", components.ButtonGhost).Clicked() {
-				m.ChartSeriesOpen = false
+			for i := 0; i < m.Chart.ChannelCount(); i++ {
+				idx := i
+				ch := m.Chart.Channel(idx)
+				vis := m.Chart.Visible(idx)
+				oldVis := vis
+				ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+					components.Checkbox(c, &vis, "")
+					if vis != oldVis {
+						m.Chart.SetVisible(idx, vis)
+					}
+					ui.Box(c).Size(10, 10).Radius(2).Background(ch.Color())
+					components.Text(c, ch.Name()).FontSize(10).Bold().TextColor(c.Theme().Text).Width(56).SingleLine()
+					if idx < len(m.ChannelCustomNames) {
+						components.TextBox(c, &m.ChannelCustomNames[idx], components.TextBoxOptions{}).
+							Placeholder("重命名").Width(130).Label("通道名称")
+					}
+				})
 			}
-		})
-
-		// Quick select all / unselect all button group
-		ui.Row(c).Gap(8).Children(func() {
-			if components.Button(c, "全选", components.ButtonSecondary).Width(120).Clicked() {
-				m.SelectAllChannels(true)
-			}
-			if components.Button(c, "全不选", components.ButtonSecondary).Width(120).Clicked() {
-				m.SelectAllChannels(false)
-			}
-		})
-
-		// Scrollable list of all channels with color chip, toggle, and rename input
-		components.ScrollView(c, components.ScrollViewOptions{}).Grow(1).Fill().Children(func() {
-			ui.Column(c).FillWidth().Gap(8).Padding(0, 4, 0, 0).Children(func() {
-				for i := 0; i < m.Chart.ChannelCount(); i++ {
-					idx := i
-					ch := m.Chart.Channel(idx)
-					vis := m.Chart.Visible(idx)
-					oldVis := vis
-					ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-						components.Checkbox(c, &vis, "")
-						if vis != oldVis {
-							m.Chart.SetVisible(idx, vis)
-						}
-						ui.Box(c).Size(12, 12).Radius(2).Background(ch.Color())
-						components.Text(c, ch.Name()).FontSize(11).Bold().TextColor(t.Text).Width(42).SingleLine()
-
-						// Rename input for each channel
-						if idx < len(m.ChannelCustomNames) {
-							components.TextBox(c, &m.ChannelCustomNames[idx], components.TextBoxOptions{}).
-								Placeholder("重命名").Width(110).Label("通道名称")
-						}
-					})
-				}
-
-				ui.Box(c).Height(4)
-				if components.Button(c, "应用设置", components.ButtonPrimary).Width(250).Clicked() {
-					m.ApplyChartSettings()
-				}
-			})
+			settingsAction(c, "应用通道设置", false, m.ApplyChartSettings)
 		})
 	})
 }

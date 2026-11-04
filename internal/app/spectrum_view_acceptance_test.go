@@ -29,7 +29,7 @@ func TestSpectrumFullViewReferenceAndLayout(t *testing.T) {
 	if tt.HasText("分析选区") || tt.HasText("保存参考") {
 		t.Fatal("settings should initially be closed")
 	}
-	if err := tt.Click("设置与工具 ▾"); err != nil {
+	if err := tt.Click("设置 ▾"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
@@ -76,7 +76,7 @@ func TestSpectrumAdvancedControlsAndPlotSpace(t *testing.T) {
 	m.Tab = 5
 	tt := ui.NewTester(func(c *ui.Context) { m.View(c) }, 1120, 760)
 	tt.Frame()
-	if err := tt.Click("设置与工具 ▾"); err != nil {
+	if err := tt.Click("设置 ▾"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
@@ -87,7 +87,7 @@ func TestSpectrumAdvancedControlsAndPlotSpace(t *testing.T) {
 		}
 	}
 	m.spectrum.Average = "7"
-	if err := tt.Click("关闭设置 ▴"); err != nil {
+	if err := tt.Click("设置 ▴"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
