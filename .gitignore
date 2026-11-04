@@ -13,3 +13,9 @@ mygo_windows_*.syso
 .DS_Store
 Thumbs.db
 *.swp
+
+# Tooling artifacts: UI captures used for verification, never sources.
+/generated/
+# Local run copies of the built app and the Windows NUL redirect artifact.
+/SerialPortTool-run.exe
+NUL

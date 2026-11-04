@@ -6,22 +6,23 @@ import (
 
 // AppConfig represents persisted application preferences and serial configuration.
 type AppConfig struct {
-	Port            string   `json:"port"`
-	BaudRate        string   `json:"baud_rate"`
-	DataBits        string   `json:"data_bits"`
-	Parity          string   `json:"parity"`
-	StopBits        string   `json:"stop_bits"`
-	FlowControl     string   `json:"flow_control"`
-	HexMode         bool     `json:"hex_mode"`
-	ShowTimestamp   bool     `json:"show_timestamp"`
-	Autoscroll      bool     `json:"autoscroll"`
-	SendFormat      string   `json:"send_format"`
-	SendNewline     string   `json:"send_newline"`
-	SendInput       string   `json:"send_input"`
-	TimedIntervalMs float64  `json:"timed_interval_ms"`
-	SendHistory     []string `json:"send_history"`
-	ChartDelimiter  string   `json:"chart_delimiter"`
-	ChartWindow     string   `json:"chart_window"`
+	Port              string                   `json:"port"`
+	BaudRate          string                   `json:"baud_rate"`
+	DataBits          string                   `json:"data_bits"`
+	Parity            string                   `json:"parity"`
+	StopBits          string                   `json:"stop_bits"`
+	FlowControl       string                   `json:"flow_control"`
+	HexMode           bool                     `json:"hex_mode"`
+	ShowTimestamp     bool                     `json:"show_timestamp"`
+	Autoscroll        bool                     `json:"autoscroll"`
+	SendFormat        string                   `json:"send_format"`
+	SendNewline       string                   `json:"send_newline"`
+	SendInput         string                   `json:"send_input"`
+	TimedIntervalMs   float64                  `json:"timed_interval_ms"`
+	SendHistory       []string                 `json:"send_history"`
+	ChartDelimiter    string                   `json:"chart_delimiter"`
+	ChartWindow       string                   `json:"chart_window"`
+	TelemetryMetadata *TelemetryMetadataConfig `json:"telemetry_metadata,omitempty"`
 }
 
 // DefaultConfig returns reasonable initial settings.

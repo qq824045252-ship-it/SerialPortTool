@@ -170,6 +170,8 @@ type Session struct {
 	rxReads      atomic.Uint64
 	droppedBytes atomic.Uint64
 	paused       atomic.Bool
+	pauseMu      sync.Mutex
+	pauseBlocked bool
 
 	// rateMu guards the sampling baseline behind Stats.
 	rateMu     sync.Mutex
@@ -608,27 +610,52 @@ func (s *Session) Close() error {
 // Pause stops appending received bytes to the visible buffer. The reader
 // keeps draining the port, so nothing backs up in hardware, and the bytes it
 // drains are counted in Stats.DroppedBytes.
-func (s *Session) Pause() { s.paused.Store(true) }
+func (s *Session) Pause() bool { return s.SetPause(true) }
 
 // Resume appends received bytes to the visible buffer again.
-func (s *Session) Resume() { s.paused.Store(false) }
+func (s *Session) Resume() { s.SetPause(false) }
 
 // Paused reports whether the visible buffer is being skipped.
 func (s *Session) Paused() bool { return s.paused.Load() }
 
 // TogglePause flips the pause flag and reports the new value.
 func (s *Session) TogglePause() bool {
-	for {
-		paused := s.paused.Load()
-		if s.paused.CompareAndSwap(paused, !paused) {
-			return !paused
-		}
+	s.pauseMu.Lock()
+	defer s.pauseMu.Unlock()
+	if !s.paused.Load() && s.pauseBlocked {
+		return false
 	}
+	s.paused.Store(!s.paused.Load())
+	return s.paused.Load()
 }
 
-// SetPause enables or disables pausing of received bytes.
-func (s *Session) SetPause(on bool) {
+// SetPause reports whether the requested state was accepted.
+func (s *Session) SetPause(on bool) bool {
+	s.pauseMu.Lock()
+	defer s.pauseMu.Unlock()
+	if on && s.pauseBlocked {
+		return false
+	}
 	s.paused.Store(on)
+	return true
+}
+
+// BlockPause atomically prevents reception pause, unless already paused.
+func (s *Session) BlockPause() bool {
+	s.pauseMu.Lock()
+	defer s.pauseMu.Unlock()
+	if s.paused.Load() || s.pauseBlocked {
+		return false
+	}
+	s.pauseBlocked = true
+	return true
+}
+
+// UnblockPause permits reception pause again.
+func (s *Session) UnblockPause() {
+	s.pauseMu.Lock()
+	s.pauseBlocked = false
+	s.pauseMu.Unlock()
 }
 
 // ClearCounters resets the TX and RX byte and packet counters.

@@ -6,6 +6,16 @@ import (
 	"testing"
 )
 
+func TestTelemetryMetadataLikeNamesRemainChannels(t *testing.T) {
+	td := NewTelemetryDecoder(",")
+	for _, input := range []string{"seq:7,timestamp:12,value:3\n", "{\"seq\":7,\"timestamp\":12,\"value\":3}\n"} {
+		packets := td.Feed(input)
+		if len(packets) != 1 || !reflect.DeepEqual(packets[0].Names, []string{"seq", "timestamp", "value"}) || !reflect.DeepEqual(packets[0].Values, []float64{7, 12, 3}) {
+			t.Fatalf("metadata-like fields must remain channels: %q: %+v", input, packets)
+		}
+	}
+}
+
 func TestTelemetryDecoderCSV(t *testing.T) {
 	td := NewTelemetryDecoder(",")
 

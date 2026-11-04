@@ -178,6 +178,45 @@ func TestOscilloscopeMissingValues(t *testing.T) {
 	}
 }
 
+func TestOscilloscopeTriggerHysteresis(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edge TriggerEdge
+		sign float64
+	}{{"rising", RisingEdge, 1}, {"falling", FallingEdge, -1}} {
+		t.Run(tc.name, func(t *testing.T) {
+			o, _ := NewOscilloscope(8)
+			if err := o.ArmCaptureHysteresis(0, tc.edge, 0, 1, 3, 1); err != nil {
+				t.Fatal(err)
+			}
+			// Threshold noise cannot qualify; a gap cancels prior qualification.
+			for _, v := range []float64{-.5, .2, -1, math.NaN(), .2, -.9, .2, -1, -.2} {
+				o.Add(OscilloscopeSample{Value: v * tc.sign})
+				if o.TriggerIndex() != -1 {
+					t.Fatal("triggered before qualified crossing")
+				}
+			}
+			o.Add(OscilloscopeSample{Value: 0})
+			if o.TriggerIndex() != 3 || o.Triggered() {
+				t.Fatal("crossing or post-trigger state incorrect")
+			}
+			o.Add(OscilloscopeSample{Value: 1})
+			if !o.Triggered() || len(o.Frames()) != 5 {
+				t.Fatal("capture did not complete")
+			}
+		})
+	}
+	o, _ := NewOscilloscope(4)
+	for _, h := range []float64{-1, math.NaN(), math.Inf(1)} {
+		if o.ArmCaptureHysteresis(0, RisingEdge, 0, h, 1, 0) == nil {
+			t.Fatalf("accepted hysteresis %v", h)
+		}
+	}
+	if o.ArmCaptureHysteresis(0, RisingEdge, math.MaxFloat64, math.MaxFloat64, 1, 0) == nil {
+		t.Fatal("accepted overflowing threshold")
+	}
+}
+
 func TestOscilloscopeLastFrame(t *testing.T) {
 	o, _ := NewMultiChannelOscilloscope(2, 2)
 	var dst ScopeFrame

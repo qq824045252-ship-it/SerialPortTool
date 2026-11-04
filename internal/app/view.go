@@ -55,6 +55,8 @@ func (m *Model) View(c *ui.Context) {
 						m.renderConfigTab(c)
 					case 4:
 						m.renderScopeTab(c)
+					case 5:
+						m.renderSpectrumTab(c)
 					}
 				})
 			})
@@ -181,10 +183,34 @@ func (m *Model) renderSidebar(c *ui.Context) {
 					if m.SelectedPort == serial.VirtualIOTPortName {
 						components.Text(c, "虚拟设备采样率").FontSize(10).TextColor(t.TextMuted).SingleLine()
 						oldRate := m.SelectedRate
-						selectField(c, &m.SelectedRate, StreamingRateOptions, "虚拟设备采样率").Width(200)
+						selectField(c, &m.SelectedRate, m.streamingRateOptions(), "虚拟设备采样率").Width(200)
 						if m.SelectedRate != oldRate {
 							m.SetStreamingRate(m.SelectedRate)
 						}
+						ui.Row(c).Gap(4).Children(func() {
+							components.TextBox(c, &m.CustomStreamingRate, components.TextBoxOptions{}).Width(125).Placeholder("1–1000 Hz").Label("自定义虚拟采样率 Hz")
+							if components.Button(c, "设置", components.ButtonSecondary).Clicked() {
+								rate, err := strconv.ParseFloat(m.CustomStreamingRate, 64)
+								if err != nil || math.IsNaN(rate) || math.IsInf(rate, 0) || rate < 1 || rate > 1000 {
+									m.StatusMessage = "虚拟设备采样率须在 1–1000 Hz 之间"
+									m.StatusIsError = true
+								} else {
+									m.SetStreamingRate(strconv.FormatFloat(rate, 'f', -1, 64) + " Hz (自定义)")
+									m.StatusMessage = "虚拟设备采样率已设置"
+									m.StatusIsError = false
+								}
+							}
+						})
+						rate, err := strconv.ParseFloat(m.CustomStreamingRate, 64)
+						invalid := m.CustomStreamingRate != "" && (err != nil || math.IsNaN(rate) || math.IsInf(rate, 0) || rate < 1 || rate > 1000)
+						if invalid {
+							components.Text(c, "无效输入：请输入 1–1000 Hz").FontSize(10).Bold().TextColor(t.Danger).SingleLine()
+						}
+						rateLabel := "连接后使用"
+						if isConnected && m.Session.Settings().Port == serial.VirtualIOTPortName {
+							rateLabel = "当前生效"
+						}
+						components.Text(c, fmt.Sprintf("%s：%.6g Hz", rateLabel, 1/streamingInterval(m.SelectedRate).Seconds())).FontSize(10).Bold().TextColor(t.TextMuted).SingleLine()
 					}
 
 					// Data bits, parity, stop bits and flow control share two
@@ -498,7 +524,11 @@ func (m *Model) renderScopeTab(c *ui.Context) {
 			if components.Button(c, "清空", components.ButtonSecondary).Clicked() {
 				m.ScopeReset()
 			}
-			if components.Button(c, "单次捕获", components.ButtonPrimary).Clicked() {
+			armLabel := "应用触发"
+			if m.ScopeMode == "单次" {
+				armLabel = "单次捕获"
+			}
+			if components.Button(c, armLabel, components.ButtonPrimary).Clicked() {
 				m.ScopeArm()
 			}
 			settings := "设置 ▾"
@@ -510,52 +540,97 @@ func (m *Model) renderScopeTab(c *ui.Context) {
 			}
 			if m.ScopePlot != nil {
 				components.Text(c, fmt.Sprintf("显示窗口 %s", m.ScopePlot.Window())).FontSize(11).TextColor(t.TextMuted).SingleLine()
+				components.Text(c, fmt.Sprintf("最多 %d 帧", scopeFrameCapacity)).FontSize(11).TextColor(t.TextMuted).SingleLine()
+				if m.Scope != nil && m.Scope.interval == 0 {
+					components.Text(c, "实际时长取决于帧率").FontSize(11).TextColor(t.TextMuted).SingleLine()
+				}
 			}
 		})
 		if m.ScopeSettingsOpen {
-			ui.Column(c).Gap(6).Padding(8).Background(t.SurfaceHover).Radius(6).Children(func() {
-				ui.Row(c).AlignItems(ui.Center).Gap(6).Wrap().Children(func() {
-					components.Text(c, "时间基准").FontSize(11).SingleLine()
-					selectField(c, &m.ScopeTiming, []string{"接收时间", "固定采样率"}, "时间基准").Width(130)
-					components.Text(c, "采样率 Hz").FontSize(11).SingleLine()
-					components.TextBox(c, &m.ScopeRate, components.TextBoxOptions{}).Width(80).Label("采样率 Hz")
-					components.Text(c, "窗口 s").FontSize(11).SingleLine()
-					components.TextBox(c, &m.ScopeWindow, components.TextBoxOptions{}).Width(75).Label("时间窗口 秒")
-					if components.Button(c, "应用时间", components.ButtonSecondary).Clicked() {
-						m.ScopeApplyTiming()
-					}
-				})
-				ui.Row(c).AlignItems(ui.Center).Gap(6).Wrap().Children(func() {
-					components.Text(c, "通道（从 1 开始）").FontSize(11).SingleLine()
-					components.TextBox(c, &m.ScopeChannel, components.TextBoxOptions{}).Width(55).Label("触发及统计通道，从 1 开始")
-					if channel, err := strconv.Atoi(m.ScopeChannel); err == nil && m.ScopePlot != nil && channel >= 1 && channel <= m.ScopePlot.ChannelCount() {
-						components.Text(c, fmt.Sprintf("图例 %d · %s", channel, m.ScopePlot.Channel(channel-1).Name())).FontSize(11).SingleLine()
-					}
-					selectField(c, &m.ScopeEdge, []string{"上升沿", "下降沿"}, "触发沿").Width(100)
-					components.Text(c, "阈值").FontSize(11).SingleLine()
-					components.TextBox(c, &m.ScopeLevel, components.TextBoxOptions{}).Width(65).Label("触发阈值")
-					components.Text(c, "前/后帧").FontSize(11).SingleLine()
-					components.TextBox(c, &m.ScopePre, components.TextBoxOptions{}).Width(55).Label("触发前帧数")
-					components.TextBox(c, &m.ScopePost, components.TextBoxOptions{}).Width(55).Label("触发后帧数")
+			components.ScrollView(c, components.ScrollViewOptions{}).Height(150).FillWidth().Children(func() {
+				ui.Column(c).Gap(6).Padding(8).Background(t.SurfaceHover).Radius(6).Children(func() {
+					ui.Row(c).AlignItems(ui.Center).Gap(6).Wrap().Children(func() {
+						if m.scopeVirtualLive() {
+							components.Text(c, fmt.Sprintf("当前虚拟设备采样率 %.6g Hz", 1/streamingInterval(m.SelectedRate).Seconds())).FontSize(11).SingleLine()
+							components.Text(c, "时间基准").FontSize(11).SingleLine()
+							selectField(c, &m.ScopeTiming, []string{"接收时间", "固定采样率"}, "时间基准").Width(130)
+						} else if m.recording.replayDisplay {
+							components.Text(c, "来源：回放时间").FontSize(11).SingleLine()
+						} else {
+							components.Text(c, "时间基准").FontSize(11).SingleLine()
+							selectField(c, &m.ScopeTiming, []string{"接收时间", "固定采样率"}, "时间基准").Width(130)
+							components.Text(c, "指定采样率 Hz（实测前回退）").FontSize(11).SingleLine()
+							components.TextBox(c, &m.ScopeRate, components.TextBoxOptions{}).Width(80).Label("采样率 Hz")
+						}
+						components.Text(c, "窗口 s").FontSize(11).SingleLine()
+						components.TextBox(c, &m.ScopeWindow, components.TextBoxOptions{}).Width(75).Label("时间窗口 秒")
+						if components.Button(c, "应用时间", components.ButtonSecondary).Clicked() {
+							m.ScopeApplyTiming()
+						}
+						components.Text(c, m.cadenceText()).FontSize(11).TextColor(t.TextMuted).SingleLine()
+					})
+					ui.Row(c).AlignItems(ui.Center).Gap(6).Wrap().Children(func() {
+						components.Text(c, "通道（从 1 开始）").FontSize(11).SingleLine()
+						components.TextBox(c, &m.ScopeChannel, components.TextBoxOptions{}).Width(55).Label("触发及统计通道，从 1 开始")
+						if channel, err := strconv.Atoi(m.ScopeChannel); err == nil && m.ScopePlot != nil && channel >= 1 && channel <= m.ScopePlot.ChannelCount() {
+							components.Text(c, fmt.Sprintf("图例 %d · %s", channel, m.ScopePlot.Channel(channel-1).Name())).FontSize(11).SingleLine()
+						}
+						components.Text(c, "触发模式").FontSize(11).SingleLine()
+						selectField(c, &m.ScopeMode, []string{"单次", "正常", "自动"}, "触发模式").Width(90)
+						selectField(c, &m.ScopeEdge, []string{"上升沿", "下降沿"}, "触发沿").Width(100)
+						components.Text(c, "阈值").FontSize(11).SingleLine()
+						components.TextBox(c, &m.ScopeLevel, components.TextBoxOptions{}).Width(65).Label("触发阈值")
+						components.Text(c, "迟滞").FontSize(11).SingleLine()
+						components.TextBox(c, &m.ScopeHysteresis, components.TextBoxOptions{}).Width(65).Label("触发迟滞：上升沿先低于阈值减迟滞，下降沿先高于阈值加迟滞")
+						components.Text(c, "前/后帧").FontSize(11).SingleLine()
+						components.TextBox(c, &m.ScopePre, components.TextBoxOptions{}).Width(55).Label("触发前帧数")
+						components.TextBox(c, &m.ScopePost, components.TextBoxOptions{}).Width(55).Label("触发后帧数")
+					})
+					ui.Row(c).AlignItems(ui.Center).Gap(6).Wrap().Children(func() {
+						state := m.scopeCursor()
+						if state.triggerKind == "" {
+							state.triggerKind, state.pulseMin, state.pulseMax = "边沿", "1ms", "100ms"
+						}
+						components.Text(c, "触发类型").FontSize(11).SingleLine()
+						selectField(c, &state.triggerKind, []string{"边沿", "脉宽"}, "触发类型").Width(100)
+						if state.triggerKind == "脉宽" {
+							components.Text(c, "脉宽范围（含边界）").FontSize(11).SingleLine()
+							components.TextBox(c, &state.pulseMin, components.TextBoxOptions{}).Width(80).Label("最小脉宽")
+							components.TextBox(c, &state.pulseMax, components.TextBoxOptions{}).Width(80).Label("最大脉宽")
+							components.Text(c, "上升沿=高脉冲，下降沿=低脉冲").FontSize(11).SingleLine()
+							components.Text(c, "需应用固定采样率；假设间隔准确且无缺帧").FontSize(11).SingleLine()
+						}
+					})
+					m.RecordingControls(c)
 				})
 			})
 		}
+		components.Text(c, m.samplingQualityText()).FontSize(11).TextColor(t.TextMuted).SingleLine()
 		if m.ScopeMessage != "" {
-			components.Text(c, m.ScopeMessage).FontSize(11).TextColor(t.TextMuted).SingleLine()
+			components.Text(c, m.ScopeMessage).FontSize(11).TextColor(t.Text).Bold()
+		}
+		if m.recording.Message != "" {
+			components.Text(c, m.recording.Message).FontSize(11).TextColor(t.Text).Bold()
 		}
 		ui.Column(c).Grow(1).Fill().Background(t.Background).Border(1, t.Border).Radius(6).Padding(8).Children(func() {
 			if m.ScopePlot != nil {
+				m.ScopePlot.OnLegendClick = func(channel int) { m.ScopeChannel = strconv.Itoa(channel + 1) }
 				m.ScopePlot.View(c).Grow(1).Fill()
 			}
 		})
-		readings := "统计（保留帧）: 暂无数据"
+		readings := "统计（显示窗口）: 暂无数据"
 		if channel, err := strconv.Atoi(m.ScopeChannel); err == nil && m.Scope != nil && channel >= 1 && channel <= m.Scope.channels {
-			if values, ok := m.Scope.Measurements(channel - 1); ok {
+			if values, ok := m.Scope.DisplayWindowMeasurements(channel-1, m.ScopePlot.Window()); ok {
 				readings = fmt.Sprintf("CH%d · N %d · 最小 %.4g · 最大 %.4g · 均值 %.4g · RMS %.4g · 峰峰 %.4g", channel, values.Count, values.Min, values.Max, values.Mean, values.RMS, values.PeakToPeak)
-				if hz, ok := m.Scope.Frequency(channel - 1); ok {
-					readings += fmt.Sprintf(" · 频率 %.4g Hz", hz)
+				if values.FrequencyAvailable {
+					readings += fmt.Sprintf(" · 频率 %.4g Hz", values.FrequencyHz)
 				} else {
 					readings += " · 频率 --"
+				}
+				if values.DutyCycleAvailable {
+					readings += fmt.Sprintf(" · 占空比 %.4g%%", values.DutyCyclePercent)
+				} else {
+					readings += " · 占空比 --"
 				}
 			}
 		}
@@ -871,6 +946,8 @@ func (m *Model) renderConfigTab(c *ui.Context) {
 				_ = m.ImportConfig(data)
 			}
 		})
+
+		m.renderTelemetryMetadataSettings(c)
 
 		// Diagnostic Info Box
 		ui.Column(c).Background(t.Background).

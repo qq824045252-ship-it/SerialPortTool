@@ -33,7 +33,9 @@ func main() {
 		})
 
 		win.OnClosed(func() {
-			_ = model.Close()
+			if err := model.Shutdown(); err != nil {
+				log.Printf("shutdown: %v", err)
+			}
 		})
 	})
 

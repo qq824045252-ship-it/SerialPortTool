@@ -684,7 +684,7 @@ func (c *Chart) View(ctx *ui.Context) ui.Element {
 			// Subtle hairline divider separating axis numbers from channel legend
 			ui.Box(ctx).Height(1).Background(th.Border).Margin(2, 0)
 
-			c.legend(ctx)
+			c.legend(ctx, nil)
 		})
 }
 
@@ -832,7 +832,7 @@ func (c *Chart) drawSeries(p *ui.Painter, r ui.Rect, y chart.Linear) {
 // from the legend, and no way to see which series the plot is omitting.
 // Each row is keyed by channel index, so rows keep their identity while
 // labels change.
-func (c *Chart) legend(ctx *ui.Context) ui.Element {
+func (c *Chart) legend(ctx *ui.Context, onClick func(int)) ui.Element {
 	th := ctx.Theme()
 	rows := ui.Row(ctx.Key("uikit-legend")).Wrap().Gap(8).AlignItems(ui.Center)
 	for k := range c.channels {
@@ -854,7 +854,12 @@ func (c *Chart) legend(ctx *ui.Context) ui.Element {
 				AlignItems(ui.Center).
 				Label(name).
 				Tooltip(tip).
-				OnClick(func() { c.SetVisible(i, !c.Visible(i)) }).
+				OnClick(func() {
+					c.SetVisible(i, !c.Visible(i))
+					if onClick != nil {
+						onClick(i)
+					}
+				}).
 				Children(func() {
 					ui.Box(ctx).Size(swatch, swatch).Radius(3).Background(swatchColor)
 					components.Text(ctx, name).FontSize(11).Bold().TextColor(nameColor).SingleLine()

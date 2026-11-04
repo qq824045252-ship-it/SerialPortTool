@@ -1,0 +1,7 @@
+# Optional telemetry metadata integration
+
+`TelemetryDecoder.ConfigureMetadata` is opt-in. Map exact field names (or positional `CH1`, `CH2`, etc.), provide the sequence bit width and timestamp unit in seconds, and configure before consuming the stream. Metadata fields are removed from channel values; absent, ambiguous, or invalid configured fields set `Metadata.Invalid`. The numeric decoder uses float64, so sequences are limited to 53 bits and device protocols must guarantee exact representability. Timestamp seconds are a device-relative numeric value, not a host time or an epoch.
+
+The decoder and `SequenceTracker` are not connected to capture. A protocol adapter must establish device-specific reset and wrap indications and pass them explicitly to `Observe`; backward values without such indications are only classified as out-of-order. A wrap can include missing frames, whose origin is unknown. Invalid or absent metadata requires continuity to be treated as unknown, and must not be silently bridged. Reset the tracker when changing mapping or starting a new session. Timestamp rollback, interval and jitter analysis still require integration and device-specific time semantics.
+
+Capture owners must propagate metadata and discontinuities, split or mark curves, prevent FFT windows from crossing gaps, clear affected averaging/peak/spectrogram histories, and expose source and uncertainty. Duplicate/out-of-order handling and reset/wrap identification must follow the actual protocol. No actual device protocol or hardware has been validated.

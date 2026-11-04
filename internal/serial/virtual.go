@@ -40,16 +40,23 @@ var channelBases = [20]float64{
 	15.5, 1450.0, 25.0, 1.2, 85.0,
 }
 
-// GenerateVirtualSensorPayload computes one 20-channel telemetry line for tickCount.
+// GenerateVirtualSensorPayload retains the original tick-based API, interpreting
+// each tick as 100 ms (the default 10 Hz cadence).
 func GenerateVirtualSensorPayload(tick int64) string {
+	return virtualSensorPayloadAt(time.Duration(tick) * 100 * time.Millisecond)
+}
+
+// virtualSensorPayloadAt samples a continuous waveform at elapsed real time.
+// At the default 10 Hz cadence its phases match the original generator.
+func virtualSensorPayloadAt(elapsed time.Duration) string {
 	var buf [512]byte
 	b := buf[:0]
-	t := float64(tick)
+	t := elapsed.Seconds()
 	for i := 0; i < len(channelNames); i++ {
 		base := channelBases[i]
-		wave := math.Sin(t*0.08+float64(i)*0.5) * (base * 0.1)
-		// pseudo-noise using tick and channel index
-		noise := (math.Sin(t*0.37+float64(i)*1.3) * 0.5) * (base * 0.03)
+		wave := math.Sin(t*0.8+float64(i)*0.5) * (base * 0.1)
+		// A second deterministic continuous component provides texture, not random noise.
+		noise := (math.Sin(t*3.7+float64(i)*1.3) * 0.5) * (base * 0.03)
 		val := base + wave + noise
 		if val < 0 {
 			val = 0
@@ -138,12 +145,9 @@ func (vp *VirtualPort) Interval() time.Duration {
 }
 
 func (vp *VirtualPort) runGenerator() {
-	var tick int64
-	// A ticker, not a timer that is reset after every payload: resetting a
-	// one-shot timer adds the cost of building the payload to every period,
-	// which measured as ~430 Hz for a requested 500 Hz on this host and made
-	// the selected rate a lie. A ticker keeps the cadence, so the emitted
-	// rate is the rate the form names.
+	// The ticker requests samples; scheduling and a full stream can drop them.
+	// Waveform phase follows elapsed monotonic time, never the number of ticks.
+	start := time.Now()
 	interval := vp.Interval()
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -159,8 +163,7 @@ func (vp *VirtualPort) runGenerator() {
 				interval = d
 				ticker.Reset(d)
 			}
-			tick++
-			line := GenerateVirtualSensorPayload(tick)
+			line := virtualSensorPayloadAt(time.Since(start))
 			select {
 			case vp.stream <- []byte(line):
 			default:

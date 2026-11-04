@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"encoding/json"
 	"math"
 	"sort"
@@ -13,6 +14,7 @@ import (
 type TelemetryDecoder struct {
 	buf       string
 	Delimiter string
+	metadata  *TelemetryMetadataConfig
 }
 
 // NewTelemetryDecoder creates a decoder with the specified delimiter (defaults to ",").
@@ -27,14 +29,22 @@ func NewTelemetryDecoder(delimiter string) *TelemetryDecoder {
 
 // TelemetryPacket holds parsed numerical values and any channel names discovered.
 type TelemetryPacket struct {
-	Values []float64
-	Names  []string
+	Values   []float64
+	Names    []string
+	Metadata TelemetryMetadata
 }
 
 // Feed appends incoming text chunk and extracts all completed telemetry lines.
 func (td *TelemetryDecoder) Feed(chunk string) []TelemetryPacket {
+	packets, _ := td.feedChecked(chunk)
+	return packets
+}
+
+// feedChecked reports discarded nonempty lines and buffer overflow.
+func (td *TelemetryDecoder) feedChecked(chunk string) ([]TelemetryPacket, bool) {
 	td.buf += chunk
 	var packets []TelemetryPacket
+	discarded := false
 
 	for {
 		idx := strings.IndexByte(td.buf, '\n')
@@ -49,16 +59,22 @@ func (td *TelemetryDecoder) Feed(chunk string) []TelemetryPacket {
 		}
 
 		if pkt, ok := td.parseLine(line); ok {
+			if td.metadata != nil {
+				pkt = extractTelemetryMetadata(pkt, *td.metadata)
+			}
 			packets = append(packets, pkt)
+		} else {
+			discarded = true
 		}
 	}
 
 	// Keep buffer within reasonable bounds if no newline arrives for 32KB
 	if len(td.buf) > 32768 {
 		td.buf = td.buf[len(td.buf)-4096:]
+		discarded = true
 	}
 
-	return packets
+	return packets, discarded
 }
 
 // Reset clears any buffered partial line.
@@ -135,23 +151,46 @@ func (td *TelemetryDecoder) tryParseJSON(s string) (TelemetryPacket, bool) {
 		return TelemetryPacket{Values: values, Names: names}, true
 	}
 
-	// Try JSON object with float values
-	var obj map[string]interface{}
-	if err := json.Unmarshal([]byte(s), &obj); err == nil && len(obj) > 0 {
-		var values []float64
-		var names []string
-		for k, v := range obj {
-			if _, ok := v.(float64); ok {
-				names = append(names, k)
+	// Preserve repeated object keys so configured metadata cannot silently use
+	// the last occurrence of an ambiguous field.
+	dec := json.NewDecoder(bytes.NewBufferString(s))
+	if token, err := dec.Token(); err == nil && token == json.Delim('{') {
+		type field struct {
+			name  string
+			value float64
+		}
+		var fields []field
+		for dec.More() {
+			key, err := dec.Token()
+			if err != nil {
+				return TelemetryPacket{}, false
 			}
+			var raw json.RawMessage
+			if err := dec.Decode(&raw); err != nil {
+				return TelemetryPacket{}, false
+			}
+			value := math.NaN()
+			var number float64
+			if string(raw) != "null" && json.Unmarshal(raw, &number) == nil {
+				value = number
+			}
+			fields = append(fields, field{key.(string), value})
 		}
-		sort.Strings(names)
-		for _, name := range names {
-			values = append(values, obj[name].(float64))
+		if _, err := dec.Token(); err != nil {
+			return TelemetryPacket{}, false
 		}
-		if len(values) > 0 {
-			return TelemetryPacket{Values: values, Names: names}, true
+		sort.SliceStable(fields, func(i, j int) bool { return fields[i].name < fields[j].name })
+		var pkt TelemetryPacket
+		valid := false
+		for _, f := range fields {
+			if math.IsNaN(f.value) && (td.metadata == nil || (f.name != td.metadata.SequenceField && f.name != td.metadata.TimestampField)) {
+				continue
+			}
+			pkt.Names = append(pkt.Names, f.name)
+			pkt.Values = append(pkt.Values, f.value)
+			valid = valid || !math.IsNaN(f.value)
 		}
+		return pkt, valid
 	}
 
 	return TelemetryPacket{}, false

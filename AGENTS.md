@@ -168,6 +168,41 @@ The rules that keep them working:
   `TestSidebarFitsAtDefaultWindowSize`, `TestSamplingRateControlIsVirtualOnly`,
   `TestTerminalTabKeepsBottomMargin`.
 
+### Time base and frequency axis are measured, never assumed
+
+Every Hz the scope or the spectrum reports is derived from the time between
+frames, so that interval has to come from the line, not from the form.
+
+- **One read is not one sample.** `Model.packetTimes` divides the interval since
+  the previous read across the packets the read contained, last packet at the
+  read's own timestamp. A burst that follows a long pause is compressed to the
+  observed cadence, so a five-second stall is never spread into five seconds of
+  invented samples. Without this, twenty lines in one read share one timestamp:
+  the scope stacks them and the spectrum measures nothing.
+- **The cadence is a median, not a mean.** `cadence` keeps the last 128
+  inter-frame intervals, reports their median, the median absolute deviation as
+  `jitter`, and counts interruptions (an interval over 1.5× the median). One
+  stall must not rescale every past sample.
+- **A measured cadence replaces the assumed rate.** After 16 frames
+  `Model.lockCadence` rescales the scope's grid (`RescaleSampleInterval`) and
+  rebuilds the spectrum analyzer (`spectrumLockRate`) when they disagree by more
+  than 1% (5% on a jittery line). Both restart their capture: frames stamped with
+  the old step must not be mixed into a window measured on the new one. This is
+  what keeps `1 Hz × (assumed/actual)` from being reported as fact — the failure
+  the old code shipped.
+- **A real gap is a gap.** In fixed mode `AddFrame` keeps frames on the grid
+  until one arrives more than 1.5 steps late, which starts a new segment at the
+  arrival; the spectrum resets its FFT window for the same reason. The old
+  "discontinuity" checks compared synthetic timestamps and could never fire.
+- **dB limits are the axis.** `SpectrumPlot.lineBounds` returns `dbMin/dbMax`
+  when dB is on: a lower/upper limit the user typed must be the axis drawn, in
+  the line plot as well as the heatmap. The heatmap labels time with the
+  capture's clock (`SetHistoryTiming`), not a relative t=0 that moves.
+
+Regression tests: `TestMeasuredCadenceCorrectsBothAxes`,
+`TestBatchReadUsesPerLineCadence`, `TestRealGapStartsANewSegment`,
+`TestPacketTimesSplitOneRead`, `TestSpectrumRefusesClockGoingBackwards`.
+
 ## MyGo rules that prevent real bugs
 
 - **Elements are single-build-pass values.** Never store an `ui.Element` in a

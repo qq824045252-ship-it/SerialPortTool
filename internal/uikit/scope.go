@@ -35,6 +35,8 @@ type Scope struct {
 	cursorSet   [2]bool
 	nextCursor  int
 	plotWidth   float32
+	// OnLegendClick receives the zero-based channel index after visibility toggles.
+	OnLegendClick func(int)
 }
 
 // NewScope creates a plot with a fixed time window and a bounded frame ring.
@@ -232,7 +234,7 @@ func (s *Scope) View(ctx *ui.Context) ui.Element {
 				}
 			})
 		}).Gap(8).Grow(1)
-		s.channels.legend(ctx)
+		s.channels.legend(ctx, s.OnLegendClick)
 	})
 }
 

@@ -1,9 +1,76 @@
 package serial
 
 import (
+	"math"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
+
+func virtualTemperature(t *testing.T, elapsed time.Duration) float64 {
+	t.Helper()
+	field := strings.SplitN(virtualSensorPayloadAt(elapsed), ",", 2)[0]
+	value, err := strconv.ParseFloat(strings.TrimPrefix(field, "温度:"), 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return value
+}
+
+func TestVirtualWaveFrequencyAcrossSampleRates(t *testing.T) {
+	// Estimate the dominant frequency from the serialized, rounded samples.
+	// The weaker 3.7 rad/s component is deliberately retained in the input.
+	want := 0.8 / (2 * math.Pi)
+	for _, interval := range []time.Duration{100 * time.Millisecond, 20 * time.Millisecond, 5 * time.Millisecond} {
+		t.Run(interval.String(), func(t *testing.T) {
+			const duration = 60 * time.Second
+			var samples []float64
+			for elapsed := time.Duration(0); elapsed < duration; elapsed += interval {
+				samples = append(samples, virtualTemperature(t, elapsed)-channelBases[0])
+			}
+			bestFrequency, bestPower := 0.0, -1.0
+			for step := 200; step <= 320; step++ {
+				frequency := float64(step) / 2000
+				var re, im float64
+				for i, sample := range samples {
+					phase := 2 * math.Pi * frequency * (time.Duration(i) * interval).Seconds()
+					re += sample * math.Cos(phase)
+					im += sample * math.Sin(phase)
+				}
+				if power := re*re + im*im; power > bestPower {
+					bestFrequency, bestPower = frequency, power
+				}
+			}
+			if math.Abs(bestFrequency-want) > 0.002 {
+				t.Fatalf("dominant frequency = %.4f Hz, want near %.4f Hz", bestFrequency, want)
+			}
+		})
+	}
+}
+
+func TestVirtualWaveTimeContinuity(t *testing.T) {
+	// Skipped samples and a cadence change cannot change the value at a given time.
+	at := 13*time.Second + 250*time.Millisecond
+	want := virtualSensorPayloadAt(at)
+	for elapsed := time.Duration(0); elapsed < at; elapsed += 100 * time.Millisecond {
+		_ = virtualSensorPayloadAt(elapsed)
+	}
+	for elapsed := 12 * time.Second; elapsed < at; elapsed += 5 * time.Millisecond {
+		_ = virtualSensorPayloadAt(elapsed)
+	}
+	if got := virtualSensorPayloadAt(at); got != want {
+		t.Fatalf("waveform depends on sampling history: %q != %q", got, want)
+	}
+	if delta := math.Abs(virtualTemperature(t, at+time.Millisecond) - virtualTemperature(t, at)); delta > 0.02 {
+		t.Fatalf("unexpected discontinuity over 1 ms: %v", delta)
+	}
+	for _, tick := range []int64{0, 1, 17, 100} {
+		if GenerateVirtualSensorPayload(tick) != virtualSensorPayloadAt(time.Duration(tick)*100*time.Millisecond) {
+			t.Fatalf("legacy tick %d differs from default cadence", tick)
+		}
+	}
+}
 
 func TestAppBackendEnumeratesVirtualPort(t *testing.T) {
 	mb := NewMockBackend()

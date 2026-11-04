@@ -45,9 +45,7 @@ func TestScopeIntegrationTiming(t *testing.T) {
 		}
 	}
 	m.ScopeTiming, m.ScopeRate, m.ScopeWindow = "固定采样率", "4", "2"
-	before := time.Now()
 	m.ScopeApplyTiming()
-	after := time.Now()
 	if m.ScopePlot.Window() != 2*time.Second || len(m.Scope.Frames()) != 0 {
 		t.Fatal("applying fixed timing did not reset capture and set window")
 	}
@@ -56,8 +54,8 @@ func TestScopeIntegrationTiming(t *testing.T) {
 	if len(frames) != 3 {
 		t.Fatalf("fixed timing captured %d frames", len(frames))
 	}
-	if frames[0].Time.Before(before) || frames[0].Time.After(after) {
-		t.Errorf("fixed timing epoch %v outside apply interval", frames[0].Time)
+	if !frames[0].Time.Equal(base) {
+		t.Errorf("fixed timing must anchor on the first arrival %v, got %v", base, frames[0].Time)
 	}
 	for i := 1; i < len(frames); i++ {
 		if got := frames[i].Time.Sub(frames[i-1].Time); got != 250*time.Millisecond {
@@ -113,7 +111,7 @@ func TestScopeIntegrationIndependentPause(t *testing.T) {
 	m.ScopeTogglePause()
 	m.HandleRX([]byte("4\n"))
 	frames := m.Scope.Frames()
-	if m.Chart.Samples() != 3 || len(frames) != 3 || frames[2].Values[0] != 4 {
+	if m.Chart.Samples() != 3 || len(frames) != 1 || frames[0].Values[0] != 4 {
 		t.Fatal("scope did not resume independently")
 	}
 }
