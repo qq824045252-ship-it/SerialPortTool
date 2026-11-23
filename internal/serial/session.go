@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -95,10 +96,12 @@ const RateWindow = 250 * time.Millisecond
 // together means a Close, a failure and a reconnect all talk about the same
 // attempt, and a stale reader can tell that it is stale.
 type connection struct {
-	port   Port
-	ctx    context.Context
-	cancel context.CancelFunc
-	done   chan struct{} // closed by the reader as it exits
+	generation uint64
+	port       Port
+	ctx        context.Context
+	cancel     context.CancelFunc
+	done       chan struct{} // closed by the reader as it exits
+	writeSlot  chan struct{}
 }
 
 // Stats is the counter snapshot a view reads once per frame. Every field is
@@ -151,6 +154,7 @@ type Session struct {
 	// call or a wait, so a slow driver cannot stall the UI thread.
 	mu         sync.Mutex
 	state      State
+	generation uint64
 	settings   Settings // the connection's settings, or the last attempt's
 	lastErr    error
 	conn       *connection
@@ -160,18 +164,18 @@ type Session struct {
 	closeDone  chan struct{}
 	closeErr   error
 
-	// writeMu keeps packets whole when a file send and a typed send overlap.
-	writeMu sync.Mutex
-
 	// Counters are read by the UI without the lock.
-	txBytes      atomic.Uint64
-	rxBytes      atomic.Uint64
-	txPackets    atomic.Uint64
-	rxReads      atomic.Uint64
-	droppedBytes atomic.Uint64
-	paused       atomic.Bool
-	pauseMu      sync.Mutex
-	pauseBlocked bool
+	counterEpoch   uint64 // guarded by mu
+	txBytes        atomic.Uint64
+	rxBytes        atomic.Uint64
+	txPackets      atomic.Uint64
+	rxReads        atomic.Uint64
+	droppedBytes   atomic.Uint64
+	paused         atomic.Bool
+	pauseMu        sync.Mutex
+	pauseBlocked   bool
+	pausedRead     bool
+	pausedLastByte byte
 
 	// rateMu guards the sampling baseline behind Stats.
 	rateMu     sync.Mutex
@@ -182,8 +186,8 @@ type Session struct {
 	lastRxRate float64
 
 	onMu          sync.Mutex
-	onRX          func([]byte)
-	onStateChange func(State)
+	onRX          func([]byte, bool, byte, uint64)
+	onStateChange func(State, uint64)
 }
 
 // Option configures a Session at construction.
@@ -383,6 +387,8 @@ func (s *Session) Open(settings Settings) error {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
+	s.generation++
+	generation := s.generation
 	s.state = StateOpening
 	s.settings = settings
 	s.lastErr = nil
@@ -390,17 +396,17 @@ func (s *Session) Open(settings Settings) error {
 	s.openCtx, s.openCancel, s.openDone = ctx, cancel, done
 	s.closeDone, s.closeErr = nil, nil
 	s.mu.Unlock()
-	s.notifyState(StateOpening)
+	s.notifyState(StateOpening, generation)
 
 	s.resetRateBaseline()
-	go s.runOpen(ctx, settings, done)
+	go s.runOpen(ctx, settings, done, generation)
 	return nil
 }
 
 // runOpen performs the open attempt off the caller's goroutine. It settles
 // the outcome under the lock and closes any port a cancelled Close made
 // pointless, which is what makes Close during Opening leak-free.
-func (s *Session) runOpen(ctx context.Context, settings Settings, done chan struct{}) {
+func (s *Session) runOpen(ctx context.Context, settings Settings, done chan struct{}, generation uint64) {
 	defer close(done)
 
 	port, err := s.backend.Open(settings)
@@ -417,7 +423,7 @@ func (s *Session) runOpen(ctx context.Context, settings Settings, done chan stru
 		s.clearOpen()
 		s.mu.Unlock()
 		if notify {
-			s.notifyState(StateError)
+			s.notifyState(StateError, generation)
 		}
 	case s.state != StateOpening || ctx.Err() != nil:
 		// A Close arrived while the driver was opening: the port must not
@@ -427,13 +433,16 @@ func (s *Session) runOpen(ctx context.Context, settings Settings, done chan stru
 		_ = port.Close()
 	default:
 		connCtx, cancel := context.WithCancel(ctx)
-		conn := &connection{port: port, ctx: connCtx, cancel: cancel, done: make(chan struct{})}
+		conn := &connection{generation: generation, port: port, ctx: connCtx, cancel: cancel, done: make(chan struct{}), writeSlot: make(chan struct{}, 1)}
+		s.pauseMu.Lock()
+		s.pausedRead, s.pausedLastByte = false, 0
+		s.pauseMu.Unlock()
 		s.conn = conn
 		s.state = StateConnected
 		s.lastErr = nil
 		s.clearOpen()
 		s.mu.Unlock()
-		s.notifyState(StateConnected)
+		s.notifyState(StateConnected, generation)
 		go s.readLoop(conn)
 	}
 }
@@ -464,7 +473,7 @@ func (s *Session) readLoop(conn *connection) {
 		}
 		n, err := conn.port.Read(buf)
 		if n > 0 {
-			s.onData(buf[:n])
+			s.onData(buf[:n], conn.generation)
 		}
 		if err != nil {
 			s.onReadError(conn, err)
@@ -476,13 +485,21 @@ func (s *Session) readLoop(conn *connection) {
 // onData counts what arrived and decides whether the view sees it. The
 // reader keeps draining while the view is paused, so the hardware buffer
 // never backs up; only the visible ring is skipped.
-func (s *Session) onData(p []byte) {
+func (s *Session) onData(p []byte, generation uint64) {
 	s.rxBytes.Add(uint64(len(p)))
 	s.rxReads.Add(1)
+	s.pauseMu.Lock()
 	if s.paused.Load() {
 		s.droppedBytes.Add(uint64(len(p)))
+		if len(p) > 0 {
+			s.pausedRead, s.pausedLastByte = true, p[len(p)-1]
+		}
+		s.pauseMu.Unlock()
 		return
 	}
+	gap, last := s.pausedRead, s.pausedLastByte
+	s.pausedRead, s.pausedLastByte = false, 0
+	s.pauseMu.Unlock()
 	s.buf.Append(p)
 	s.onMu.Lock()
 	cb := s.onRX
@@ -494,7 +511,7 @@ func (s *Session) onData(p []byte) {
 		// would let the next read overwrite bytes the view has not drawn
 		// yet — a garbled terminal or chart, and a real data race (found
 		// by the race detector on the virtual device at 500 Hz).
-		cb(append([]byte(nil), p...))
+		cb(append([]byte(nil), p...), gap, last, generation)
 	}
 }
 
@@ -519,7 +536,7 @@ func (s *Session) onReadError(conn *connection, err error) {
 		return
 	}
 	s.mu.Lock()
-	if s.conn != conn {
+	if s.conn != conn || s.state != StateConnected {
 		s.mu.Unlock()
 		return
 	}
@@ -533,7 +550,7 @@ func (s *Session) onReadError(conn *connection, err error) {
 		s.lastErr = fmt.Errorf("serial: read %s: %w", name, err)
 	}
 	s.mu.Unlock()
-	s.notifyState(StateError)
+	s.notifyState(StateError, conn.generation)
 
 	conn.cancel()
 	_ = conn.port.Close()
@@ -567,6 +584,7 @@ func (s *Session) Close() error {
 	}
 
 	name := s.settings.Port
+	generation := s.generation
 	s.state = StateClosing
 	conn := s.conn
 	openCancel, openDone := s.openCancel, s.openDone
@@ -574,7 +592,7 @@ func (s *Session) Close() error {
 	done := make(chan struct{})
 	s.closeDone = done
 	s.mu.Unlock()
-	s.notifyState(StateClosing)
+	s.notifyState(StateClosing, generation)
 
 	var err error
 	if conn != nil {
@@ -602,7 +620,7 @@ func (s *Session) Close() error {
 	s.closeErr = err
 	s.closeDone = nil
 	s.mu.Unlock()
-	s.notifyState(StateDisconnected)
+	s.notifyState(StateDisconnected, generation)
 	close(done)
 	return err
 }
@@ -625,8 +643,9 @@ func (s *Session) TogglePause() bool {
 	if !s.paused.Load() && s.pauseBlocked {
 		return false
 	}
-	s.paused.Store(!s.paused.Load())
-	return s.paused.Load()
+	on := !s.paused.Load()
+	s.paused.Store(on)
+	return on
 }
 
 // SetPause reports whether the requested state was accepted.
@@ -660,11 +679,14 @@ func (s *Session) UnblockPause() {
 
 // ClearCounters resets the TX and RX byte and packet counters.
 func (s *Session) ClearCounters() {
+	s.mu.Lock()
+	s.counterEpoch++
 	s.txBytes.Store(0)
 	s.rxBytes.Store(0)
 	s.txPackets.Store(0)
 	s.rxReads.Store(0)
 	s.droppedBytes.Store(0)
+	s.mu.Unlock()
 	s.resetRateBaseline()
 }
 
@@ -699,6 +721,16 @@ func (s *Session) SetRTS(on bool) (bool, error) {
 
 // OnRX sets a listener callback invoked when new bytes arrive on the line.
 func (s *Session) OnRX(fn func([]byte)) {
+	if fn == nil {
+		s.OnRXWithGap(nil)
+		return
+	}
+	s.OnRXWithGap(func(data []byte, _ bool, _ byte, _ uint64) { fn(data) })
+}
+
+// OnRXWithGap marks the first delivered read after bytes were skipped while paused.
+// last is the final skipped byte and is meaningful only when gap is true.
+func (s *Session) OnRXWithGap(fn func(data []byte, gap bool, last byte, generation uint64)) {
 	s.onMu.Lock()
 	defer s.onMu.Unlock()
 	s.onRX = fn
@@ -706,17 +738,33 @@ func (s *Session) OnRX(fn func([]byte)) {
 
 // OnStateChange sets a listener callback invoked on state transitions.
 func (s *Session) OnStateChange(fn func(State)) {
+	if fn == nil {
+		s.OnStateChangeWithGeneration(nil)
+		return
+	}
+	s.OnStateChangeWithGeneration(func(state State, _ uint64) { fn(state) })
+}
+
+// OnStateChangeWithGeneration identifies the open attempt that produced a state change.
+func (s *Session) OnStateChangeWithGeneration(fn func(State, uint64)) {
 	s.onMu.Lock()
 	defer s.onMu.Unlock()
 	s.onStateChange = fn
 }
 
-func (s *Session) notifyState(st State) {
+// Generation identifies the current connection attempt.
+func (s *Session) Generation() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.generation
+}
+
+func (s *Session) notifyState(st State, generation uint64) {
 	s.onMu.Lock()
 	cb := s.onStateChange
 	s.onMu.Unlock()
 	if cb != nil {
-		cb(st)
+		cb(st, generation)
 	}
 }
 
@@ -727,30 +775,64 @@ func (s *Session) Write(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, ErrEmptySend
 	}
+	write, err := s.BindWriter()
+	if err != nil {
+		return 0, err
+	}
+	return write(context.Background(), p)
+}
+
+// Writer writes to one connection and can cancel queued writes before they reach the driver.
+type Writer func(context.Context, []byte) (int, error)
+
+// BindWriter captures the active connection for a queued send or transfer.
+func (s *Session) BindWriter() (Writer, error) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.state != StateConnected || s.conn == nil {
-		state := s.state
-		s.mu.Unlock()
-		return 0, fmt.Errorf("%w: cannot write %d bytes in state %s", ErrNotOpen, len(p), state)
+		return nil, fmt.Errorf("%w: cannot write in state %s", ErrNotOpen, s.state)
 	}
 	conn := s.conn
-	s.mu.Unlock()
+	return func(ctx context.Context, p []byte) (int, error) {
+		return s.write(ctx, conn, p)
+	}, nil
+}
 
-	s.writeMu.Lock()
-	n, err := conn.port.Write(p)
-	s.writeMu.Unlock()
-
-	if n > 0 {
-		s.txBytes.Add(uint64(n))
-		s.txPackets.Add(1)
+func (s *Session) write(ctx context.Context, conn *connection, p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, ErrEmptySend
 	}
-	if err != nil {
-		s.mu.Lock()
-		if s.conn == conn {
+	select {
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	case <-conn.ctx.Done():
+		return 0, ErrNotOpen
+	case conn.writeSlot <- struct{}{}:
+	}
+	defer func() { <-conn.writeSlot }()
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	s.mu.Lock()
+	active := s.conn == conn && s.state == StateConnected
+	epoch := s.counterEpoch
+	s.mu.Unlock()
+	if !active {
+		return 0, ErrNotOpen
+	}
+	n, err := conn.port.Write(p)
+
+	s.mu.Lock()
+	if s.conn == conn && s.state == StateConnected {
+		if n > 0 && epoch == s.counterEpoch {
+			s.txBytes.Add(uint64(n))
+			s.txPackets.Add(1)
+		}
+		if err != nil {
 			s.lastErr = fmt.Errorf("serial: write %s: %w", s.settings.Port, err)
 		}
-		s.mu.Unlock()
 	}
+	s.mu.Unlock()
 	return n, err
 }
 
@@ -759,21 +841,16 @@ func (s *Session) Write(p []byte) (int, error) {
 // payload is its own bytes. appendNewline then adds exactly one Newline in
 // either mode, which is the two bytes 0x0D 0x0A in HEX mode too.
 func (s *Session) Send(hexMode bool, payload string, appendNewline bool) (int, error) {
-	var data []byte
-	if hexMode {
-		parsed, err := ParseHex(payload)
-		if err != nil {
-			return 0, err
-		}
-		data = parsed
-	} else {
-		data = []byte(payload)
+	if hexMode && payload == "" {
+		return 0, ErrEmptyHex
 	}
+	newline := ""
 	if appendNewline {
-		data = AppendNewline(data)
+		newline = "CRLF"
 	}
-	if len(data) == 0 {
-		return 0, ErrEmptySend
+	data, err := EncodeSend(hexMode, payload, newline)
+	if err != nil {
+		return 0, err
 	}
 	return s.Write(data)
 }
@@ -783,15 +860,51 @@ func (s *Session) Send(hexMode bool, payload string, appendNewline bool) (int, e
 // one packet and an interval at or below zero sends without pausing. A
 // cancelled ctx stops the file where it is.
 func (s *Session) SendFile(ctx context.Context, data []byte, size int, interval time.Duration) (int, error) {
+	if len(data) == 0 {
+		return 0, ctx.Err()
+	}
+	write, err := s.BindWriter()
+	if err != nil {
+		return 0, err
+	}
+	return write.SendFile(ctx, data, size, interval, nil)
+}
+
+// SendFile sends paced packets and reports bytes written after each packet.
+func (write Writer) SendFile(ctx context.Context, data []byte, size int, interval time.Duration, progress func(int)) (int, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	if size <= 0 {
+		size = max(len(data), 1)
+	}
 	total := 0
-	for packet := range ChunkPacket(ctx, data, size, interval) {
-		n, err := s.Write(packet)
+	for packet := range slices.Chunk(data, size) {
+		n, err := write(ctx, packet)
 		total += n
+		if progress != nil && n > 0 {
+			progress(n)
+		}
 		if err != nil {
 			return total, err
 		}
+		if n != len(packet) {
+			return total, io.ErrShortWrite
+		}
+		if err := ctx.Err(); err != nil {
+			return total, err
+		}
+		if interval > 0 && total < len(data) {
+			timer := time.NewTimer(interval)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return total, ctx.Err()
+			case <-timer.C:
+			}
+		}
 	}
-	return total, ctx.Err()
+	return total, nil
 }
 
 // RXBuffer returns the bytes waiting to be drawn, oldest first, in a slice

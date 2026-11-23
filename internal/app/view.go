@@ -38,9 +38,19 @@ func (m *Model) View(c *ui.Context) {
 			// between the panels.
 			ui.Column(c).Grow(1).Fill().Padding(12, 16, 16, 12).Gap(10).Background(t.Background).Children(func() {
 				// Tabs Bar
-				ui.Row(c).BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Padding(0, 0, 4, 0).Children(func() {
-					components.Tabs(c, &m.Tab, components.TabsUnderline, TabLabels...)
+				components.ScrollView(c, components.ScrollViewOptions{Axes: components.ScrollHorizontal}).Shrink(0).Children(func() {
+					ui.Row(c).BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Padding(0, 0, 4, 0).Children(func() {
+						components.Tabs(c, &m.Tab, components.TabsUnderline, TabLabels...)
+					})
 				})
+
+				if m.StatusMessage != "" {
+					color := t.TextMuted
+					if m.StatusIsError {
+						color = t.Danger
+					}
+					components.Text(c, m.StatusMessage).FontSize(12).TextColor(color).Shrink(0)
+				}
 
 				// Active Tab Content (Grow 1, Fill)
 				ui.Column(c).Grow(1).Fill().Children(func() {
@@ -106,10 +116,11 @@ func (m *Model) renderHeader(c *ui.Context) {
 
 		switch st {
 		case serial.StateConnected:
-			statusText = fmt.Sprintf("已连接 (%s @ %s)", m.SelectedPort, m.SelectedBaud)
+			settings := m.Session.Settings()
+			statusText = fmt.Sprintf("已连接 (%s @ %d)", settings.Port, settings.EffectiveBaudRate())
 			tone = components.BadgeSuccess
 		case serial.StateOpening:
-			statusText = fmt.Sprintf("正在连接 (%s)...", m.SelectedPort)
+			statusText = fmt.Sprintf("正在连接 (%s)...", m.Session.Settings().Port)
 			tone = components.BadgeWarning
 		case serial.StateClosing:
 			statusText = "正在断开..."
@@ -137,6 +148,7 @@ func (m *Model) renderSidebar(c *ui.Context) {
 	stats := m.Session.Stats()
 	isConnected := st == serial.StateConnected
 	isBusy := st == serial.StateOpening || st == serial.StateClosing
+	formLocked := isConnected || isBusy
 
 	// A connected line keeps moving even when it is silent: the session
 	// measures the traffic rates over serial.RateWindow and the meter has to
@@ -150,16 +162,17 @@ func (m *Model) renderSidebar(c *ui.Context) {
 	ui.Column(c).Width(236).Grow(0).FillHeight().Background(t.Background).
 		BorderWidth(0, 1, 0, 0).BorderColor(t.Border).Children(func() {
 		// Keep a narrow scrollbar gutter inside the sidebar.
-		components.ScrollView(c, components.ScrollViewOptions{}).Grow(1).Fill().Children(func() {
+		components.ScrollView(c, components.ScrollViewOptions{}).Grow(1).Fill().Shrink(0).Children(func() {
 			ui.Column(c).Width(232).Shrink(0).Padding(8).Gap(8).Children(func() {
 				// Card 1: 串口配置 (Settings) - Clean, consolidated, never off-screen
 				renderSectionCard(c, "串口配置 (Settings)", func() {
 					// Port Selector with refresh button
 					components.Text(c, "串口 (Port)").FontSize(10).TextColor(t.TextMuted).SingleLine()
 					ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-						selectField(c, &m.SelectedPort, m.PortNames, "串口").Width(164)
-						if components.IconButton(c, lucide.RotateCw(), "刷新串口列表", components.IconButtonPlain).Clicked() {
-							m.RefreshPorts()
+						selectField(c, &m.SelectedPort, m.PortNames, "串口").Width(164).Disabled(formLocked)
+						if components.IconButton(c, lucide.RotateCw(), "刷新串口列表", components.IconButtonPlain).
+							Disabled(m.refreshingPorts).Clicked() {
+							m.refreshPortsFromUI()
 						}
 					})
 
@@ -168,10 +181,10 @@ func (m *Model) renderSidebar(c *ui.Context) {
 
 					// Baud Rate
 					components.Text(c, "波特率 (Baud Rate)").FontSize(10).TextColor(t.TextMuted).SingleLine()
-					selectField(c, &m.SelectedBaud, BaudRateOptions, "波特率").Width(200)
+					selectField(c, &m.SelectedBaud, BaudRateOptions, "波特率").Width(200).Disabled(formLocked)
 					if m.SelectedBaud == "自定义" {
 						components.TextBox(c, &m.CustomBaud, components.TextBoxOptions{}).
-							Placeholder("输入波特率 (如 2000000)").Width(200).Label("自定义波特率")
+							Placeholder("输入波特率 (如 2000000)").Width(200).Label("自定义波特率").Disabled(formLocked)
 					}
 
 					// The sampling rate is a property of the simulated device,
@@ -183,7 +196,7 @@ func (m *Model) renderSidebar(c *ui.Context) {
 					if m.SelectedPort == serial.VirtualIOTPortName {
 						components.Text(c, "虚拟设备采样率").FontSize(10).TextColor(t.TextMuted).SingleLine()
 						oldRate := m.SelectedRate
-						selectField(c, &m.SelectedRate, m.streamingRateOptions(), "虚拟设备采样率").Width(200)
+						selectField(c, &m.SelectedRate, optionsWithCurrent(StreamingRateOptions, m.SelectedRate), "虚拟设备采样率").Width(200)
 						if m.SelectedRate != oldRate {
 							m.SetStreamingRate(m.SelectedRate)
 						}
@@ -226,7 +239,7 @@ func (m *Model) renderSidebar(c *ui.Context) {
 					compact := func(label string, value *string, options []string) {
 						ui.Column(c).Width(96).Gap(2).Children(func() {
 							components.Text(c, label).FontSize(10).TextColor(t.TextMuted).SingleLine()
-							selectField(c, value, options, label).Width(96)
+							selectField(c, value, options, label).Width(96).Disabled(formLocked)
 						})
 					}
 					ui.Row(c).Gap(8).Children(func() {
@@ -235,7 +248,13 @@ func (m *Model) renderSidebar(c *ui.Context) {
 					})
 					ui.Row(c).Gap(8).Children(func() {
 						compact("停止位", &m.SelectedStopBits, StopBitsOptions)
-						compact("流控", &m.SelectedFlow, FlowOptions)
+						flowOptions := make([]string, 0, len(FlowOptions))
+						for _, option := range FlowOptions {
+							if m.supportsFlowControl(m.SelectedPort, option) {
+								flowOptions = append(flowOptions, option)
+							}
+						}
+						compact("流控", &m.SelectedFlow, flowOptions)
 					})
 
 					// Connect / Disconnect Action Button (Full width, bold, never truncated)
@@ -258,16 +277,14 @@ func (m *Model) renderSidebar(c *ui.Context) {
 					if isConnected {
 						ui.Row(c).AlignItems(ui.Center).Gap(10).Children(func() {
 							components.Text(c, "信号").FontSize(10).TextColor(t.TextMuted).SingleLine().Shrink(0)
-							oldDTR := m.DTR
-							components.Checkbox(c, &m.DTR, "DTR")
-							if m.DTR != oldDTR {
-								m.SetDTR(m.DTR)
+							dtr, rts := m.DTR, m.RTS
+							components.Checkbox(c, &dtr, "DTR")
+							if dtr != m.DTR {
+								m.SetDTR(dtr)
 							}
-
-							oldRTS := m.RTS
-							components.Checkbox(c, &m.RTS, "RTS")
-							if m.RTS != oldRTS {
-								m.SetRTS(m.RTS)
+							components.Checkbox(c, &rts, "RTS")
+							if rts != m.RTS {
+								m.SetRTS(rts)
 							}
 						})
 					}
@@ -393,14 +410,17 @@ func (m *Model) renderTerminalTab(c *ui.Context) {
 					m.Term.SetAutoscroll(m.Autoscroll)
 				}
 
-				oldPaused := m.Paused
-				components.Checkbox(c, &m.Paused, "暂停接收")
-				if m.Paused != oldPaused {
-					m.SetPause(m.Paused)
+				paused := m.Paused
+				components.Checkbox(c, &paused, "暂停接收")
+				if paused != m.Paused {
+					m.SetPause(paused)
 				}
 
 				components.Checkbox(c, &m.ShowTimestamp, "显示时间戳")
 
+				if m.HexMode {
+					components.Text(c, "每次读取显示一行").FontSize(10).TextColor(t.TextMuted).SingleLine()
+				}
 				ui.Spacer(c)
 
 				if components.Button(c, "清空终端", components.ButtonSecondary).Clicked() {
@@ -424,7 +444,7 @@ func (m *Model) renderTerminalTab(c *ui.Context) {
 			Border(1, t.Border).
 			Radius(10).Padding(8, 10).Gap(6).Children(func() {
 			// Input Toolbar
-			ui.Row(c).AlignItems(ui.Center).Gap(12).Children(func() {
+			ui.Row(c).AlignItems(ui.Center).Gap(8).Wrap().Children(func() {
 				components.Text(c, "发送模式:").FontSize(11).TextColor(t.TextMuted).SingleLine().Shrink(0)
 				// Send ASCII / HEX mode: the same two-state Onevra pair, bound
 				// to the persisted SendFormat string.
@@ -440,28 +460,17 @@ func (m *Model) renderTerminalTab(c *ui.Context) {
 					components.Button(c, "HEX", components.ButtonToolbar)
 				}
 
-				// Add Newline toggle
-				addNewline := m.SendNewline == "CRLF"
-				oldNewline := addNewline
-				components.Checkbox(c, &addNewline, "添加换行")
-				if addNewline != oldNewline {
-					if addNewline {
-						m.SendNewline = "CRLF"
-					} else {
-						m.SendNewline = "None"
-					}
-				}
+				components.Text(c, "换行").FontSize(11).TextColor(t.TextMuted).SingleLine()
+				selectField(c, &m.SendNewline, SendNewlineOptions, "发送换行符").Width(88)
 
-				// Auto-send toggle
-				oldTimed := m.TimedSendEnabled
-				components.Checkbox(c, &m.TimedSendEnabled, "定时发送")
-				if m.TimedSendEnabled != oldTimed {
-					m.SetTimedSend(m.TimedSendEnabled)
+				timed := m.TimedSendEnabled
+				components.Checkbox(c, &timed, "定时发送")
+				if timed != m.TimedSendEnabled {
+					m.SetTimedSend(timed)
 				}
-				if m.TimedSendEnabled {
-					components.Text(c, fmt.Sprintf("(每 %.0f ms)", m.TimedSendIntervalMs)).
-						FontSize(11).TextColor(t.Accent).SingleLine()
-				}
+				ui.NumberInput(c, &m.TimedSendIntervalMs, 1, maxTimedSendIntervalMs, 1).
+					Width(95).Label("定时发送间隔（毫秒）").Disabled(m.TimedSendEnabled)
+				components.Text(c, "ms").FontSize(11).TextColor(t.TextMuted).SingleLine()
 			})
 
 			// Input Text Field & Action Buttons
@@ -492,8 +501,9 @@ func (m *Model) renderTerminalTab(c *ui.Context) {
 				components.TextBox(c, &m.SendInput, components.TextBoxOptions{}).
 					Fill().Placeholder("输入要发送的数据 (ASCII 或 HEX)...").Label("发送数据")
 
-				if components.Button(c, "发送 (Send)", components.ButtonPrimary).Width(120).Clicked() {
-					_ = m.Send()
+				if components.Button(c, "发送 (Send)", components.ButtonPrimary).Width(120).
+					Disabled(m.manualSendCancel != nil).Clicked() {
+					m.sendFromUI()
 				}
 				if components.Button(c, "清空", components.ButtonSecondary).Width(60).Clicked() {
 					m.SendInput = ""
@@ -687,13 +697,19 @@ func (m *Model) renderChartTab(c *ui.Context) {
 			AlignItems(ui.Center).Gap(10).Children(func() {
 			components.Text(c, fmt.Sprintf("遥测样本: %d", m.Chart.Samples())).
 				FontSize(11).Bold().TextColor(t.Text).SingleLine().Shrink(0)
-			if !m.ChartPaused {
-				ui.Box(c).Size(6, 6).Radius(3).Background(t.Success)
-				components.Text(c, "实时采集中").FontSize(10).TextColor(t.Success).SingleLine()
-			} else {
-				ui.Box(c).Size(6, 6).Radius(3).Background(t.TextMuted)
-				components.Text(c, "已暂停").FontSize(10).TextColor(t.TextMuted).SingleLine()
+			status, color := "等待串口连接", t.TextMuted
+			switch {
+			case m.ChartPaused:
+				status = "已暂停"
+			case m.recording.replayDisplay:
+				status, color = "回放数据", t.Accent
+			case m.Paused:
+				status = "串口接收已暂停"
+			case m.Session.State() == serial.StateConnected:
+				status, color = "实时采集中", t.Success
 			}
+			ui.Box(c).Size(6, 6).Radius(3).Background(color)
+			components.Text(c, status).FontSize(10).TextColor(color).SingleLine()
 
 			ui.Spacer(c)
 
@@ -706,7 +722,8 @@ func (m *Model) renderChartTab(c *ui.Context) {
 			}
 			if components.Button(c, pauseLabel, components.ButtonSecondary).Clicked() {
 				m.ChartPaused = !m.ChartPaused
-				m.Chart.SetLive(m.ChartPaused && m.Chart.Samples() > 0)
+				m.Chart.SetLive(!m.ChartPaused && m.Chart.Samples() > 0 &&
+					(m.Session.State() == serial.StateConnected || m.recording.replay != nil))
 			}
 			if components.Button(c, settingsToggleLabel(m.ChartSettingsOpen), components.ButtonSecondary).Clicked() {
 				m.ChartSettingsOpen = !m.ChartSettingsOpen
@@ -729,17 +746,27 @@ func (m *Model) renderChartTab(c *ui.Context) {
 // renderChartSettings is the chart's settings rail: parsing, display and channels
 // in one panel, each group applied by its own button.
 func (m *Model) renderChartSettings(c *ui.Context) {
-	settingsRail(c, "图表设置", "解析即时生效；显示与通道按组应用", &m.chartSettingsScroll, func() {
+	settingsRail(c, "图表设置", "解析即时生效，显示与通道按组应用", &m.chartSettingsScroll, func() {
 		settingsSection(c, "解析", "即时生效", func() {
-			settingsSelect(c, "数据分隔符", "数据分隔符", &m.ChartDelimiter, DelimiterOptions, settingsControlWidth)
+			locked := m.telemetrySettingsLocked()
+			settingsLabel(c, "数据分隔符")
+			selectField(c, &m.ChartDelimiter, DelimiterOptions, "数据分隔符").Width(settingsControlWidth).Disabled(locked)
 			if m.ChartDelimiter == "自定义" {
-				settingsField(c, "自定义分隔符", "自定义分隔符", &m.CustomDelimiter, settingsControlWidth)
+				settingsLabel(c, "自定义分隔符")
+				components.TextBox(c, &m.CustomDelimiter, components.TextBoxOptions{}).
+					Width(settingsControlWidth).Label("自定义分隔符").Disabled(locked)
 			}
-			settingsSelect(c, "数据格式", "数据格式", &m.ChartFormat, []string{"CSV (逗号分隔)", "JSON"}, settingsControlWidth)
+			if locked {
+				settingsNote(c, "结束录制、保存或回放后可更改分隔符")
+			}
+			if err := m.applyChartParser(); err != nil {
+				components.Text(c, err.Error()).FontSize(10).TextColor(c.Theme().Danger)
+			}
+			settingsNote(c, "自动识别 JSON、分隔字段和键值对")
 		})
 		settingsSection(c, "显示", "应用后生效", func() {
 			ui.Row(c).Gap(8).Children(func() {
-				settingsSelect(c, "数据点数量", "数据点数量", &m.ChartWindow, ChartWindowOptions, 128)
+				settingsSelect(c, "数据点数量", "数据点数量", &m.ChartWindow, optionsWithCurrent(ChartWindowOptions, m.ChartWindow), 128)
 				settingsSelect(c, "Y轴范围", "Y轴范围", &m.ChartYAxisMode, []string{"自动缩放", "固定范围"}, 128)
 			})
 			if m.ChartYAxisMode == "固定范围" {
@@ -757,7 +784,9 @@ func (m *Model) renderChartSettings(c *ui.Context) {
 			if m.ChartSmooth {
 				settingsField(c, "平滑窗口", "平滑窗口", &m.ChartSmoothWindow, 90)
 			}
-			settingsAction(c, "应用显示设置", true, m.ApplyChartSettings)
+			settingsAction(c, "应用显示设置", true, func() {
+				m.setActionResult("应用显示设置", m.applyChartDisplay())
+			})
 		})
 		settingsSection(c, "通道", "勾选即显示；名称应用后生效", func() {
 			ui.Row(c).Gap(8).Children(func() {
@@ -779,14 +808,21 @@ func (m *Model) renderChartSettings(c *ui.Context) {
 						m.Chart.SetVisible(idx, vis)
 					}
 					ui.Box(c).Size(10, 10).Radius(2).Background(ch.Color())
-					components.Text(c, ch.Name()).FontSize(10).Bold().TextColor(c.Theme().Text).Width(56).SingleLine()
+					components.Text(c, ch.Name()).Label("当前通道名称").FontSize(10).Bold().TextColor(c.Theme().Text).Width(56).SingleLine()
 					if idx < len(m.ChannelCustomNames) {
 						components.TextBox(c, &m.ChannelCustomNames[idx], components.TextBoxOptions{}).
 							Placeholder("重命名").Width(130).Label("通道名称")
 					}
 				})
 			}
-			settingsAction(c, "应用通道设置", false, m.ApplyChartSettings)
+			if m.recording.replayDisplay {
+				settingsNote(c, "返回实时采集后可应用通道名称")
+			} else {
+				settingsAction(c, "应用通道设置", false, func() {
+					m.applyChartChannels()
+					m.setActionResult("应用通道设置", nil)
+				})
+			}
 		})
 	})
 }
@@ -800,27 +836,31 @@ func (m *Model) renderFileTab(c *ui.Context) {
 		Radius(10).Padding(16).Gap(14).Children(func() {
 		renderSectionHeader(c, "文件分包发送 (File Transfer)")
 
-		// File Drop / Selection Box
+		// File path
 		ui.Column(c).Background(t.Background).
 			Border(1, t.Border).
 			Radius(8).Padding(16).Gap(8).Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				components.Text(c, "文件路径:").FontSize(12).TextColor(t.TextMuted).SingleLine().Shrink(0)
 				components.TextBox(c, &m.FilePath, components.TextBoxOptions{}).
-					Fill().Placeholder("请输入或选择文件绝对路径...").Label("文件路径")
+					Fill().Placeholder("请输入文件路径...").Label("文件路径").Disabled(m.FileSending)
 			})
 			components.Text(c, fmt.Sprintf("当前文件: %s", m.ShortFileName())).FontSize(11).TextColor(t.Text)
 		})
 
 		ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
-			components.Text(c, fmt.Sprintf("包大小: %.0f 字节", m.FileChunkSize)).FontSize(12).TextColor(t.Text)
-			components.Text(c, fmt.Sprintf("分包间隔: %.0f 毫秒", m.FileIntervalMs)).FontSize(12).TextColor(t.Text)
+			components.Text(c, "包大小（字节）").FontSize(12).TextColor(t.Text)
+			ui.NumberInput(c, &m.FileChunkSize, 1, maxFileChunkSize, 1).Width(100).
+				Label("包大小（字节）").Disabled(m.FileSending)
+			components.Text(c, "分包间隔（毫秒）").FontSize(12).TextColor(t.Text)
+			ui.NumberInput(c, &m.FileIntervalMs, 0, maxTimedSendIntervalMs, 1).Width(100).
+				Label("分包间隔（毫秒）").Disabled(m.FileSending)
 		})
 
 		ui.Row(c).Gap(10).Children(func() {
 			if m.FileSending {
 				if components.Button(c, "取消发送", components.ButtonSecondary).
-					Background(t.Danger).TextColor(t.AccentText).Clicked() {
+					Background(t.Danger).TextColor(t.AccentText).Disabled(m.fileCancelling).Clicked() {
 					m.CancelFileSend()
 				}
 			} else {
@@ -831,11 +871,8 @@ func (m *Model) renderFileTab(c *ui.Context) {
 		})
 
 		// Progress Indicator
-		if m.FileSending || m.FileSentBytes > 0 {
-			var pct float64
-			if m.FileTotalBytes > 0 {
-				pct = float64(m.FileSentBytes) / float64(m.FileTotalBytes) * 100
-			}
+		if m.FileTotalBytes > 0 {
+			pct := float64(m.FileSentBytes) / float64(m.FileTotalBytes) * 100
 			components.Text(c, fmt.Sprintf("发送进度: %d / %d 字节 (%.1f%%)",
 				m.FileSentBytes, m.FileTotalBytes, pct)).FontSize(12).Bold().TextColor(t.Text)
 
@@ -854,21 +891,31 @@ func (m *Model) renderConfigTab(c *ui.Context) {
 		Radius(10).Padding(16).Gap(14).Children(func() {
 		renderSectionHeader(c, "配置管理与诊断信息 (Configuration)")
 
-		// Configuration Import / Export
-		ui.Row(c).Gap(10).Children(func() {
-			if components.Button(c, "导出当前配置 (JSON)", components.ButtonSecondary).Clicked() {
-				data, err := m.ExportConfig()
-				if err == nil {
-					m.StatusMessage = fmt.Sprintf("配置已导出 (%d 字节)", len(data))
-					m.StatusIsError = false
-				}
+		ui.Row(c).Gap(10).Wrap().Children(func() {
+			if components.Button(c, "导出配置 (JSON)", components.ButtonSecondary).
+				Disabled(m.configFileBusy).Clicked() {
+				m.chooseConfigFile(true)
 			}
-			if components.Button(c, "重置为默认配置", components.ButtonSecondary).Clicked() {
-				cfg := DefaultConfig()
-				data, _ := SerializeConfig(cfg)
-				_ = m.ImportConfig(data)
+			locked := m.configFileBusy || m.connectionFormLocked() || m.telemetrySettingsLocked()
+			if components.Button(c, "导入配置 (JSON)", components.ButtonSecondary).
+				Disabled(locked).Clicked() {
+				m.chooseConfigFile(false)
+			}
+			if components.Button(c, "重置配置预设", components.ButtonSecondary).
+				Disabled(locked).Clicked() {
+				data, err := SerializeConfig(DefaultConfig())
+				if err == nil {
+					err = m.ImportConfig(data)
+				}
+				m.setActionResult("重置配置", err)
 			}
 		})
+		if m.telemetrySettingsLocked() {
+			components.Text(c, "结束录制、保存或回放后可导入或重置配置").FontSize(11).TextColor(t.TextMuted)
+		} else if m.connectionFormLocked() {
+			components.Text(c, "断开串口后可导入或重置配置").FontSize(11).TextColor(t.TextMuted)
+		}
+		components.Text(c, "预设包含串口、终端、发送、曲线数据点数量与遥测解析设置").FontSize(11).TextColor(t.TextMuted)
 
 		m.renderTelemetryMetadataSettings(c)
 
@@ -878,18 +925,11 @@ func (m *Model) renderConfigTab(c *ui.Context) {
 			Radius(8).Padding(14).Gap(6).Children(func() {
 			components.Text(c, "设备与系统信息:").FontSize(12).Bold().TextColor(t.Text)
 			components.Text(c, fmt.Sprintf("当前选中设备: %s", m.SelectedPortDetails())).FontSize(11).TextColor(t.Text)
-			components.Text(c, fmt.Sprintf("可用端口总数: %d", len(m.Ports))).FontSize(11).TextColor(t.Text)
+			components.Text(c, fmt.Sprintf("已列出端口数: %d", len(m.Ports))).FontSize(11).TextColor(t.Text)
 			components.Text(c, "串口驱动: go.bug.st/serial v1.8.0 (带纯Go虚拟传感器通道)").FontSize(11).TextColor(t.Text)
 			components.Text(c, "原生渲染器: MyGo native UI (Direct3D 11 / WARP, 无浏览器运行时)").
 				FontSize(11).TextColor(t.Text)
 		})
 
-		if m.StatusMessage != "" {
-			col := t.Accent
-			if m.StatusIsError {
-				col = t.Danger
-			}
-			components.Text(c, m.StatusMessage).FontSize(12).Bold().TextColor(col)
-		}
 	})
 }

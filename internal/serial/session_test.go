@@ -63,6 +63,71 @@ func connectedSession(t *testing.T, opts ...Option) (*Session, *MockPort) {
 	return s, be.LastPort()
 }
 
+func TestBoundWriterCannotWriteAfterReconnect(t *testing.T) {
+	backend := NewMockBackend()
+	s := NewSession(backend)
+	t.Cleanup(func() { _ = s.Close() })
+	if err := s.Open(testSettings); err != nil {
+		t.Fatal(err)
+	}
+	waitForState(t, s, StateConnected)
+	old := backend.LastPort()
+	write, err := s.BindWriter()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	oldSlot := s.conn.writeSlot
+	s.mu.Unlock()
+	oldSlot <- struct{}{} // Keep the old driver's write slot occupied through reconnect.
+	defer func() { <-oldSlot }()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := write(ctx, []byte("cancelled")); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled write returned %v", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Open(testSettings); err != nil {
+		t.Fatal(err)
+	}
+	waitForState(t, s, StateConnected)
+	if _, err := write(context.Background(), []byte("stale")); !errors.Is(err, ErrNotOpen) {
+		t.Fatalf("stale write returned %v", err)
+	}
+	fresh, err := s.BindWriter()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithTimeout(context.Background(), time.Second)
+	defer stop()
+	if _, err := fresh(ctx, []byte("fresh")); err != nil {
+		t.Fatalf("new connection was affected by the occupied slot: %v", err)
+	}
+	got := backend.LastPort().Written()
+	if len(old.Written()) != 0 || len(got) != 1 || string(got[0]) != "fresh" {
+		t.Fatalf("a cancelled or stale send reached a port: %q", got)
+	}
+}
+
+func TestFileIntervalStartsAfterThePacketWasWritten(t *testing.T) {
+	interval := 20 * time.Millisecond
+	var firstCompleted time.Time
+	write := Writer(func(_ context.Context, data []byte) (int, error) {
+		if firstCompleted.IsZero() {
+			time.Sleep(2 * interval)
+			firstCompleted = time.Now()
+		} else if gap := time.Since(firstCompleted); gap < interval {
+			t.Errorf("next packet started after %v, want at least %v", gap, interval)
+		}
+		return len(data), nil
+	})
+	if sent, err := write.SendFile(context.Background(), []byte("ab"), 1, interval, nil); err != nil || sent != 2 {
+		t.Fatalf("file sent %d bytes with error %v", sent, err)
+	}
+}
+
 // waitForState blocks until the session reaches want.
 func waitForState(t *testing.T, s *Session, want State) {
 	t.Helper()

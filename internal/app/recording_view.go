@@ -28,8 +28,8 @@ func (m *Model) RecordingControls(c *ui.Context) {
 					m.recording.Message = err.Error()
 				}
 			}
-			if m.recording.replay != nil {
-				if ui.Button(c, "停止回放").Clicked() {
+			if m.recording.replayDisplay {
+				if ui.Button(c, "返回实时采集").Clicked() {
 					m.ReplayStop()
 				}
 			}
@@ -95,6 +95,9 @@ func (m *Model) recordingReplaySample(meta recording.Metadata, sample recording.
 			break
 		}
 		m.ScopePlot.Channel(i).SetName(ch.Name)
+		if i < m.Chart.ChannelCount() {
+			m.Chart.Channel(i).SetName(ch.Name)
+		}
 		m.scopeNames[ch.Name] = i
 		if i < len(sample.Values) && sample.Values[i] != nil {
 			values[i] = *sample.Values[i]
@@ -103,6 +106,8 @@ func (m *Model) recordingReplaySample(meta recording.Metadata, sample recording.
 	if m.Scope.AddFrame(ScopeFrame{Time: sample.Time, Values: values}) {
 		m.spectrumReceive(values, sample.Time)
 		m.ScopePlot.PushFrame(uikit.ScopeFrame{Time: sample.Time, Values: values})
-		m.Chart.Push(values...)
+		if !m.ChartPaused {
+			m.Chart.Push(values...)
+		}
 	}
 }

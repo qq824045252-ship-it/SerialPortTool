@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"strconv"
@@ -25,29 +26,16 @@ func (m *Model) handleRXAt(data []byte, received time.Time) {
 	// rates untouched and the warning honest.
 	m.Session.ClearRX()
 
-	if !m.Paused {
-		if m.HexMode {
-			hexStr := serial.FormatHex(data) + "\n"
-			m.Term.Append([]byte(hexStr))
-		} else {
-			if m.ShowTimestamp {
-				ts := time.Now().Format("15:04:05.000 ")
-				var buf []byte
-				buf = append(buf, ts...)
-				buf = append(buf, data...)
-				m.Term.Append(buf)
-			} else {
-				m.Term.Append(data)
-			}
-		}
+	if len(data) == 0 {
+		return
 	}
+	m.appendTerminalRX(data, received)
 
 	// Replay owns the displayed telemetry until stopped.
 	if m.recording.replayDisplay {
+		m.Decoder.skipUntilNewline = data[len(data)-1] != '\n'
 		return
 	}
-	// Feed telemetry into chart
-	m.Decoder.Delimiter = m.ChartDelimiter
 	packets, discarded := m.Decoder.feedChecked(string(data))
 	if discarded && m.recording.active != nil {
 		m.recordingFail(m.recording.active, errors.New("telemetry line discarded or decoder buffer overflow"))
@@ -67,7 +55,8 @@ func (m *Model) handleRXAt(data []byte, received time.Time) {
 		for i, name := range pkt.Names {
 			if i < m.Chart.ChannelCount() && name != "" {
 				ch := m.Chart.Channel(i)
-				if ch.Name() == "CH"+strconv.Itoa(i+1) || ch.Name() == "" {
+				custom := i < len(m.chartCustomNames) && m.chartCustomNames[i] != ""
+				if !custom && (ch.Name() == "CH"+strconv.Itoa(i+1) || ch.Name() == "") {
 					ch.SetName(name)
 				}
 			}
@@ -75,6 +64,41 @@ func (m *Model) handleRXAt(data []byte, received time.Time) {
 		m.Chart.Push(pkt.Values...)
 	}
 	m.lockCadence()
+}
+
+func (m *Model) appendTerminalRX(data []byte, received time.Time) {
+	if m.HexMode {
+		var text []byte
+		if m.terminalLineOpen {
+			text = append(text, '\n')
+		}
+		if m.ShowTimestamp {
+			text = received.AppendFormat(text, "15:04:05.000 ")
+		}
+		text = append(text, serial.FormatHex(data)...)
+		m.Term.Append(append(text, '\n'))
+		m.terminalLineOpen = false
+		return
+	}
+	if !m.ShowTimestamp {
+		m.Term.Append(data)
+		m.terminalLineOpen = data[len(data)-1] != '\n'
+		return
+	}
+	var text []byte
+	for len(data) > 0 {
+		if !m.terminalLineOpen {
+			text = received.AppendFormat(text, "15:04:05.000 ")
+		}
+		end := bytes.IndexByte(data, '\n') + 1
+		m.terminalLineOpen = end == 0
+		if m.terminalLineOpen {
+			end = len(data)
+		}
+		text = append(text, data[:end]...)
+		data = data[end:]
+	}
+	m.Term.Append(text)
 }
 
 // packetTimes assigns each packet in one read its own arrival time. The lines of
@@ -151,16 +175,35 @@ func (m *Model) cadenceText() string {
 	return fmt.Sprintf("%s %.6g Hz · 中位间隔 %.6g ms · 抖动 %.4g%%", state, m.arrival.rate(), float64(median)/float64(time.Millisecond), 100*m.arrival.jitter())
 }
 
+func (m *Model) initModemLines(generation uint64) {
+	if m.modemGeneration == generation {
+		return
+	}
+	m.modemGeneration = generation
+	m.DTR, m.RTS = false, false
+	if port, ok := m.Session.Port().(interface{ InitialModemLines() (bool, bool) }); ok {
+		m.DTR, m.RTS = port.InitialModemLines()
+	}
+}
+
 // SetDTR toggles the DTR modem line.
 func (m *Model) SetDTR(on bool) {
-	m.DTR = on
-	m.Session.SetDTR(on)
+	m.initModemLines(m.Session.Generation())
+	if ok, err := m.Session.SetDTR(on); err != nil {
+		m.setActionResult("设置 DTR", err)
+	} else if ok {
+		m.DTR = on
+	}
 }
 
 // SetRTS toggles the RTS modem line.
 func (m *Model) SetRTS(on bool) {
-	m.RTS = on
-	m.Session.SetRTS(on)
+	m.initModemLines(m.Session.Generation())
+	if ok, err := m.Session.SetRTS(on); err != nil {
+		m.setActionResult("设置 RTS", err)
+	} else if ok {
+		m.RTS = on
+	}
 }
 
 // SetPause toggles reception pause.
@@ -175,9 +218,17 @@ func (m *Model) SetPause(paused bool) {
 	m.Paused = paused
 }
 
+func (m *Model) endTerminalLine() {
+	if m.terminalLineOpen {
+		m.Term.Append([]byte{'\n'})
+		m.terminalLineOpen = false
+	}
+}
+
 // ClearTerminal clears the text buffer in Terminal.
 func (m *Model) ClearTerminal() {
 	m.Term.Clear()
+	m.terminalLineOpen = false
 }
 
 // ClearChart clears all waveforms in Chart.

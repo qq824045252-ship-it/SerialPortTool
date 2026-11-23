@@ -1,0 +1,90 @@
+package app
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/servi/SerialPortTool/internal/serial"
+	"github.com/servi/SerialPortTool/internal/uikit"
+)
+
+// 逐一验证分隔符下拉框的每个选项：应用后能否解析对应格式的一行数据。
+func TestProbe_DelimiterOptionMatrix(t *testing.T) {
+	tab := string(rune(9))
+	cases := []struct {
+		option  string
+		custom  string
+		payload string
+		sep     string
+	}{
+		{",", "", "1,2,3", ","},
+		{" ", "", "1 2 3", " "},
+		{DelimiterOptions[2], "", "1" + tab + "2" + tab + "3", tab},
+		{";", "", "1;2;3", ";"},
+		{"自定义", "#", "1#2#3", "#"},
+	}
+	for _, tc := range cases {
+		m, _ := probeModel(t)
+		m.ChartDelimiter = tc.option
+		m.CustomDelimiter = tc.custom
+		m.ApplyChartSettings()
+		t.Logf("option=%q decoded delimiter=%q", tc.option, m.Decoder.Delimiter)
+		m.HandleRX([]byte(tc.payload + string(rune(10))))
+		t.Logf("after RX delimiter=%q", m.Decoder.Delimiter)
+		got := m.Chart.Samples()
+		t.Logf("samples=%d", got)
+		if got != 1 {
+			t.Errorf("BUG: delimiter option %q (separator %q) parsed %d samples, want 1", tc.option, tc.sep, got)
+		}
+	}
+}
+
+// 关闭 HEX 后 HEX 模式下的一整块读取被拼成一行（对比 ASCII 模式按行追加）？
+func TestProbe_HexReadSegmentation(t *testing.T) {
+	m, _ := probeModel(t)
+	m.HexMode = true
+	m.Term = uikit.NewTerminal(uikit.DefaultTerminalCapacity)
+	m.handleRXAt([]byte("line1\nline2\n"), time.Now())
+	m.handleRXAt([]byte("line3\n"), time.Now())
+	text := m.Term.Text()
+	lines := strings.Count(text, string(rune(10)))
+	t.Logf("HEX 模式下两次读取后文本(行数=%d): %q", lines, text)
+	if lines < 2 {
+		t.Logf("BUG-CANDIDATE: HEX 模式按“每次读取”成行而不是按设备行成行，%d 行输入只产生 %d 行显示", 3, lines)
+	}
+}
+
+// 状态机：Opening 期间再次 Open 的行为。
+func TestProbe_DoubleOpenWhileOpening(t *testing.T) {
+	m, backend := probeModel(t)
+	if err := m.Open(); err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	waitConnected(t, m)
+	if err := m.Open(); err != nil {
+		t.Errorf("second Open on a connected session returned %v", err)
+	}
+	if n := len(backend.Opens()); n != 2 {
+		t.Logf("Open 次数=%d（每次成功 Open 都会重新打开端口，旧端口是否被关闭取决于 Session）", n)
+	}
+}
+
+// 断线后统计与状态标签是否一致。
+func TestProbe_DisconnectKeepsStatusMessage(t *testing.T) {
+	m, _ := probeModel(t)
+	if err := m.Open(); err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	waitConnected(t, m)
+	port, _ := m.Session.Port().(*serial.MockPort)
+	port.Disconnect()
+	deadline := time.Now().Add(2 * time.Second)
+	for m.Session.State() != serial.StateError && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Logf("断线后 State=%v LastError=%q Status=%q", m.Session.State(), m.Session.LastErrorString(), m.StatusMessage)
+	if m.Session.State() == serial.StateError && !m.StatusIsError {
+		t.Logf("BUG-CANDIDATE: 状态为 Error 但状态栏文字未标红/isError=false")
+	}
+}

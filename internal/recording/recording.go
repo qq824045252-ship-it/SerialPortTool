@@ -41,23 +41,27 @@ type Sample struct {
 	Device json.RawMessage `json:"device,omitempty"`
 }
 type entry struct {
-	Type     string    `json:"type"`
-	Version  int       `json:"version,omitempty"`
-	Metadata *Metadata `json:"metadata,omitempty"`
-	Sample   *Sample   `json:"sample,omitempty"`
-	Count    uint64    `json:"count,omitempty"`
-	Checksum uint32    `json:"checksum,omitempty"`
+	Type             string    `json:"type"`
+	Version          int       `json:"version,omitempty"`
+	Metadata         *Metadata `json:"metadata,omitempty"`
+	Sample           *Sample   `json:"sample,omitempty"`
+	Count            uint64    `json:"count,omitempty"`
+	Checksum         uint32    `json:"checksum,omitempty"`
+	Truncated        bool      `json:"truncated,omitempty"`
+	TruncationReason string    `json:"truncation_reason,omitempty"`
 }
 
 // Recorder writes on a worker. Append never blocks on disk; queue overflow is
 // fatal and deliberately leaves a recognizable incomplete file. Close waits for
 // the writer, flushes and syncs, and reports every asynchronous write error.
 type Recorder struct {
-	mu     sync.Mutex
-	queue  chan []byte
-	done   chan struct{}
-	err    error
-	closed bool
+	mu               sync.Mutex
+	queue            chan []byte
+	done             chan struct{}
+	err              error
+	closed           bool
+	truncated        bool
+	truncationReason string
 }
 
 func Start(path string, meta Metadata, queueSize int) (*Recorder, error) {
@@ -112,10 +116,11 @@ func (r *Recorder) write(f *os.File, header []byte) {
 	}
 	r.mu.Lock()
 	failed := r.err != nil
+	truncated, reason := r.truncated, r.truncationReason
 	r.mu.Unlock()
 	if err == nil && !failed {
 		var b []byte
-		b, err = json.Marshal(entry{Type: "end", Count: count, Checksum: checksum})
+		b, err = json.Marshal(entry{Type: "end", Count: count, Checksum: checksum, Truncated: truncated, TruncationReason: reason})
 		if err == nil {
 			err = write(b)
 		}
@@ -168,6 +173,20 @@ func (r *Recorder) Append(s Sample) error {
 	}
 }
 
+// MarkTruncated records that the stream ended at a partial record; the footer
+// still verifies, but readers can tell the tail was intentionally discarded.
+func (r *Recorder) MarkTruncated(reason string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed || r.err != nil {
+		return
+	}
+	if reason == "" {
+		reason = "partial telemetry discarded at stop"
+	}
+	r.truncated, r.truncationReason = true, reason
+}
+
 // Abort marks the recording incomplete and waits for the writer to flush.
 func (r *Recorder) Abort(err error) error {
 	if err == nil {
@@ -195,15 +214,17 @@ func (r *Recorder) Close() error {
 // io.EOF means the footer and the entire file have been verified. A bounded
 // selection instead ends with ErrSelectionEnd and makes no integrity claim.
 type Replay struct {
-	f          *os.File
-	scan       *bufio.Scanner
-	Metadata   Metadata
-	count      uint64
-	checksum   uint32
-	complete   bool
-	paused     bool
-	start, end uint64
-	index      uint64
+	f                *os.File
+	scan             *bufio.Scanner
+	Metadata         Metadata
+	Truncated        bool
+	TruncationReason string
+	count            uint64
+	checksum         uint32
+	complete         bool
+	paused           bool
+	start, end       uint64
+	index            uint64
 }
 
 func Open(path string) (*Replay, error) {
@@ -358,6 +379,7 @@ func (r *Replay) nextRaw() (Sample, error) {
 		if err := r.scan.Err(); err != nil {
 			return Sample{}, fmt.Errorf("%w: %v", ErrCorrupt, err)
 		}
+		r.Truncated, r.TruncationReason = e.Truncated, e.TruncationReason
 		r.complete = true
 		return Sample{}, io.EOF
 	default:

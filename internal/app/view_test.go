@@ -161,7 +161,7 @@ func TestAppViewInteractions(t *testing.T) {
 	if !m.ChartSettingsOpen {
 		t.Errorf("expected ChartSettingsOpen == true")
 	}
-	for _, label := range []string{"图表设置", "解析", "显示", "通道", "数据格式", "限制刷新率 (30 FPS)", "全选", "全不选", "CH1"} {
+	for _, label := range []string{"图表设置", "解析", "显示", "通道", "自动识别 JSON、分隔字段和键值对", "限制刷新率 (30 FPS)", "全选", "全不选", "CH1"} {
 		if !tt.HasText(label) {
 			t.Errorf("chart settings rail missing %q, got texts=%v", label, tt.Texts())
 		}
@@ -181,6 +181,27 @@ func TestAppViewInteractions(t *testing.T) {
 	tt.Frame()
 	if m.CurrentState() != serial.StateDisconnected {
 		t.Errorf("expected StateDisconnected after clicking Close, got %v", m.CurrentState())
+	}
+}
+
+func TestTabsReachableAtMinimumWindowSize(t *testing.T) {
+	const spectrum = "频谱仪 (Spectrum)"
+	m, _ := newTestModel(t)
+	tt := ui.NewTester(m.View, 880, 600)
+	tt.Frame()
+
+	tt.Scroll(500, 70, 800, 0)
+	tt.Frame()
+	r, ok := tt.Find(spectrum)
+	if !ok || r.W < 100 || r.X < 0 || r.X+r.W > 880 {
+		t.Fatalf("expected the full spectrum tab to be inside the window after scrolling, got %+v (found %v)", r, ok)
+	}
+	if err := tt.Click(spectrum); err != nil {
+		t.Fatalf("click the spectrum tab: %v", err)
+	}
+	tt.Frame()
+	if m.Tab != 5 {
+		t.Errorf("expected tab 5 after clicking the spectrum tab, got %d", m.Tab)
 	}
 }
 

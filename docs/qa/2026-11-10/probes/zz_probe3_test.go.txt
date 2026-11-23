@@ -1,0 +1,89 @@
+package app
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/servi/SerialPortTool/internal/uikit"
+)
+
+func TestProbe_ChartFixedRangeInvalidIsSilent(t *testing.T) {
+	m, _ := probeModel(t)
+	m.ChartYAxisMode = "固定范围"
+	m.ChartYMin = "100"
+	m.ChartYMax = "10"
+	m.StatusMessage = ""
+	m.StatusIsError = false
+	m.ApplyChartSettings()
+	lo, hi := m.Chart.FixedRange()
+	if m.Chart.AutoScale() {
+		t.Fatalf("expected fixed-range mode")
+	}
+	if lo >= hi {
+		t.Errorf("BUG: fixed range stayed at (%v, %v) after an invalid 100..10 apply, with StatusMessage=%q", lo, hi, m.StatusMessage)
+	}
+	if m.StatusMessage == "" {
+		t.Logf("BUG-CANDIDATE: 固定范围输入非法时没有任何提示（StatusMessage 为空），图上仍是旧范围")
+	}
+}
+
+func TestProbe_ChartWindowInvalidIsSilent(t *testing.T) {
+	m, _ := probeModel(t)
+	m.ChartWindow = "abc"
+	m.StatusMessage = ""
+	m.ApplyChartSettings()
+	if m.Chart.Window() == 0 {
+		t.Fatalf("chart window collapsed")
+	}
+	t.Logf("ChartWindow=%q -> Window=%d, StatusMessage=%q", m.ChartWindow, m.Chart.Window(), m.StatusMessage)
+	if m.StatusMessage == "" {
+		t.Logf("BUG-CANDIDATE: 数据点数量输入非法（abc/0/负数）时静默忽略，无任何提示")
+	}
+}
+
+func TestProbe_ApplyChartSettingsClearsLiveData(t *testing.T) {
+	m, _ := probeModel(t)
+	m.HandleRX([]byte("1,2,3" + string(rune(10))))
+	before := m.Chart.Samples()
+	m.ChartWindow = "500"
+	m.ApplyChartSettings()
+	after := m.Chart.Samples()
+	if before > 0 && after == 0 {
+		t.Logf("BUG-CANDIDATE: 仅修改“数据点数量”并应用会清空已有曲线（samples %d -> %d，SetWindow 重建环形缓冲）", before, after)
+	}
+}
+
+func TestProbe_ChannelRenameAfterApply(t *testing.T) {
+	m, _ := probeModel(t)
+	m.ChannelCustomNames[0] = "温度A"
+	m.ApplyChartSettings()
+	m.HandleRX([]byte("温度:25.6" + string(rune(10))))
+	name := m.Chart.Channel(0).Name()
+	if name != "温度A" {
+		t.Errorf("BUG: 自定义通道名被后面的自动命名覆盖：%q", name)
+	}
+}
+
+func TestProbe_BaudCustomEmpty(t *testing.T) {
+	m, _ := probeModel(t)
+	m.SelectedBaud = "自定义"
+	m.CustomBaud = "  "
+	if err := m.Open(); err == nil {
+		t.Errorf("BUG: empty custom baud opened a port")
+	}
+	m.CustomBaud = "115200.5"
+	if err := m.Open(); err == nil {
+		t.Errorf("BUG: non-integer custom baud accepted")
+	}
+	t.Logf("自定义波特率校验: %v", m.LastError)
+}
+
+func TestProbe_TerminalCapacity(t *testing.T) {
+	term := uikit.NewTerminal(100)
+	for i := 0; i < 5000; i++ {
+		term.Append([]byte(strings.Repeat("x", 40) + string(rune(10))))
+	}
+	if term.LineCount() > 100 {
+		t.Errorf("BUG: terminal kept %d lines over a 100-line capacity", term.LineCount())
+	}
+}

@@ -1,0 +1,98 @@
+package app
+
+import (
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/servi/SerialPortTool/internal/serial"
+)
+
+func renderAt(t *testing.T, w, h int) (*ui.Tester, *Model) {
+	t.Helper()
+	mb := serial.NewMockBackend(serial.PortInfo{Name: serial.VirtualIOTPortName, Description: "virtual"})
+	m := New(mb, func(fn func()) { fn() })
+	m.SelectedPort = serial.VirtualIOTPortName
+	if err := m.Open(); err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	for i := 0; i < 200 && m.CurrentState() != serial.StateConnected; i++ {
+		time.Sleep(2 * time.Millisecond)
+	}
+	tt := ui.NewTester(func(c *ui.Context) { m.View(c) }, w, h)
+	tt.Frame()
+	return tt, m
+}
+
+func TestProbe_LayoutAtRealDPI(t *testing.T) {
+	for _, size := range []struct {
+		name string
+		w, h int
+	}{{"测过的预算 1120x760", 1120, 760}, {"175% DPI 的实际客户区 1013x758", 1013, 758}} {
+		tt, m := renderAt(t, size.w, size.h)
+		_ = m
+		rect, ok := tt.Find("发送 (Send)")
+		if !ok {
+			t.Errorf("%s: 发送按钮不存在", size.name)
+			continue
+		}
+		margin := float32(size.h) - (rect.Y + rect.H)
+		t.Logf("%s: 发送按钮 y=%.1f h=%.1f, 距底 %.1f px", size.name, rect.Y, rect.H, margin)
+		if margin < 24 {
+			t.Errorf("BUG: %s: 终端发送栏距窗口底部只有 %.1f px（布局要求 ≥24 px）", size.name, margin)
+		}
+	}
+	for _, size := range []struct {
+		name string
+		w, h int
+	}{{"1120x760", 1120, 760}, {"1013x758", 1013, 758}} {
+		tt, _ := renderAt(t, size.w, size.h)
+		for _, label := range []string{"实时流量", "重置统计"} {
+			r, ok := tt.Find(label)
+			t.Logf("%s: 侧栏 %q 存在=%v rect=%+v bottom=%.1f", size.name, label, ok, r, r.Y+r.H)
+			if ok && r.H < 20 && label == "重置统计" {
+				t.Errorf("BUG: %s 虚拟设备端口下 %q 高度只有 %.1f px（正常 32.7），按钮被窗口底部裁切", size.name, label, r.H)
+			}
+		}
+	}
+}
+
+func TestProbe_AllTabsRender(t *testing.T) {
+	for tab := 0; tab < len(TabLabels); tab++ {
+		func() {
+			defer func() {
+				if v := recover(); v != nil {
+					t.Errorf("BUG: tab %q panicked: %v", TabLabels[tab], v)
+				}
+			}()
+			tt, m := renderAt(t, 1013, 758)
+			m.Tab = tab
+			tt.Frame()
+			switch tab {
+			case 4:
+				if err := tt.Click("设置 ▾"); err == nil {
+					tt.Frame()
+				}
+			case 5:
+				if err := tt.Click("设置 ▾"); err == nil {
+					tt.Frame()
+				}
+			case 1:
+				if err := tt.Click("设置 ▾"); err == nil {
+					tt.Frame()
+				}
+			}
+		}()
+	}
+}
+
+func TestProbe_ChartFormatControlIsDead(t *testing.T) {
+	m, _ := probeModel(t)
+	m.ChartFormat = "JSON"
+	m.ApplyChartSettings()
+	m.HandleRX([]byte("1,2,3" + string(rune(10))))
+	if m.Chart.Samples() != 1 {
+		t.Errorf("JSON 模式下 CSV 行不再被解析（说明该设置确有作用？）: samples=%d", m.Chart.Samples())
+	}
+	t.Logf("ChartFormat=%q 但解码结果与 CSV 完全相同：该下拉框在代码中没有任何读取点", m.ChartFormat)
+}

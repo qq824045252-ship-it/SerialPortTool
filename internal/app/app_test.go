@@ -106,15 +106,22 @@ func TestModelSendASCIIAndHex(t *testing.T) {
 		t.Errorf("history[0] = %q, want PING", m.SendHistory[0])
 	}
 
-	// HEX Send
+	// HEX Send uses the same newline option as ASCII.
 	m.SendFormat = "HEX"
 	m.SendInput = "01 02 03 0A"
 	if err := m.Send(); err != nil {
 		t.Fatalf("Send HEX failed: %v", err)
 	}
 	written = mp.Written()
-	if len(written) != 2 || string(written[1]) != "\x01\x02\x03\x0a" {
-		t.Errorf("written[1] = %v, want 01 02 03 0a", written[1])
+	if len(written) != 2 || string(written[1]) != "\x01\x02\x03\x0a\r\n" {
+		t.Fatalf("writes = %q, want PING with CRLF and HEX with CRLF", written)
+	}
+	m.SendInput, m.SendNewline = "", "LF"
+	if err := m.Send(); err != nil {
+		t.Fatal(err)
+	}
+	if got := mp.Written(); len(got) != 3 || string(got[2]) != "\n" {
+		t.Fatalf("writes = %q, want a final LF-only write", got)
 	}
 }
 
@@ -232,14 +239,16 @@ func TestModelFileSend(t *testing.T) {
 
 func TestModelConfigExportImport(t *testing.T) {
 	m, _ := newTestModel(t)
-	m.SelectedBaud = "9600"
+	m.SelectedBaud, m.CustomBaud = "自定义", "250000"
 	m.SelectedDataBits = "7"
 	m.SelectedParity = "Odd"
 	m.SelectedStopBits = "2"
 	m.SelectedFlow = "RTS/CTS"
 	m.HexMode = true
-	m.ChartDelimiter = ";"
+	m.ChartDelimiter, m.CustomDelimiter = "自定义", "|"
 	m.ChartWindow = "1000"
+	m.ApplyChartSettings()
+	m.SendNewline, m.SendHistory = "LF", nil
 
 	exported, err := m.ExportConfig()
 	if err != nil {
@@ -251,8 +260,11 @@ func TestModelConfigExportImport(t *testing.T) {
 		t.Fatalf("ImportConfig failed: %v", err)
 	}
 
-	if m2.SelectedBaud != "9600" {
-		t.Errorf("Baud = %s, want 9600", m2.SelectedBaud)
+	if settings, err := m2.BuildSettings(); err != nil || settings.BaudRate != 250000 {
+		t.Errorf("restored effective baud = %d, error %v, want 250000", settings.BaudRate, err)
+	}
+	if m2.SendNewline != "LF" || len(m2.SendHistory) != 0 {
+		t.Errorf("restored newline=%q history=%v, want LF and empty history", m2.SendNewline, m2.SendHistory)
 	}
 	if m2.SelectedDataBits != "7" {
 		t.Errorf("DataBits = %s, want 7", m2.SelectedDataBits)
@@ -269,8 +281,9 @@ func TestModelConfigExportImport(t *testing.T) {
 	if !m2.HexMode {
 		t.Error("HexMode should be true")
 	}
-	if m2.ChartDelimiter != ";" {
-		t.Errorf("Delimiter = %s, want ;", m2.ChartDelimiter)
+	m2.HandleRX([]byte("a:1|b:2\n"))
+	if m2.Chart.Samples() != 1 || m2.Chart.Channel(1).Name() != "b" {
+		t.Fatal("the restored separator did not split two channels")
 	}
 	if m2.ChartWindow != "1000" {
 		t.Errorf("ChartWindow = %s, want 1000", m2.ChartWindow)

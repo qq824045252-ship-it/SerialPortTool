@@ -29,8 +29,8 @@ func (m *Model) ResetTelemetryContinuity() {
 // ConfigureTelemetryMetadata is the capture-safe entry point for native settings.
 // Failed validation leaves the active mapping and capture unchanged.
 func (m *Model) ConfigureTelemetryMetadata(config *TelemetryMetadataConfig) error {
-	if m.recording.active != nil || m.recording.closing != nil {
-		return errors.New("录制或保存期间无法更改遥测元数据")
+	if m.telemetrySettingsLocked() {
+		return errors.New("录制、保存或查看回放期间无法更改遥测解析设置")
 	}
 	if err := m.Decoder.ConfigureMetadata(config); err != nil {
 		return err
@@ -38,20 +38,20 @@ func (m *Model) ConfigureTelemetryMetadata(config *TelemetryMetadataConfig) erro
 	// A changed mapping shifts channel positions; old samples and labels must
 	// not be interpreted under the new mapping.
 	m.Chart.Clear()
-	for i := 0; i < m.Chart.ChannelCount(); i++ {
-		name := fmt.Sprintf("CH%d", i+1)
-		if i < len(m.ChannelCustomNames) && m.ChannelCustomNames[i] != "" {
-			name = m.ChannelCustomNames[i]
-		}
-		m.Chart.Channel(i).SetName(name)
-	}
+	m.resetChartChannelNames()
 	clear(m.scopeNames)
 	for i := 0; i < m.ScopePlot.ChannelCount(); i++ {
 		m.ScopePlot.Channel(i).SetName(fmt.Sprintf("CH%d", i+1))
 	}
-	m.Decoder.Reset()
+	if len(m.Decoder.buf) > 0 {
+		m.Decoder.discardPartialLine()
+	}
 	m.ResetTelemetryContinuity()
 	return nil
+}
+
+func (m *Model) telemetrySettingsLocked() bool {
+	return m.recording.active != nil || m.recording.closing != nil || m.recording.replayDisplay
 }
 
 func (m *Model) observeTelemetryMetadata(meta TelemetryMetadata) bool {
@@ -116,7 +116,7 @@ func (m *Model) observeTelemetryMetadata(meta TelemetryMetadata) bool {
 }
 
 func (s *telemetryCaptureMetadata) qualityText(scope *Oscilloscope) string {
-	timing := "主机接收时间（同批相同）"
+	timing := "主机接收时间（同批按接收间隔估算）"
 	if scope == nil {
 		timing = "时间基准未知"
 	} else if scope.interval > 0 {

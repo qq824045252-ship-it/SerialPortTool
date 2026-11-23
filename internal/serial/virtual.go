@@ -269,15 +269,21 @@ func NewAppBackend(real Backend) *AppBackend {
 
 // Ports returns all real ports plus VIRTUAL_IOT at the top.
 func (ab *AppBackend) Ports() ([]PortInfo, error) {
-	var list []PortInfo
-	// VIRTUAL_IOT is always accessible
-	list = append(list, VirtualIOTPortInfo())
-
 	realPorts, err := ab.real.Ports()
-	if err == nil {
-		list = append(list, realPorts...)
+	return append([]PortInfo{VirtualIOTPortInfo()}, realPorts...), err
+}
+
+// SupportsFlowControl reports flow control options for the selected backend.
+func (ab *AppBackend) SupportsFlowControl(port string, flow FlowControl) bool {
+	if port == VirtualIOTPortName {
+		return flow == FlowNone
 	}
-	return list, nil
+	if backend, ok := ab.real.(interface {
+		SupportsFlowControl(string, FlowControl) bool
+	}); ok {
+		return backend.SupportsFlowControl(port, flow)
+	}
+	return true
 }
 
 // Open routes VIRTUAL_IOT to VirtualPort, and other ports to the real backend.
@@ -286,6 +292,9 @@ func (ab *AppBackend) Open(s Settings) (Port, error) {
 		return nil, err
 	}
 	if s.Port == VirtualIOTPortName {
+		if !ab.SupportsFlowControl(s.Port, s.FlowControl) {
+			return nil, ErrFlowControlUnsupported
+		}
 		return NewVirtualPort(s), nil
 	}
 	return ab.real.Open(s)

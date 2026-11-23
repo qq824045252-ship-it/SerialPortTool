@@ -1,0 +1,206 @@
+package app
+
+// 只读探针：不改动产品代码，只调用既有 API 观察行为。
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/servi/SerialPortTool/internal/serial"
+	"github.com/servi/SerialPortTool/internal/uikit"
+)
+
+func probeModel(t *testing.T) (*Model, *serial.MockBackend) {
+	t.Helper()
+	backend := serial.NewMockBackend(serial.PortInfo{Name: "COM1", Description: "Mock"})
+	m := New(backend, func(fn func()) { fn() })
+	m.SelectedPort = "COM1"
+	m.SelectedBaud = "115200"
+	return m, backend
+}
+
+func waitConnected(t *testing.T, m *Model) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if m.Session.State() == serial.StateConnected {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("mock session did not connect, state=%v err=%v", m.Session.State(), m.Session.LastError())
+}
+
+func collectWritten(p serial.Port) string {
+	mp, ok := p.(*serial.MockPort)
+	if !ok {
+		return ""
+	}
+	var sb strings.Builder
+	for _, w := range mp.Written() {
+		sb.Write(w)
+	}
+	return sb.String()
+}
+
+func firstLine(s string) string {
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		return s[:i]
+	}
+	return s
+}
+
+func TestProbe_CustomDelimiterSurvivesNextRX(t *testing.T) {
+	m, _ := probeModel(t)
+	m.ChartDelimiter = "自定义"
+	m.CustomDelimiter = "#"
+	m.ApplyChartSettings()
+	if got := m.Decoder.Delimiter; got != "#" {
+		t.Fatalf("apply: decoder delimiter = %q, want %q", got, "#")
+	}
+	m.HandleRX([]byte("1#2#3\n"))
+	if got := m.Decoder.Delimiter; got != "#" {
+		t.Errorf("BUG: after one RX the decoder delimiter is %q, not %q", got, "#")
+	}
+	if m.Chart.Samples() != 1 {
+		t.Errorf("BUG: chart samples = %d after one custom-delimited line, want 1", m.Chart.Samples())
+	}
+}
+
+func TestProbe_TabDelimiterSurvivesNextRX(t *testing.T) {
+	m, _ := probeModel(t)
+	m.ChartDelimiter = "\t"
+	m.ApplyChartSettings()
+	if got := m.Decoder.Delimiter; got != "\t" {
+		t.Fatalf("apply: tab delimiter = %q", got)
+	}
+	m.HandleRX([]byte("1\t2\t3\n"))
+	if got := m.Decoder.Delimiter; got != "\t" {
+		t.Errorf("BUG: after one RX the decoder delimiter is %q (literal backslash-t)", got)
+	}
+	if m.Chart.Samples() != 1 {
+		t.Errorf("BUG: chart samples = %d for a tab line, want 1", m.Chart.Samples())
+	}
+}
+
+func TestProbe_TimestampUsesArrivalTime(t *testing.T) {
+	m, _ := probeModel(t)
+	m.ShowTimestamp = true
+	m.Term = uikit.NewTerminal(uikit.DefaultTerminalCapacity)
+	arrival := time.Now().Add(-5 * time.Second)
+	m.handleRXAt([]byte("hello\n"), arrival)
+	want := arrival.Format("15:04:05.000")
+	text := m.Term.Text()
+	if !strings.HasPrefix(text, want) {
+		t.Errorf("BUG: terminal stamped %q, arrival was %q", firstLine(text), want)
+	}
+}
+
+func TestProbe_HexSendHonoursNewlineToggle(t *testing.T) {
+	m, _ := probeModel(t)
+	if err := m.Open(); err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	waitConnected(t, m)
+	m.SendFormat = "HEX"
+	m.SendNewline = "CRLF"
+	m.SendInput = "41 42"
+	if err := m.Send(); err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	written := collectWritten(m.Session.Port())
+	t.Logf("HEX + 添加换行(CRLF) 实际写入: %q", written)
+	if strings.Contains(written, "AB") {
+		t.Logf("BUG-CANDIDATE: HEX 模式忽略 SendNewline，界面“添加换行”在 HEX 下无效果（实际写入 %q）", written)
+	}
+}
+
+func TestProbe_TimedSendShortInterval(t *testing.T) {
+	m, _ := probeModel(t)
+	if err := m.Open(); err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	waitConnected(t, m)
+	m.SendFormat = "ASCII"
+	m.SendNewline = "None"
+	m.SendInput = "X"
+	m.TimedSendIntervalMs = 1
+	m.SetTimedSend(true)
+	defer m.SetTimedSend(false)
+	time.Sleep(300 * time.Millisecond)
+	port, _ := m.Session.Port().(*serial.MockPort)
+	packets := 0
+	if port != nil {
+		packets = len(port.Written())
+	}
+	if packets == 0 {
+		t.Errorf("BUG: 300 ms at a 1 ms interval wrote 0 packets")
+	}
+}
+
+func TestProbe_FileSendFailureIsSilent(t *testing.T) {
+	m, _ := probeModel(t)
+	if err := m.Open(); err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	waitConnected(t, m)
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "payload.bin")
+	if err := os.WriteFile(path, []byte(strings.Repeat("Z", 1024)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m.FilePath = path
+	m.FileChunkSize = 256
+	m.FileIntervalMs = 1
+	port, _ := m.Session.Port().(*serial.MockPort)
+	if port != nil {
+		port.SetWriteError(fmt.Errorf("device gone"))
+	}
+	_ = m.StartFileSend()
+	deadline := time.Now().Add(2 * time.Second)
+	for m.IsFileSending() && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if m.LastError == "" {
+		t.Errorf("BUG: file send aborted on a write error, LastError empty, FileSentBytes=%d/%d", m.FileSentBytes, m.FileTotalBytes)
+	}
+}
+
+func TestProbe_ImportConfigValidation(t *testing.T) {
+	m, _ := probeModel(t)
+	m.SelectedFlow = "None"
+	data := []byte(`{"flow_control":"RTS/CTS","baud_rate":"115200","data_bits":"8","parity":"None","stop_bits":"1","send_newline":"LF","chart_delimiter":";","chart_window":"500"}`)
+	if err := m.ImportConfig(data); err != nil {
+		t.Fatalf("import: %v", err)
+	}
+	if m.SendNewline != "LF" {
+		t.Errorf("import lost send_newline: %q", m.SendNewline)
+	}
+	if m.ChartDelimiter != ";" {
+		t.Errorf("import lost chart_delimiter: %q", m.ChartDelimiter)
+	}
+	t.Logf("导入后 SendNewline=%q（视图“添加换行”勾选框 = (SendNewline==CRLF) = false，但 Send() 仍追加 LF）", m.SendNewline)
+}
+
+func FuzzTelemetryDecoderNoPanic(f *testing.F) {
+	f.Add("1,2,3\n")
+	f.Add(`{"a":1,"b":null}`)
+	f.Add("[1,2,null]")
+	f.Add("温度:25.6,压力=101.3kPa\n")
+	f.Add("1#2#3\n")
+	f.Add(strings.Repeat("x", 70000))
+	f.Fuzz(func(t *testing.T, chunk string) {
+		td := NewTelemetryDecoder(",")
+		td.Feed(chunk)
+		td.Delimiter = "#"
+		td.Feed(chunk)
+		td.Delimiter = ""
+		td.Feed(chunk)
+	})
+}

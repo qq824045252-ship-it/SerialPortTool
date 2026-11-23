@@ -1,0 +1,69 @@
+package app
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/egoist/mygo/ui"
+)
+
+func TestProbe_BadHexSendHasNoUserFeedback(t *testing.T) {
+	m, _ := probeModel(t)
+	if err := m.Open(); err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	waitConnected(t, m)
+	m.SendFormat = "HEX"
+	m.SendInput = "GG"
+	m.StatusMessage = ""
+	m.LastError = ""
+	err := m.Send()
+	if err == nil {
+		t.Fatalf("invalid hex send returned nil")
+	}
+	tt := ui.NewTester(func(c *ui.Context) { m.View(c) }, 1120, 760)
+	tt.Frame()
+	shown := tt.HasText(err.Error()) || tt.HasText("发送失败") || tt.HasText(m.LastError)
+	if !shown {
+		t.Errorf("BUG: 非法 HEX 发送失败后界面无任何提示（LastError=%q，StatusMessage=%q）", m.LastError, m.StatusMessage)
+	}
+	if len(m.SendHistory) == 0 || m.SendHistory[0] != "GG" {
+		t.Logf("历史记录: %v", m.SendHistory)
+	}
+	t.Logf("失败输入仍被写入发送历史: %v", m.SendHistory)
+}
+
+func TestProbe_FileSendMissingFileHasNoFeedback(t *testing.T) {
+	m, _ := probeModel(t)
+	if err := m.Open(); err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	waitConnected(t, m)
+	m.FilePath = "Z:/no/such/file.bin"
+	m.StatusMessage = ""
+	m.LastError = ""
+	_ = m.StartFileSend()
+	tt := ui.NewTester(func(c *ui.Context) { m.View(c) }, 1120, 760)
+	tt.Frame()
+	if m.LastError == "" {
+		t.Fatalf("expected an error for a missing file")
+	}
+	shown := tt.HasText(m.LastError) || tt.HasText("文件不存在") || tt.HasText("失败")
+	t.Logf("文件发送错误 LastError=%q StatusMessage=%q 界面可见=%v", m.LastError, m.StatusMessage, shown)
+	if !shown {
+		t.Errorf("BUG: 文件发送失败只在 LastError 里，界面不显示")
+	}
+}
+
+func TestProbe_ScopeApplyInvalidFeedback(t *testing.T) {
+	m, _ := probeModel(t)
+	m.ScopeWindow = "0"
+	m.ScopeApplyTiming()
+	if m.ScopeMessage == "" {
+		t.Errorf("执行窗口非法时间没有提示")
+	}
+	t.Logf("示波器窗口=0 提示: %q", m.ScopeMessage)
+	if strings.TrimSpace(m.ScopeMessage) == "" {
+		t.Errorf("empty message")
+	}
+}

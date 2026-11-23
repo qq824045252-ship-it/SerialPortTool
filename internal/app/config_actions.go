@@ -1,7 +1,15 @@
 package app
 
 import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
 	"strconv"
+	"strings"
+
+	"github.com/servi/SerialPortTool/internal/serial"
 )
 
 // ExportConfig exports current settings as JSON.
@@ -9,6 +17,7 @@ func (m *Model) ExportConfig() ([]byte, error) {
 	cfg := AppConfig{
 		Port:              m.SelectedPort,
 		BaudRate:          m.SelectedBaud,
+		CustomBaud:        m.CustomBaud,
 		DataBits:          m.SelectedDataBits,
 		Parity:            m.SelectedParity,
 		StopBits:          m.SelectedStopBits,
@@ -20,10 +29,22 @@ func (m *Model) ExportConfig() ([]byte, error) {
 		SendNewline:       m.SendNewline,
 		SendInput:         m.SendInput,
 		TimedIntervalMs:   m.TimedSendIntervalMs,
-		SendHistory:       m.SendHistory,
-		ChartDelimiter:    m.ChartDelimiter,
-		ChartWindow:       m.ChartWindow,
+		SendHistory:       append([]string{}, m.SendHistory...),
+		ChartDelimiter:    m.Decoder.Delimiter,
+		ChartWindow:       strconv.Itoa(m.Chart.Window()),
 		TelemetryMetadata: m.Decoder.metadata,
+	}
+	switch {
+	case cfg.ChartDelimiter == "\t":
+		cfg.ChartDelimiter = "\\t"
+	case cfg.ChartDelimiter == "\\t", cfg.ChartDelimiter == "自定义", !slices.Contains(DelimiterOptions, cfg.ChartDelimiter):
+		cfg.ChartDelimiter, cfg.CustomDelimiter = "自定义", cfg.ChartDelimiter
+	}
+	if err := cfg.validateOptions(); err != nil {
+		return nil, err
+	}
+	if !m.supportsFlowControl(cfg.Port, cfg.FlowControl) {
+		return nil, serial.ErrFlowControlUnsupported
 	}
 	return SerializeConfig(cfg)
 }
@@ -34,6 +55,29 @@ func (m *Model) ImportConfig(data []byte) error {
 	if err != nil {
 		return err
 	}
+	if m.connectionFormLocked() {
+		return errors.New("请先断开串口连接")
+	}
+	if err := cfg.validateOptions(); err != nil {
+		return err
+	}
+	port, flow := cfg.Port, cfg.FlowControl
+	if port == "" {
+		port = m.SelectedPort
+	}
+	if flow == "" {
+		flow = m.SelectedFlow
+	}
+	if !m.supportsFlowControl(port, flow) {
+		return serial.ErrFlowControlUnsupported
+	}
+	var window int
+	if cfg.ChartWindow != "" {
+		window, err = chartWindowSize(cfg.ChartWindow)
+		if err != nil {
+			return err
+		}
+	}
 	if err := m.ConfigureTelemetryMetadata(cfg.TelemetryMetadata); err != nil {
 		return err
 	}
@@ -43,6 +87,7 @@ func (m *Model) ImportConfig(data []byte) error {
 	}
 	if cfg.BaudRate != "" {
 		m.SelectedBaud = cfg.BaudRate
+		m.CustomBaud = cfg.CustomBaud
 	}
 	if cfg.DataBits != "" {
 		m.SelectedDataBits = cfg.DataBits
@@ -66,23 +111,129 @@ func (m *Model) ImportConfig(data []byte) error {
 	if cfg.SendNewline != "" {
 		m.SendNewline = cfg.SendNewline
 	}
-	if cfg.SendInput != "" {
-		m.SendInput = cfg.SendInput
-	}
+	m.SendInput = cfg.SendInput
 	if cfg.TimedIntervalMs > 0 {
 		m.TimedSendIntervalMs = cfg.TimedIntervalMs
 	}
-	if len(cfg.SendHistory) > 0 {
+	if cfg.SendHistory != nil {
 		m.SendHistory = cfg.SendHistory
 	}
 	if cfg.ChartDelimiter != "" {
-		m.ChartDelimiter = cfg.ChartDelimiter
+		m.ChartDelimiter, m.CustomDelimiter = cfg.ChartDelimiter, cfg.CustomDelimiter
+		m.applyChartParser()
 	}
-	if cfg.ChartWindow != "" {
+	if window > 0 {
 		m.ChartWindow = cfg.ChartWindow
-		if win, err := strconv.Atoi(cfg.ChartWindow); err == nil && win > 0 {
-			m.Chart.SetWindow(win)
-		}
+		m.Chart.SetWindow(window)
 	}
 	return nil
+}
+
+func (cfg *AppConfig) validateOptions() error {
+	if cfg.Port != "" {
+		cfg.Port = strings.TrimSpace(cfg.Port)
+		if cfg.Port == "" {
+			return serial.ErrNoPort
+		}
+	}
+	for _, field := range []struct {
+		value, label string
+		options      []string
+	}{
+		{cfg.DataBits, "数据位", DataBitsOptions},
+		{cfg.Parity, "校验位", ParityOptions},
+		{cfg.StopBits, "停止位", StopBitsOptions},
+		{cfg.FlowControl, "流控", FlowOptions},
+		{cfg.SendFormat, "发送格式", SendFormatOptions},
+		{cfg.SendNewline, "发送换行符", SendNewlineOptions},
+	} {
+		if field.value != "" && !slices.Contains(field.options, field.value) {
+			return fmt.Errorf("%s无效：%q", field.label, field.value)
+		}
+	}
+	if cfg.TimedIntervalMs != 0 && !validTimedSendInterval(cfg.TimedIntervalMs) {
+		return fmt.Errorf("定时发送间隔必须在 1–%d ms 之间", maxTimedSendIntervalMs)
+	}
+	if cfg.BaudRate != "" && !slices.Contains(BaudRateOptions, cfg.BaudRate) {
+		cfg.BaudRate, cfg.CustomBaud = "自定义", cfg.BaudRate
+	}
+	if cfg.CustomBaud == "" {
+		cfg.CustomBaud = DefaultConfig().BaudRate
+	}
+	if cfg.BaudRate == "自定义" {
+		baud, err := strconv.Atoi(strings.TrimSpace(cfg.CustomBaud))
+		if err != nil {
+			return fmt.Errorf("自定义波特率无效：%q", cfg.CustomBaud)
+		}
+		if err := (serial.Settings{Port: "配置预设", BaudRate: baud, DataBits: 8, StopBits: 1}).Validate(); err != nil {
+			return err
+		}
+	}
+	switch cfg.ChartDelimiter {
+	case "\t", "制表符 (\\t)":
+		cfg.ChartDelimiter = "\\t"
+	case "空格":
+		cfg.ChartDelimiter = " "
+	case "分号 (;)":
+		cfg.ChartDelimiter = ";"
+	default:
+		if cfg.ChartDelimiter != "" && !slices.Contains(DelimiterOptions, cfg.ChartDelimiter) {
+			cfg.ChartDelimiter, cfg.CustomDelimiter = "自定义", cfg.ChartDelimiter
+		}
+	}
+	_, err := chartDelimiterValue(cfg.ChartDelimiter, cfg.CustomDelimiter)
+	return err
+}
+
+func (m *Model) chooseConfigFile(export bool) {
+	action := "导入配置"
+	var data []byte
+	if export {
+		action = "导出配置"
+		var err error
+		data, err = m.ExportConfig()
+		if err != nil {
+			m.setActionResult(action, err)
+			return
+		}
+	}
+	choosePath := m.ConfigFileDialog
+	if choosePath == nil {
+		m.setActionResult(action, errors.New("文件选择器不可用"))
+		return
+	}
+	m.configFileBusy = true
+	go func() {
+		path, err := choosePath(export)
+		if err == nil && path != "" {
+			if export {
+				err = writeConfigFile(path, data)
+			} else {
+				data, err = os.ReadFile(path)
+			}
+		}
+		m.Updater(func() {
+			m.configFileBusy = false
+			if path == "" && err == nil {
+				return
+			}
+			if !export && err == nil {
+				err = m.ImportConfig(data)
+			}
+			m.setActionResult(action, err)
+		})
+	}()
+}
+
+func writeConfigFile(path string, data []byte) error {
+	file, err := os.CreateTemp(filepath.Dir(path), ".serial-config-*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	_, writeErr := file.Write(data)
+	if err := errors.Join(writeErr, file.Close()); err != nil {
+		return err
+	}
+	return os.Rename(file.Name(), path)
 }

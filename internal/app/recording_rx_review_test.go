@@ -64,33 +64,45 @@ func TestRecordingClearChartKeepsPartialLine(t *testing.T) {
 	}
 }
 
-func TestRecordingStopRejectsPendingAndPartialRX(t *testing.T) {
-	for _, partial := range []bool{false, true} {
-		m, updates := recordingTestModel()
-		path := filepath.Join(t.TempDir(), "capture")
-		if err := m.RecordingStart(path); err != nil {
-			t.Fatal(err)
-		}
-		m.HandleRX([]byte("1\n"))
-		if partial {
-			m.HandleRX([]byte("2"))
-		} else {
-			m.rxMu.Lock()
-			m.rxPending++
-			m.rxMu.Unlock()
-		}
-		m.RecordingStop()
-		waitRecording(t, updates, func() bool { return m.recording.closing == nil })
-		r, err := recording.Open(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for err == nil {
-			_, err = r.Next()
-		}
-		r.Close()
-		if !errors.Is(err, recording.ErrIncomplete) {
-			t.Fatalf("partial=%v: %v", partial, err)
-		}
+func TestRecordingStopMarksDiscardedTail(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		partial bool
+	}{{"pending RX", false}, {"partial line", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, updates := recordingTestModel()
+			path := filepath.Join(t.TempDir(), "capture")
+			if err := m.RecordingStart(path); err != nil {
+				t.Fatal(err)
+			}
+			m.HandleRX([]byte("1\n"))
+			if tc.partial {
+				m.HandleRX([]byte("2"))
+			} else {
+				m.rxMu.Lock()
+				m.rxPending++
+				m.rxMu.Unlock()
+			}
+			m.RecordingStop()
+			waitRecording(t, updates, func() bool { return m.recording.closing == nil })
+			if !strings.Contains(m.RecordingMessage(), "截断") {
+				t.Fatal(m.RecordingMessage())
+			}
+			r, err := recording.Open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Close()
+			s, err := r.Next()
+			if err != nil || len(s.Values) != 1 || s.Values[0] == nil || *s.Values[0] != 1 {
+				t.Fatalf("sample=%+v error=%v", s, err)
+			}
+			if _, err = r.Next(); !errors.Is(err, io.EOF) {
+				t.Fatalf("expected EOF, got %v", err)
+			}
+			if !r.Truncated || r.TruncationReason == "" {
+				t.Fatalf("truncated=%v reason=%q", r.Truncated, r.TruncationReason)
+			}
+		})
 	}
 }

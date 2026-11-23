@@ -1,0 +1,112 @@
+=== RUN   TestProbe_DelimiterOptionMatrix
+    zz_probe2_test.go:32: option="," decoded delimiter=","
+    zz_probe2_test.go:34: after RX delimiter=","
+    zz_probe2_test.go:36: samples=1
+    zz_probe2_test.go:32: option=" " decoded delimiter=" "
+    zz_probe2_test.go:34: after RX delimiter=" "
+    zz_probe2_test.go:36: samples=1
+    zz_probe2_test.go:32: option="\\t" decoded delimiter=","
+    zz_probe2_test.go:34: after RX delimiter="\\t"
+    zz_probe2_test.go:36: samples=1
+    zz_probe2_test.go:32: option=";" decoded delimiter=";"
+    zz_probe2_test.go:34: after RX delimiter=";"
+    zz_probe2_test.go:36: samples=1
+    zz_probe2_test.go:32: option="自定义" decoded delimiter="#"
+    zz_probe2_test.go:34: after RX delimiter="自定义"
+    zz_probe2_test.go:36: samples=0
+    zz_probe2_test.go:38: BUG: delimiter option "自定义" (separator "#") parsed 0 samples, want 1
+--- FAIL: TestProbe_DelimiterOptionMatrix (0.02s)
+=== RUN   TestProbe_HexReadSegmentation
+    zz_probe2_test.go:52: HEX 模式下两次读取后文本(行数=2): "6C 69 6E 65 31 0A 6C 69 6E 65 32 0A\n6C 69 6E 65 33 0A\n"
+--- PASS: TestProbe_HexReadSegmentation (0.00s)
+=== RUN   TestProbe_DoubleOpenWhileOpening
+    zz_probe2_test.go:66: second Open on a connected session returned serial: illegal state transition: cannot open COM1 from Connected
+    zz_probe2_test.go:69: Open 次数=1（每次成功 Open 都会重新打开端口，旧端口是否被关闭取决于 Session）
+--- FAIL: TestProbe_DoubleOpenWhileOpening (0.01s)
+=== RUN   TestProbe_DisconnectKeepsStatusMessage
+    zz_probe2_test.go:86: 断线后 State=Error LastError="serial: COM1 disconnected: serial: port is closed" Status="连接出错"
+--- PASS: TestProbe_DisconnectKeepsStatusMessage (0.01s)
+=== RUN   TestProbe_ChartFixedRangeInvalidIsSilent
+    zz_probe3_test.go:26: BUG-CANDIDATE: 固定范围输入非法时没有任何提示（StatusMessage 为空），图上仍是旧范围
+--- PASS: TestProbe_ChartFixedRangeInvalidIsSilent (0.00s)
+=== RUN   TestProbe_ChartWindowInvalidIsSilent
+    zz_probe3_test.go:38: ChartWindow="abc" -> Window=2000, StatusMessage=""
+    zz_probe3_test.go:40: BUG-CANDIDATE: 数据点数量输入非法（abc/0/负数）时静默忽略，无任何提示
+--- PASS: TestProbe_ChartWindowInvalidIsSilent (0.00s)
+=== RUN   TestProbe_ApplyChartSettingsClearsLiveData
+    zz_probe3_test.go:52: BUG-CANDIDATE: 仅修改“数据点数量”并应用会清空已有曲线（samples 1 -> 0，SetWindow 重建环形缓冲）
+--- PASS: TestProbe_ApplyChartSettingsClearsLiveData (0.00s)
+=== RUN   TestProbe_ChannelRenameAfterApply
+--- PASS: TestProbe_ChannelRenameAfterApply (0.00s)
+=== RUN   TestProbe_BaudCustomEmpty
+    zz_probe3_test.go:78: 自定义波特率校验: 波特率无效: 115200.5
+--- PASS: TestProbe_BaudCustomEmpty (0.00s)
+=== RUN   TestProbe_TerminalCapacity
+--- PASS: TestProbe_TerminalCapacity (0.03s)
+=== RUN   TestProbe_LayoutAtRealDPI
+    zz_probe4_test.go:40: 测过的预算 1120x760: 发送按钮 y=702.3 h=32.7, 距底 25.0 px
+    zz_probe4_test.go:40: 175% DPI 的实际客户区 1013x758: 发送按钮 y=700.3 h=32.7, 距底 25.0 px
+    zz_probe4_test.go:52: 1120x760: 侧栏 "实时流量" 存在=true rect={X:25 Y:715.8754 W:40 H:13.334961} bottom=729.2
+    zz_probe4_test.go:52: 1120x760: 侧栏 "重置统计" 存在=true rect={X:17 Y:750.2104 W:200 H:9.789612} bottom=760.0
+    zz_probe4_test.go:54: BUG: 1120x760 虚拟设备端口下 "重置统计" 高度只有 9.8 px（正常 32.7），按钮被窗口底部裁切
+    zz_probe4_test.go:52: 1013x758: 侧栏 "实时流量" 存在=true rect={X:25 Y:715.8754 W:40 H:13.334961} bottom=729.2
+    zz_probe4_test.go:52: 1013x758: 侧栏 "重置统计" 存在=true rect={X:17 Y:750.2104 W:200 H:7.789612} bottom=758.0
+    zz_probe4_test.go:54: BUG: 1013x758 虚拟设备端口下 "重置统计" 高度只有 7.8 px（正常 32.7），按钮被窗口底部裁切
+--- FAIL: TestProbe_LayoutAtRealDPI (0.04s)
+=== RUN   TestProbe_AllTabsRender
+--- PASS: TestProbe_AllTabsRender (0.21s)
+=== RUN   TestProbe_ChartFormatControlIsDead
+    zz_probe4_test.go:97: ChartFormat="JSON" 但解码结果与 CSV 完全相同：该下拉框在代码中没有任何读取点
+--- PASS: TestProbe_ChartFormatControlIsDead (0.00s)
+=== RUN   TestProbe_BadHexSendHasNoUserFeedback
+    zz_probe5_test.go:28: BUG: 非法 HEX 发送失败后界面无任何提示（LastError="serial: hex payload has a non-hex character: 'G' at position 0"，StatusMessage=""）
+    zz_probe5_test.go:33: 失败输入仍被写入发送历史: [GG AT AT+VERSION HELLO]
+--- FAIL: TestProbe_BadHexSendHasNoUserFeedback (0.01s)
+=== RUN   TestProbe_FileSendMissingFileHasNoFeedback
+    zz_probe5_test.go:52: 文件发送错误 LastError="open Z:/no/such/file.bin: The system cannot find the path specified." StatusMessage="" 界面可见=false
+    zz_probe5_test.go:54: BUG: 文件发送失败只在 LastError 里，界面不显示
+--- FAIL: TestProbe_FileSendMissingFileHasNoFeedback (0.01s)
+=== RUN   TestProbe_ScopeApplyInvalidFeedback
+    zz_probe5_test.go:65: 示波器窗口=0 提示: "时间窗口须在 0.001–3600 秒之间"
+--- PASS: TestProbe_ScopeApplyInvalidFeedback (0.00s)
+=== RUN   TestProbe_CustomDelimiterSurvivesNextRX
+    zz_probe_test.go:67: BUG: after one RX the decoder delimiter is "自定义", not "#"
+    zz_probe_test.go:70: BUG: chart samples = 0 after one custom-delimited line, want 1
+--- FAIL: TestProbe_CustomDelimiterSurvivesNextRX (0.00s)
+=== RUN   TestProbe_TabDelimiterSurvivesNextRX
+--- PASS: TestProbe_TabDelimiterSurvivesNextRX (0.00s)
+=== RUN   TestProbe_TimestampUsesArrivalTime
+    zz_probe_test.go:99: BUG: terminal stamped "14:04:51.237 hello", arrival was "14:04:46.237"
+--- FAIL: TestProbe_TimestampUsesArrivalTime (0.00s)
+=== RUN   TestProbe_HexSendHonoursNewlineToggle
+    zz_probe_test.go:117: HEX + 添加换行(CRLF) 实际写入: "AB"
+    zz_probe_test.go:119: BUG-CANDIDATE: HEX 模式忽略 SendNewline，界面“添加换行”在 HEX 下无效果（实际写入 "AB"）
+--- PASS: TestProbe_HexSendHonoursNewlineToggle (0.06s)
+=== RUN   TestProbe_TimedSendShortInterval
+    zz_probe_test.go:142: BUG: 300 ms at a 1 ms interval wrote 0 packets
+--- FAIL: TestProbe_TimedSendShortInterval (0.31s)
+=== RUN   TestProbe_FileSendFailureIsSilent
+    zz_probe_test.go:171: BUG: file send aborted on a write error, LastError empty, FileSentBytes=0/1024
+--- FAIL: TestProbe_FileSendFailureIsSilent (0.02s)
+=== RUN   TestProbe_ImportConfigValidation
+    zz_probe_test.go:188: 导入后 SendNewline="LF"（视图“添加换行”勾选框 = (SendNewline==CRLF) = false，但 Send() 仍追加 LF）
+--- PASS: TestProbe_ImportConfigValidation (0.00s)
+FAIL
+FAIL	github.com/servi/SerialPortTool/internal/app	0.820s
+testing: warning: no tests to run
+PASS
+ok  	github.com/servi/SerialPortTool/internal/recording	0.035s [no tests to run]
+=== RUN   TestProbe_RXBufferOverflowSemantics
+--- PASS: TestProbe_RXBufferOverflowSemantics (0.00s)
+=== RUN   TestProbe_ParseHexRules
+--- PASS: TestProbe_ParseHexRules (0.00s)
+=== RUN   TestProbe_SplitPacketsCoverage
+--- PASS: TestProbe_SplitPacketsCoverage (0.00s)
+=== RUN   TestProbe_SendWhileOpening
+--- PASS: TestProbe_SendWhileOpening (0.00s)
+PASS
+ok  	github.com/servi/SerialPortTool/internal/serial	0.044s
+testing: warning: no tests to run
+PASS
+ok  	github.com/servi/SerialPortTool/internal/uikit	0.048s [no tests to run]
+FAIL

@@ -2,12 +2,14 @@ package app
 
 import (
 	"encoding/json"
+	"errors"
 )
 
 // AppConfig represents persisted application preferences and serial configuration.
 type AppConfig struct {
 	Port              string                   `json:"port"`
 	BaudRate          string                   `json:"baud_rate"`
+	CustomBaud        string                   `json:"custom_baud,omitempty"`
 	DataBits          string                   `json:"data_bits"`
 	Parity            string                   `json:"parity"`
 	StopBits          string                   `json:"stop_bits"`
@@ -21,6 +23,7 @@ type AppConfig struct {
 	TimedIntervalMs   float64                  `json:"timed_interval_ms"`
 	SendHistory       []string                 `json:"send_history"`
 	ChartDelimiter    string                   `json:"chart_delimiter"`
+	CustomDelimiter   string                   `json:"custom_delimiter,omitempty"`
 	ChartWindow       string                   `json:"chart_window"`
 	TelemetryMetadata *TelemetryMetadataConfig `json:"telemetry_metadata,omitempty"`
 }
@@ -54,7 +57,12 @@ func SerializeConfig(cfg AppConfig) ([]byte, error) {
 
 // DeserializeConfig parses config from JSON.
 func DeserializeConfig(data []byte) (AppConfig, error) {
-	var cfg AppConfig
-	err := json.Unmarshal(data, &cfg)
-	return cfg, err
+	var cfg *AppConfig
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return AppConfig{}, err
+	}
+	if cfg == nil {
+		return AppConfig{}, errors.New("配置文件必须是 JSON 对象")
+	}
+	return *cfg, nil
 }

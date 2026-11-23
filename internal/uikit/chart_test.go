@@ -2,6 +2,7 @@ package uikit
 
 import (
 	"math"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -259,32 +260,25 @@ func TestChartChannelRename(t *testing.T) {
 }
 
 func TestChartResizeWithSmoothing(t *testing.T) {
-	c := NewChart(2, 3)
-	c.Push(1, 2)
-	c.Push(3, 4)
+	c := NewChart(1, 3)
+	for i := 1; i <= 5; i++ {
+		c.Push(float64(i))
+	}
 	c.SetSmooth(true)
 	c.SetSmoothWindow(10)
+	c.SetLive(false)
+	c.SetWindow(2)
 	c.SetWindow(8)
-	if c.Samples() != 0 {
-		t.Fatalf("resized chart retained %d samples", c.Samples())
-	}
-	for i := range 12 {
-		c.Push(float64(i), float64(i*2))
-	}
 	tt := chartTester(c, 900, 600)
 	tt.Frame()
-	if !tt.HasText("Live plot") || c.laid != 8 {
-		t.Fatalf("resized chart did not render its eight samples: laid=%d", c.laid)
+	if c.Samples() != 5 || c.Live() || c.laid != 2 || c.ys[0][0] != 4.5 || c.ys[0][1] != 4.5 {
+		t.Fatalf("resize should retain and smooth 4 and 5 without resuming: samples=%d live=%t plotted=%v", c.Samples(), c.Live(), c.ys[0][:c.laid])
 	}
-	if got := c.ys[0][0]; got != 6.5 {
-		t.Errorf("smoothed first sample = %v, want 6.5", got)
-	}
-	c.SetWindow(2)
-	c.Push(7, 8)
-	c.Push(9, 10)
+	c.SetSmooth(false)
+	c.Push(6)
 	tt.Frame()
-	if got := c.ys[0][0]; got != 8 {
-		t.Errorf("smoothed sample after shrinking = %v, want 8", got)
+	if got := c.ys[0][:c.laid]; !slices.Equal(got, []float32{4, 5, 6}) {
+		t.Fatalf("plot contains %v, want [4 5 6]", got)
 	}
 }
 

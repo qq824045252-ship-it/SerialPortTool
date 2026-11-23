@@ -109,7 +109,8 @@ type Chart struct {
 
 	// samples is how many samples have been pushed in total, past the
 	// window as much as within it.
-	samples int
+	samples  int
+	retained int
 
 	// xs and ys[k] are the window laid out as plot fractions — x from 0
 	// to 1 across the window, y through the current scale — which is
@@ -271,6 +272,7 @@ func (c *Chart) Push(values ...float64) {
 		c.data[k][c.head] = v
 	}
 	c.head = (c.head + 1) % c.window
+	c.retained = min(c.retained+1, c.window)
 	if c.samples < math.MaxInt {
 		c.samples++
 	}
@@ -287,26 +289,24 @@ func (c *Chart) Samples() int { return c.samples }
 // Window returns the rolling window size.
 func (c *Chart) Window() int { return c.window }
 
-// SetWindow changes the rolling window capacity.
+// SetWindow changes the rolling window capacity and keeps the newest samples.
 func (c *Chart) SetWindow(n int) {
 	if n <= 0 || n == c.window {
 		return
 	}
-	newData := make([][]float32, len(c.channels))
-	for k := range c.channels {
-		newData[k] = make([]float32, n)
+	kept := min(c.retained, n)
+	first := (c.head - kept + c.window) % c.window
+	tail := min(kept, c.window-first)
+	for k, old := range c.data {
+		row := make([]float32, n)
+		copy(row, old[first:first+tail])
+		copy(row[tail:kept], old[:kept-tail])
+		c.data[k] = row
 		c.ys[k] = make([]float32, n)
-		for i := range newData[k] {
-			newData[k][i] = float32(math.NaN())
-		}
 	}
-	c.data = newData
 	c.window = n
 	c.xs = make([]float32, n)
-	c.head = 0
-	c.laid = 0
-	c.samples = 0
-	c.live = false
+	c.head, c.retained = kept%n, kept
 	c.dirty = true
 }
 
@@ -319,7 +319,7 @@ func (c *Chart) Clear() {
 	}
 	c.head = 0
 	c.laid = 0
-	c.samples = 0
+	c.samples, c.retained = 0, 0
 	c.live = false
 	c.dirty = true
 }
@@ -499,17 +499,8 @@ func (c *Chart) sync() {
 	}
 	c.dirty = false
 
-	// The newest sample was written at head-1 and the oldest one still in
-	// the window is laid samples before it, so the ring position the
-	// window starts at is head-laid taken modulo the window. Laid, not
-	// the lifetime sample count: after the first window the two differ by
-	// an unbounded amount, and head-samples can then be many windows
-	// negative, which one wrap-around does not bring back into range.
-	c.laid = c.samples
-	if c.laid > c.window {
-		c.laid = c.window
-	}
-	first := ((c.head-c.laid)%c.window + c.window) % c.window
+	c.laid = c.retained
+	first := (c.head - c.laid + c.window) % c.window
 
 	n := c.laid
 	if n == 0 {

@@ -58,6 +58,9 @@ func TestRoundTripReplayAndSelection(t *testing.T) {
 	if _, err = r.Next(); err != io.EOF {
 		t.Fatal(err)
 	}
+	if r.Truncated || r.TruncationReason != "" {
+		t.Fatalf("unexpected truncation: Truncated = %t, TruncationReason = %q", r.Truncated, r.TruncationReason)
+	}
 	if err = r.Select(7, 9); err != nil {
 		t.Fatal(err)
 	}
@@ -84,6 +87,44 @@ func TestRoundTripReplayAndSelection(t *testing.T) {
 		t.Fatal(s, err)
 	}
 }
+
+func TestRoundTripTruncatedRecording(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "capture.sptrec")
+	w, err := Start(p, Metadata{Channels: []Channel{{Name: "x"}}, TimeBase: "host"}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	v := 1.0
+	if err = w.Append(Sample{Time: at, Values: []*float64{&v}}); err != nil {
+		t.Fatal(err)
+	}
+	w.MarkTruncated("partial line discarded")
+	if err = w.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	r, err := Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	s, err := r.Next()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.Time.Equal(at) || len(s.Values) != 1 || s.Values[0] == nil || *s.Values[0] != v {
+		t.Fatalf("unexpected sample: %+v", s)
+	}
+	if _, err = r.Next(); err != io.EOF {
+		t.Fatalf("Next() error = %v, want io.EOF", err)
+	}
+	if !r.Truncated || r.TruncationReason != "partial line discarded" {
+		t.Fatalf("unexpected truncation: Truncated = %t, TruncationReason = %q", r.Truncated, r.TruncationReason)
+	}
+}
+
 func TestIncompleteCorruptAndVersion(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "capture")

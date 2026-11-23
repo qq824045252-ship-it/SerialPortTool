@@ -3,6 +3,7 @@ package serial
 import (
 	"errors"
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -101,6 +102,11 @@ func (b *RealBackend) Ports() ([]PortInfo, error) {
 		return nil, fmt.Errorf("serial: enumerate ports: %w", err)
 	}
 	return portInfos(details), nil
+}
+
+// SupportsFlowControl reports whether the driver's applier can program the mode.
+func (b *RealBackend) SupportsFlowControl(_ string, flow FlowControl) bool {
+	return b.flowApplier().Supports(flow)
 }
 
 // Open connects to the port named by the settings.
@@ -277,7 +283,7 @@ func (unavailableFlowControl) Apply(_ driver.Port, f FlowControl) error {
 // invalid Mode.
 func toDriverMode(s Settings) *driver.Mode {
 	return &driver.Mode{
-		BaudRate: effectiveBaudRate(s.BaudRate),
+		BaudRate: s.EffectiveBaudRate(),
 		DataBits: int(s.DataBits),
 		Parity:   toDriverParity(s.Parity),
 		StopBits: toDriverStopBits(s.StopBits),
@@ -290,7 +296,7 @@ func toDriverMode(s Settings) *driver.Mode {
 	}
 }
 
-// effectiveBaudRate resolves Settings.BaudRate onto a rate the driver can
+// EffectiveBaudRate resolves Settings.BaudRate onto a rate the driver can
 // actually program.
 //
 // Validate accepts -1 as "ask the driver for its default". That has no direct
@@ -304,11 +310,11 @@ func toDriverMode(s Settings) *driver.Mode {
 //
 // Settings() still reports the settings as asked for; this only decides what
 // the wire is configured to.
-func effectiveBaudRate(baud int) int {
-	if baud < 0 {
+func (s Settings) EffectiveBaudRate() int {
+	if s.BaudRate < 0 {
 		return 9600
 	}
-	return baud
+	return s.BaudRate
 }
 
 // toDriverParity maps our parity onto the driver's. Our contract has no
@@ -486,9 +492,14 @@ type realPort struct {
 }
 
 // Settings returns the settings the connection was opened with, including a
-// BaudRate of -1 if that is what was asked for. See effectiveBaudRate for what
+// BaudRate of -1 if that is what was asked for. See EffectiveBaudRate for what
 // the hardware was actually set to.
 func (p *realPort) Settings() Settings { return p.settings }
+
+// InitialModemLines reports the startup line state configured by the Windows driver.
+func (p *realPort) InitialModemLines() (bool, bool) {
+	return runtime.GOOS == "windows", runtime.GOOS == "windows"
+}
 
 // Read fills p with received bytes, returning (0, nil) when the read bound
 // passes with nothing received.

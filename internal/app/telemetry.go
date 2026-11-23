@@ -12,15 +12,19 @@ import (
 // TelemetryDecoder buffers streaming serial text and extracts multi-channel
 // numerical samples from line-oriented protocols (CSV, key-value, JSON).
 type TelemetryDecoder struct {
-	buf       string
-	Delimiter string
-	metadata  *TelemetryMetadataConfig
+	buf              string
+	skipUntilNewline bool
+	Delimiter        string
+	metadata         *TelemetryMetadataConfig
 }
 
 // NewTelemetryDecoder creates a decoder with the specified delimiter (defaults to ",").
 func NewTelemetryDecoder(delimiter string) *TelemetryDecoder {
-	if delimiter == "" {
+	switch delimiter {
+	case "":
 		delimiter = ","
+	case "\\t":
+		delimiter = "\t"
 	}
 	return &TelemetryDecoder{
 		Delimiter: delimiter,
@@ -42,6 +46,14 @@ func (td *TelemetryDecoder) Feed(chunk string) []TelemetryPacket {
 
 // feedChecked reports discarded nonempty lines and buffer overflow.
 func (td *TelemetryDecoder) feedChecked(chunk string) ([]TelemetryPacket, bool) {
+	if td.skipUntilNewline {
+		end := strings.IndexByte(chunk, '\n')
+		if end < 0 {
+			return nil, false
+		}
+		td.skipUntilNewline = false
+		chunk = chunk[end+1:]
+	}
 	td.buf += chunk
 	var packets []TelemetryPacket
 	discarded := false
@@ -80,6 +92,12 @@ func (td *TelemetryDecoder) feedChecked(chunk string) ([]TelemetryPacket, bool) 
 // Reset clears any buffered partial line.
 func (td *TelemetryDecoder) Reset() {
 	td.buf = ""
+	td.skipUntilNewline = false
+}
+
+func (td *TelemetryDecoder) discardPartialLine() {
+	td.buf = ""
+	td.skipUntilNewline = true
 }
 
 func (td *TelemetryDecoder) parseLine(line string) (TelemetryPacket, bool) {
@@ -97,11 +115,7 @@ func (td *TelemetryDecoder) parseLine(line string) (TelemetryPacket, bool) {
 	}
 
 	// 2. Delimiter separated values (e.g. CSV or key:value pairs)
-	delim := td.Delimiter
-	if delim == "\\t" {
-		delim = "\t"
-	}
-	parts := strings.Split(trimmed, delim)
+	parts := strings.Split(trimmed, td.Delimiter)
 	values := make([]float64, len(parts))
 	names := make([]string, len(parts))
 	valid := false

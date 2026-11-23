@@ -59,6 +59,9 @@ func TestRecordingDecodedSamplesAndReplay(t *testing.T) {
 	if _, err = reader.Next(); !errors.Is(err, io.EOF) {
 		t.Fatal(err)
 	}
+	if reader.Truncated {
+		t.Fatalf("clean stop marked truncated: %q", reader.TruncationReason)
+	}
 	var got []recording.Sample
 	if err = m.ReplayRecording(path, func(_ recording.Metadata, s recording.Sample) { got = append(got, s) }); err != nil {
 		t.Fatal(err)

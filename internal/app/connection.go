@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -12,32 +13,58 @@ import (
 // RefreshPorts enumerates available serial devices.
 func (m *Model) RefreshPorts() {
 	ports, err := m.Backend.Ports()
+	m.applyPorts(ports, err, false)
+}
+
+func (m *Model) refreshPortsFromUI() {
+	m.refreshingPorts = true
+	selected := m.SelectedPort
+	m.StatusMessage, m.StatusIsError = "", false
+	go func() {
+		ports, err := m.Backend.Ports()
+		m.Updater(func() {
+			m.refreshingPorts = false
+			m.applyPorts(ports, err, m.SelectedPort != selected)
+		})
+	}()
+}
+
+func (m *Model) applyPorts(ports []serial.PortInfo, err error, preserveSelection bool) {
 	if err != nil {
-		m.LastError = err.Error()
-		return
+		m.setActionResult("刷新串口列表", err)
+		if ports == nil {
+			return
+		}
 	}
 	m.Ports = ports
-	names := make([]string, 0, len(ports))
-	for _, p := range ports {
-		names = append(names, p.Name)
+	m.PortNames = make([]string, 0, len(ports))
+	for _, port := range ports {
+		m.PortNames = append(m.PortNames, port.Name)
 	}
-	m.PortNames = names
-
-	// Ensure selected port is valid
-	found := false
-	for _, name := range names {
+	if m.connectionFormLocked() {
+		m.SelectedPort = m.Session.Settings().Port
+	}
+	for _, name := range m.PortNames {
 		if name == m.SelectedPort {
-			found = true
-			break
+			return
 		}
 	}
-	if !found {
-		if len(names) > 0 {
-			m.SelectedPort = names[0]
-		} else {
-			m.SelectedPort = serial.VirtualIOTPortName
-			m.PortNames = []string{serial.VirtualIOTPortName}
-		}
+	if (preserveSelection || m.connectionFormLocked()) && m.SelectedPort != "" {
+		m.PortNames = append(m.PortNames, m.SelectedPort)
+		return
+	}
+	if len(m.PortNames) == 0 {
+		m.PortNames = []string{serial.VirtualIOTPortName}
+	}
+	m.SelectedPort = m.PortNames[0]
+}
+
+func (m *Model) connectionFormLocked() bool {
+	switch m.Session.State() {
+	case serial.StateConnected, serial.StateOpening, serial.StateClosing:
+		return true
+	default:
+		return false
 	}
 }
 
@@ -73,26 +100,39 @@ func (m *Model) BuildSettings() (serial.Settings, error) {
 		parity = serial.ParityNone
 	}
 
-	var flow serial.FlowControl
-	switch m.SelectedFlow {
-	case "RTS/CTS":
-		flow = serial.FlowRTSCTS
-	case "XON/XOFF":
-		flow = serial.FlowXonXoff
-	default:
-		flow = serial.FlowNone
+	if !m.supportsFlowControl(m.SelectedPort, m.SelectedFlow) {
+		return serial.Settings{}, serial.ErrFlowControlUnsupported
 	}
-
 	s := serial.Settings{
 		Port:        m.SelectedPort,
 		BaudRate:    baud,
 		DataBits:    serial.DataBits(dataBits),
 		Parity:      parity,
 		StopBits:    serial.StopBits(stopBits),
-		FlowControl: flow,
+		FlowControl: flowControl(m.SelectedFlow),
 	}
 
 	return s, s.Validate()
+}
+
+func flowControl(value string) serial.FlowControl {
+	switch value {
+	case "RTS/CTS":
+		return serial.FlowRTSCTS
+	case "XON/XOFF":
+		return serial.FlowXonXoff
+	default:
+		return serial.FlowNone
+	}
+}
+
+func (m *Model) supportsFlowControl(port, value string) bool {
+	if backend, ok := m.Backend.(interface {
+		SupportsFlowControl(string, serial.FlowControl) bool
+	}); ok {
+		return backend.SupportsFlowControl(port, flowControl(value))
+	}
+	return true
 }
 
 // CurrentState returns the active state of the serial session.
@@ -127,14 +167,11 @@ func streamingInterval(rateStr string) time.Duration {
 	}
 }
 
-// streamingRateOptions includes a manually entered virtual-device rate.
-func (m *Model) streamingRateOptions() []string {
-	for _, option := range StreamingRateOptions {
-		if option == m.SelectedRate {
-			return StreamingRateOptions
-		}
+func optionsWithCurrent(options []string, current string) []string {
+	if current == "" || slices.Contains(options, current) {
+		return options
 	}
-	return append(append([]string(nil), StreamingRateOptions...), m.SelectedRate)
+	return append(slices.Clone(options), current)
 }
 
 // SetStreamingRate records the selected sampling rate and applies it to the
@@ -225,28 +262,40 @@ func (m *Model) applyStreamingRate(rateStr string) {
 // Open initiates connection to the selected serial port.
 func (m *Model) Open() error {
 	s, err := m.BuildSettings()
-	if err != nil {
-		m.LastError = err.Error()
-		m.StatusMessage = err.Error()
-		m.StatusIsError = true
-		return err
+	if err == nil {
+		if !m.connectionFormLocked() {
+			m.cancelSends()
+			if m.Session.Generation() != 0 {
+				m.RecordingStop()
+			}
+		}
+		err = m.Session.Open(s)
 	}
-	m.LastError = ""
-	return m.Session.Open(s)
+	if err != nil {
+		m.setActionResult("打开串口", err)
+	}
+	return err
 }
 
 // Close closes the active serial session and cancels timed tasks.
 func (m *Model) Close() error {
-	m.SetTimedSend(false)
-	m.CancelFileSend()
+	m.cancelSends()
 	return m.Session.Close()
+}
+
+func (m *Model) cancelSends() {
+	m.SetTimedSend(false)
+	m.cancelManualSend()
+	m.cancelFileSend(true)
 }
 
 // ToggleConnection opens or closes the port depending on current state.
 func (m *Model) ToggleConnection() {
 	st := m.Session.State()
 	if st == serial.StateConnected || st == serial.StateOpening {
-		_ = m.Close()
+		if err := m.Close(); err != nil {
+			m.setActionResult("断开串口", err)
+		}
 	} else {
 		_ = m.Open()
 	}

@@ -20,24 +20,28 @@ type recordingState struct {
 	closing                                 *recordingRun
 	replay                                  *replayRun
 	replayDisplay                           bool
+	liveScopeTiming, liveScopeRate          string
+	liveScopeInterval                       time.Duration
+	liveScopeVirtual                        bool
 	seekIndex, selectionStart, selectionEnd string
 	replayPaused                            bool
 	replayGeneration                        uint64
 	failure                                 error
 }
 type recordingRun struct {
-	queue         chan recording.Sample
-	path          string
-	done          chan struct{}
-	result        error
-	names         map[string]int
-	channels      []recording.Channel
-	metadata      recording.Metadata
-	closed        bool
-	failure       error
-	sequence      *SequenceTracker
-	lastTimestamp float64
-	hasTimestamp  bool
+	queue           chan recording.Sample
+	path            string
+	done            chan struct{}
+	result          error
+	names           map[string]int
+	channels        []recording.Channel
+	metadata        recording.Metadata
+	closed          bool
+	failure         error
+	truncatedReason string
+	sequence        *SequenceTracker
+	lastTimestamp   float64
+	hasTimestamp    bool
 }
 type replayCommand struct {
 	kind       string
@@ -51,6 +55,7 @@ type replayRun struct {
 	once       sync.Once
 	mu         sync.Mutex
 	finished   bool
+	delivered  bool // UI thread only
 	ctx        context.Context
 	cancelScan context.CancelFunc
 }
@@ -76,12 +81,15 @@ func (m *Model) RecordingStart(path string) error {
 	device, _ := json.Marshal(struct {
 		Port string `json:"port"`
 	}{m.SelectedPort})
-	r := &recordingRun{path: path, done: make(chan struct{}), queue: make(chan recording.Sample, 1024), names: map[string]int{}, metadata: recording.Metadata{TimeBase: "host receive time; packets in the same read share a timestamp", Settings: settings, Device: device}}
+	r := &recordingRun{path: path, done: make(chan struct{}), queue: make(chan recording.Sample, 1024), names: map[string]int{}, metadata: recording.Metadata{TimeBase: "host receive time; batched packet times are estimated between reads when available", Settings: settings, Device: device}}
 	if config := m.Decoder.metadata; config != nil && config.SequenceField != "" {
 		r.sequence, _ = NewSequenceTracker(config.SequenceBits)
 	}
 	m.recording.Path = path
 	m.recording.failure = nil
+	if len(m.Decoder.buf) > 0 {
+		m.Decoder.discardPartialLine()
+	}
 	m.recording.active = r
 	m.recording.Message = "等待第一个已解码样本"
 	return nil
@@ -194,9 +202,12 @@ func (m *Model) RecordingStop() {
 	m.rxMu.Lock()
 	pending := m.rxPending
 	m.rxMu.Unlock()
-	if pending > 0 || len(m.Decoder.buf) > 0 {
-		m.recordingFail(r, fmt.Errorf("recording stopped with %d queued RX callbacks and %d partial telemetry bytes", pending, len(m.Decoder.buf)))
-		return
+	partial := len(m.Decoder.buf)
+	if pending > 0 || partial > 0 {
+		r.truncatedReason = fmt.Sprintf("%d queued RX callbacks and %d partial telemetry bytes discarded at stop", pending, partial)
+		if partial > 0 {
+			m.Decoder.discardPartialLine()
+		}
 	}
 	m.recording.active = nil
 	m.Session.UnblockPause()
@@ -228,6 +239,9 @@ func (m *Model) recordingWriter(r *recordingRun) {
 		if err != nil {
 			err = w.Abort(err)
 		} else {
+			if r.truncatedReason != "" {
+				w.MarkTruncated(r.truncatedReason)
+			}
 			err = w.Close()
 		}
 	}
@@ -251,7 +265,11 @@ func (m *Model) recordingWriter(r *recordingRun) {
 		if err != nil {
 			m.recording.Message = "录制错误: " + err.Error()
 		} else if m.recording.Message == "正在保存录制" {
-			m.recording.Message = "录制已保存"
+			if r.truncatedReason != "" {
+				m.recording.Message = "录制已保存（末尾数据已截断）"
+			} else {
+				m.recording.Message = "录制已保存"
+			}
 		}
 	})
 }
@@ -291,12 +309,19 @@ func (m *Model) ReplayRecording(path string, consume func(recording.Metadata, re
 	m.recording.replayPaused = false
 	m.recording.replayGeneration++
 	m.recording.replay = r
+	if !m.recording.replayDisplay {
+		m.recording.liveScopeTiming, m.recording.liveScopeRate = m.ScopeTiming, m.ScopeRate
+		m.recording.liveScopeInterval = m.Scope.Interval()
+		m.recording.liveScopeVirtual = m.Scope.virtualTiming
+	}
 	m.recording.replayDisplay = true
 	m.ScopeReset()
 	_ = m.Scope.SetTiming(time.Time{}, 0)
 	m.ScopeTiming = "接收时间"
 	m.Chart.Clear()
-	m.Decoder.Reset()
+	if len(m.Decoder.buf) > 0 {
+		m.Decoder.discardPartialLine()
+	}
 	m.recording.Message = "正在导入录制"
 	go m.replayWorker(r, path, m.recording.replayGeneration, consume)
 	return nil
@@ -427,6 +452,7 @@ func (m *Model) replayWorker(r *replayRun, path string, generation uint64, consu
 				valid := m.recording.replay == r && !m.recording.replayPaused && m.recording.replayGeneration == deliveryGeneration
 				if valid {
 					consume(metadata, sample)
+					r.delivered = true
 				}
 				ack <- valid
 			})
@@ -461,7 +487,11 @@ func (m *Model) replayWorker(r *replayRun, path string, generation uint64, consu
 			return
 		}
 		m.recording.replay = nil
+		m.Chart.SetLive(false)
 		switch {
+		case err != nil && !r.delivered && !errors.Is(err, io.EOF) && !errors.Is(err, recording.ErrSelectionEnd):
+			m.leaveReplayDisplay()
+			m.recording.Message = "回放错误: " + err.Error()
 		case pendingCommands > 0:
 			m.recording.Message = "回放错误: " + err.Error()
 		case errors.Is(err, io.EOF):
@@ -479,13 +509,27 @@ func (m *Model) ReplayStop() {
 		r.stop()
 		m.recording.Message = "回放已停止，文件未完全校验"
 	}
+	m.leaveReplayDisplay()
+}
+
+func (m *Model) leaveReplayDisplay() {
 	if m.recording.replayDisplay {
 		m.recording.replayDisplay = false
+		m.ScopeTiming, m.ScopeRate = m.recording.liveScopeTiming, m.recording.liveScopeRate
 		m.ScopeReset()
 		m.Chart.Clear()
-		m.Decoder.Reset()
+		m.resetChartChannelNames()
+		partial := m.Decoder.skipUntilNewline
 		if m.scopeVirtualLive() {
 			m.spectrumVirtualRate()
+		} else {
+			_ = m.Scope.SetTiming(time.Time{}, m.recording.liveScopeInterval)
+			m.Scope.virtualTiming = m.recording.liveScopeVirtual
+			m.arrival.reset()
+			m.rxLast = time.Time{}
+		}
+		if partial {
+			m.Decoder.discardPartialLine()
 		}
 	}
 }

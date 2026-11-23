@@ -64,6 +64,7 @@ type Model struct {
 	// Port form selections
 	Ports               []serial.PortInfo
 	PortNames           []string
+	refreshingPorts     bool
 	SelectedPort        string
 	SelectedBaud        string
 	CustomBaud          string
@@ -80,23 +81,25 @@ type Model struct {
 	rxPending int
 
 	// Connection & Modem state
-	State     serial.State
-	LastError string
-	Stats     serial.Stats
-	DTR       bool
-	RTS       bool
-	Paused    bool
+	State           serial.State
+	Stats           serial.Stats
+	modemGeneration uint64
+	DTR             bool
+	RTS             bool
+	Paused          bool
 
 	// Terminal options
-	HexMode       bool
-	ShowTimestamp bool
-	Autoscroll    bool
+	HexMode          bool
+	ShowTimestamp    bool
+	Autoscroll       bool
+	terminalLineOpen bool
 
 	// Send options
 	SendInput           string
 	SendFormat          string
 	SendNewline         string
 	SendHistory         []string
+	manualSendCancel    context.CancelFunc
 	TimedSendEnabled    bool
 	TimedSendIntervalMs float64
 	timedSendCancel     context.CancelFunc
@@ -110,13 +113,14 @@ type Model struct {
 	FileSentBytes  int
 	FileTotalBytes int
 	fileCancel     context.CancelFunc
+	fileRun        uint64
+	fileCancelling bool
 	fileMu         sync.Mutex
 
 	// Chart options & panel states
 	ChartDelimiter      string
 	CustomDelimiter     string
 	ChartWindow         string
-	ChartFormat         string
 	ChartYAxisMode      string // "自动缩放", "固定范围"
 	ChartYMin           string // default "0"
 	ChartYMax           string // default "100"
@@ -128,14 +132,17 @@ type Model struct {
 	ChartSmooth         bool   // default false
 	ChartSmoothWindow   string // default "10"
 	ChannelCustomNames  [20]string
+	chartCustomNames    [20]string
 	ChartSettingsOpen   bool
 	chartSettingsScroll ui.ScrollState
 	ChartPaused         bool
 
 	// UI Navigation
-	Tab           int
-	StatusMessage string
-	StatusIsError bool
+	Tab              int
+	StatusMessage    string
+	StatusIsError    bool
+	ConfigFileDialog func(export bool) (string, error)
+	configFileBusy   bool
 }
 
 // New creates a new application model with initialized controllers.
@@ -193,7 +200,6 @@ func New(backend serial.Backend, updater func(func())) *Model {
 		ChartDelimiter:      ",",
 		CustomDelimiter:     "",
 		ChartWindow:         "2000",
-		ChartFormat:         "CSV",
 		ChartYAxisMode:      "自动缩放",
 		ChartYMin:           "0",
 		ChartYMax:           "100",
@@ -212,23 +218,25 @@ func New(backend serial.Backend, updater func(func())) *Model {
 		m.ScopePlot.SetVisible(i, false)
 	}
 
-	session.OnStateChange(func(st serial.State) {
+	session.OnStateChangeWithGeneration(func(st serial.State, generation uint64) {
 		m.Updater(func() {
+			if generation != session.Generation() {
+				return
+			}
 			m.mu.Lock()
 			changed := m.State != st
 			m.State = st
 			if st == serial.StateConnected {
-				m.StatusMessage = fmt.Sprintf("已连接到 %s", m.SelectedPort)
-				m.StatusIsError = false
-			} else if st == serial.StateError {
-				m.StatusMessage = "连接出错"
-				m.StatusIsError = true
-			} else if st == serial.StateDisconnected {
-				m.StatusMessage = "已断开连接"
-				m.StatusIsError = false
+				m.StatusMessage, m.StatusIsError = "", false
+				m.initModemLines(generation)
 			}
 			m.mu.Unlock()
+			if st == serial.StateDisconnected || st == serial.StateError {
+				m.cancelSends()
+				m.Chart.SetLive(false)
+			}
 			if changed {
+				m.endTerminalLine()
 				m.ReplayStop()
 				if m.recording.active != nil && len(m.Decoder.buf) > 0 {
 					m.recordingFail(m.recording.active, fmt.Errorf("connection changed with partial telemetry"))
@@ -268,19 +276,41 @@ func New(backend serial.Backend, updater func(func())) *Model {
 		})
 	})
 
-	session.OnRX(func(data []byte) {
+	session.OnRXWithGap(func(data []byte, gap bool, last byte, generation uint64) {
 		received := time.Now()
 		m.rxMu.Lock()
 		m.rxPending++
 		m.rxMu.Unlock()
 		m.Updater(func() {
 			defer func() { m.rxMu.Lock(); m.rxPending--; m.rxMu.Unlock() }()
+			if generation != session.Generation() {
+				return
+			}
+			if gap {
+				m.endTerminalLine()
+				m.Decoder.Reset()
+				m.Decoder.skipUntilNewline = last != '\n'
+				if !m.recording.replayDisplay {
+					m.ResetTelemetryContinuity()
+					m.arrival.reset()
+					m.rxLast = time.Time{}
+				}
+			}
 			m.handleRXAt(data, received)
 		})
 	})
 
 	m.RefreshPorts()
 	return m
+}
+
+func (m *Model) setActionResult(action string, err error) {
+	m.StatusIsError = err != nil
+	if err != nil {
+		m.StatusMessage = action + "失败：" + err.Error()
+	} else {
+		m.StatusMessage = action + "成功"
+	}
 }
 
 // TrafficRates returns the live TX and RX byte rates for the traffic meter.

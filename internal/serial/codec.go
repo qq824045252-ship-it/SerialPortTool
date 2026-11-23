@@ -170,6 +170,32 @@ func EncodeASCII(s string, appendNewline bool) []byte {
 // the slice holding the result.
 func AppendNewline(b []byte) []byte { return append(b, NewlineBytes...) }
 
+// EncodeSend converts input to wire bytes and appends the requested line ending.
+func EncodeSend(hexMode bool, input, newline string) ([]byte, error) {
+	var data []byte
+	if hexMode && input != "" {
+		var err error
+		data, err = ParseHex(input)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		data = []byte(input)
+	}
+	switch newline {
+	case "CRLF":
+		data = AppendNewline(data)
+	case "LF":
+		data = append(data, '\n')
+	case "CR":
+		data = append(data, '\r')
+	}
+	if len(data) == 0 {
+		return nil, ErrEmptySend
+	}
+	return data, nil
+}
+
 // SplitPackets cuts data into chunks of at most size bytes for file sending.
 // A size of zero or less sends everything in one chunk, and empty data
 // yields no chunks at all. The chunks alias data, so the caller must not
