@@ -27,6 +27,7 @@ type recordingState struct {
 	replayPaused                            bool
 	replayGeneration                        uint64
 	failure                                 error
+	duckdbWarning                           string
 }
 type recordingRun struct {
 	queue           chan recording.Sample
@@ -87,6 +88,7 @@ func (m *Model) RecordingStart(path string) error {
 	}
 	m.recording.Path = path
 	m.recording.failure = nil
+	m.recording.duckdbWarning = ""
 	if len(m.Decoder.buf) > 0 {
 		m.Decoder.discardPartialLine()
 	}
@@ -225,16 +227,42 @@ func (m *Model) RecordingActive() bool    { return m.recording.active != nil }
 func (m *Model) recordingWriter(r *recordingRun) {
 	w, err := recording.Start(r.path, r.metadata, 1024)
 	created := err == nil
+	var sink *recording.DuckDBSink
+	mirrorOK := false
+	if created {
+		var mirrorErr error
+		sink, mirrorErr = recording.StartDuckDB(recording.DuckDBPath(r.path), r.metadata)
+		if mirrorErr != nil {
+			sink = nil
+			m.recordingWarning("DuckDB 镜像未启用，仅写入 JSONL: " + mirrorErr.Error())
+		} else {
+			mirrorOK = true
+		}
+	}
+	var mirrorIndex uint64
 	if err == nil {
 		for s := range r.queue {
 			if err = w.Append(s); err != nil {
 				break
 			}
+			if mirrorOK {
+				if mirrorErr := sink.Append(mirrorIndex, s); mirrorErr != nil {
+					mirrorOK = false
+					m.recordingWarning("DuckDB 镜像已停止，JSONL 继续: " + mirrorErr.Error())
+				}
+			}
+			mirrorIndex++
 		}
 		// failure is published before queue closure. On an append error the
 		// queue may still be open, so do not read it without that handoff.
 		if err == nil && r.failure != nil {
 			err = r.failure
+		}
+		if sink != nil {
+			summary := recording.DuckDBSummary{Truncated: r.truncatedReason != "", TruncationReason: r.truncatedReason, Aborted: err != nil}
+			if mirrorErr := sink.Close(summary); mirrorErr != nil && mirrorOK {
+				m.recordingWarning("DuckDB 镜像不完整: " + mirrorErr.Error())
+			}
 		}
 		if err != nil {
 			err = w.Abort(err)
@@ -274,6 +302,10 @@ func (m *Model) recordingWriter(r *recordingRun) {
 	})
 }
 
+func (m *Model) recordingWarning(text string) {
+	m.Updater(func() { m.recording.duckdbWarning = text })
+}
+
 // Shutdown stops recording and waits for its writer without requiring UI callbacks.
 // Call on the UI thread during window shutdown.
 func (m *Model) Shutdown() error {
@@ -306,6 +338,7 @@ func (m *Model) ReplayRecording(path string, consume func(recording.Metadata, re
 	}
 	ctx, cancelScan := context.WithCancel(context.Background())
 	r := &replayRun{cancel: make(chan struct{}), commands: make(chan replayCommand, 64), ctx: ctx, cancelScan: cancelScan}
+	m.recording.duckdbWarning = ""
 	m.recording.replayPaused = false
 	m.recording.replayGeneration++
 	m.recording.replay = r

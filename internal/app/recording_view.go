@@ -77,6 +77,9 @@ func (m *Model) RecordingControls(c *ui.Context) {
 				}
 			})
 		}
+		if m.recording.duckdbWarning != "" {
+			ui.Text(c, m.recording.duckdbWarning).FontSize(11).TextColor(c.Theme().Danger).SingleLine()
+		}
 	})
 }
 

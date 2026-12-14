@@ -84,6 +84,33 @@ Output lands in `build/windows-amd64/`:
 `go.mod` includes the `tool github.com/egoist/mygo/cmd/mygo` directive. Both
 `go tool mygo vet .` and standalone `mygo vet` run cleanly.
 
+## DuckDB recording mirror (optional, no cgo)
+
+Starting a recording writes two files with the same base name:
+
+```text
+capture.jsonl     source of truth: replay, checksum, truncation state
+capture.duckdb    SQL mirror: sessions / channels / samples(ch1..chN)
+```
+
+The DuckDB C API is loaded at runtime with `purego`; there is no cgo and no C
+compiler in the build. The mirror is deliberately optional: if `duckdb.dll` is
+missing or a write fails, JSONL keeps recording and the recording panel shows a
+visible warning.
+
+```powershell
+# fetch the pinned DuckDB 1.4.5 DLL into build/windows-amd64 (next to the exe)
+powershell -ExecutionPolicy Bypass -File scripts/fetch-duckdb.ps1
+
+# or point the app/tests at an existing DLL
+$env:SERIALPORTTOOL_DUCKDB_DLL="C:\tools\duckdb\duckdb.dll"
+```
+
+Packaging: copy `duckdb.dll` beside `SerialAssistant.exe` and add it to the
+installer payload. The ~34 MB DLL is not committed. Schema, status values,
+example queries, failure policy and test matrix are in
+[`docs/duckdb-storage.md`](docs/duckdb-storage.md).
+
 ## Feature status
 
 ### Done, and verified by tests
@@ -153,8 +180,11 @@ internal/serial/        the serial core — hardware-independent contract
   session.go            the state machine, reader goroutine and counters
   codec.go              HEX codec, packet splitting, the RX ring buffer
   virtual.go            VIRTUAL_IOT 20-channel simulator backend
+internal/duckdb/        purego binding for the DuckDB C API
+internal/recording/     JSONL recorder/replay + optional DuckDB mirror
 internal/uikit/         terminal + 20-channel chart components
 internal/app/           model, view (4 tabs), telemetry decoder, config
+scripts/                developer tooling (DuckDB DLL fetch)
 diagrams/               self-contained SVG architecture/UI diagrams
 docs/                   assessment, acceptance evidence, hardware checklist,
                         screenshots used by the acceptance notes

@@ -1,5 +1,10 @@
 # Recording integration notes
 
+> **Update:** recording is now wired into `internal/app`, and each recording
+> also writes a derived DuckDB mirror when the native library is available.
+> See [`duckdb-storage.md`](duckdb-storage.md). The notes below describe the
+> JSONL contract and were the integration plan.
+
 `internal/recording` is an independent phase 5 building block; it is not wired into the native application yet. Its v2 format is newline-delimited JSON: a versioned header with channels, units, time base, device metadata and analysis settings; sample records with timestamps, nullable channel values, optional gap and device metadata; and an end record with sample count and CRC-32 over the exact header and sample records. Version 1 is rejected because its checksum did not cover the header. A missing footer, invalid records, checksum mismatch or unsupported version is reported. Files are created exclusively and synced at close. The writer has a bounded queue and stops with `ErrOverflow` if it fills; it never silently drops a sample and claim a complete file.
 
 Integration requires coordination with the owner of the shared application files:
