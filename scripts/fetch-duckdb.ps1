@@ -36,18 +36,29 @@ param(
     [string]$Version = "1.4.5",
     [ValidateSet("amd64", "arm64")]
     [string]$Architecture = "amd64",
-    [string]$Destination = (Join-Path (Split-Path -Parent $PSScriptRoot) "build\windows-amd64"),
+    [string]$Destination = "",
     [switch]$Force
 )
 
 $ErrorActionPreference = "Stop"
 
+# $PSScriptRoot is not populated while parameter defaults are evaluated.
+$scriptDir = $PSScriptRoot
+if (-not $scriptDir) {
+    $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+}
+if (-not [System.IO.Path]::IsPathRooted($scriptDir)) {
+    $scriptDir = (Resolve-Path -LiteralPath $scriptDir).Path
+}
+$repoRoot = Split-Path -Parent $scriptDir
+
 if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64" -and $Architecture -eq "amd64" -and -not $PSBoundParameters.ContainsKey("Architecture")) {
     Write-Host "Detected ARM64 Windows; fetching the arm64 build. Use -Architecture amd64 to override."
     $Architecture = "arm64"
 }
-if (-not $PSBoundParameters.ContainsKey("Destination") -and $Architecture -eq "arm64") {
-    $Destination = Join-Path (Split-Path -Parent $PSScriptRoot) "build\windows-arm64"
+if ([string]::IsNullOrWhiteSpace($Destination)) {
+    $folder = if ($Architecture -eq "arm64") { "build\windows-arm64" } else { "build\windows-amd64" }
+    $Destination = Join-Path $repoRoot $folder
 }
 
 $target = Join-Path $Destination "duckdb.dll"
