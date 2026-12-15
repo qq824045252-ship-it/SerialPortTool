@@ -75,10 +75,6 @@ func (m *Model) applyChartParser() error {
 	m.Chart.Clear()
 	m.resetChartChannelNames()
 	m.ResetTelemetryContinuity()
-	clear(m.scopeNames)
-	for i := 0; i < m.ScopePlot.ChannelCount(); i++ {
-		m.ScopePlot.Channel(i).SetName("CH" + strconv.Itoa(i+1))
-	}
 	m.arrival.reset()
 	m.rxLast = time.Time{}
 	return nil

@@ -5,9 +5,10 @@ chosen baud rate, send ASCII or HEX, watch a scrolling terminal and a live
 multi-channel chart.
 
 > **Status: Native rebuild completed.** The tool has been rewritten as a high-performance **native Go desktop
-> app** using [MyGo](https://github.com/egoist/mygo). The serial core, UI components (virtualized terminal and
-> 20-channel GPU chart), application shell, and standalone NSIS installer build are all delivered and verified.
-> See [Feature status](#feature-status) and [`docs/acceptance-s0-s1.md`](docs/acceptance-s0-s1.md).
+> app** using [MyGo](https://github.com/egoist/mygo). The serial core, UI components (virtualized terminal,
+> 20-channel GPU chart, spectrum plot), application shell, and standalone NSIS installer build are all delivered
+> and verified against the mock backend and the built-in simulator. See [Feature status](#feature-status) and
+> [`docs/acceptance-s0-s1.md`](docs/acceptance-s0-s1.md).
 
 ## Why the rebuild
 
@@ -56,7 +57,7 @@ or call them by absolute path:
 go build ./...
 go vet ./...
 gofmt -l .                                    # empty == good
-go test -count=1 ./...                        # internal/{serial,uikit,app}
+go test -count=1 ./...                        # internal/{serial,uikit,app,recording,duckdb}
 $env:CGO_ENABLED=0; go test -count=1 ./...   # matches the native, no-cgo build
 go test -race -count=1 ./...                  # clean
 
@@ -107,8 +108,10 @@ $env:SERIALPORTTOOL_DUCKDB_DLL="C:\tools\duckdb\duckdb.dll"
 ```
 
 Packaging: copy `duckdb.dll` beside `SerialAssistant.exe` and add it to the
-installer payload. The ~34 MB DLL is not committed. Schema, status values,
-example queries, failure policy and test matrix are in
+installer payload. The ~34 MB DLL is not committed. A recording is mirrored
+only when the DLL is present; stop the recording and press **检查 DuckDB** in
+the 录制 / 回放 panel to confirm the actual sample row count. Schema, status
+values, example queries, failure policy and test matrix are in
 [`docs/duckdb-storage.md`](docs/duckdb-storage.md).
 
 ## Feature status
@@ -117,7 +120,7 @@ example queries, failure policy and test matrix are in
 
 | Area | State |
 |---|---|
-| Port contract (`Settings`, `Validate`, `PortInfo`, `Port`, `Backend`) | done, 90 tests green |
+| Port contract (`Settings`, `Validate`, `PortInfo`, `Port`, `Backend`) | done, hardware-free tests green |
 | Real backend over `go.bug.st/serial` — enumerate, open, read, write, DTR/RTS, close | done, **never run against hardware** |
 | Virtual 20-channel IoT simulator (`VIRTUAL_IOT`) for testing without hardware | done |
 | Mock backend for hardware-free tests | done |
@@ -128,8 +131,11 @@ example queries, failure policy and test matrix are in
 | File sending with packet size and interval, cancellable | done |
 | Native UI Terminal (`uikit.Terminal`) — virtualized rope buffer, autoscroll, pause, hex mode, timestamp | done |
 | Native UI Chart (`uikit.Chart`) — 20-channel GPU polyline, MinMax downsampling, channel toggles | done |
+| Native UI Spectrum (`uikit.SpectrumPlot`) — FFT 4–2048, windows, averaging/peak hold, dB/linear, labeled Hz/kHz/MHz axis with wheel zoom, drag pan and double-click reset, spectrogram, selection analysis, CSV export | done |
 | Telemetry decoder (`app.TelemetryDecoder`) — CSV numbers, key:value, JSON format parsing | done |
-| App Shell & Layout (`app.Model`, `view.go`) — header, sidebar, 4 tabs (Terminal, Chart, File, Config) | done |
+| Recording / replay — v2 NDJSON with header + CRC-32, bounded queue, pause/seek/selection, return to live | done |
+| Optional DuckDB mirror — purego runtime DLL load plus **检查 DuckDB** row-count check | done, needs `duckdb.dll` |
+| App Shell & Layout (`app.Model`, `view.go`) — header, sidebar, 5 tabs (Terminal, Chart, Spectrum, File, Config); the spectrum follows the chart so both instrument views read as one group | done |
 | Headless UI testing with `ui.NewTester` | done |
 | Standalone Windows AMD64 build + NSIS installer packaging | done |
 
@@ -160,7 +166,7 @@ Consequently:
   unverified.
 - **No flow control was ever exercised**, because it is not implemented.
 
-The native window, terminal, chart, file transfer and configuration tabs have
+The native window, terminal, chart, spectrum, file transfer and configuration tabs have
 all been launched and exercised against `VIRTUAL_IOT`, including 500 Hz
 telemetry; that is UI verification, not hardware verification.
 
@@ -182,8 +188,8 @@ internal/serial/        the serial core — hardware-independent contract
   virtual.go            VIRTUAL_IOT 20-channel simulator backend
 internal/duckdb/        purego binding for the DuckDB C API
 internal/recording/     JSONL recorder/replay + optional DuckDB mirror
-internal/uikit/         terminal + 20-channel chart components
-internal/app/           model, view (4 tabs), telemetry decoder, config
+internal/uikit/         terminal, 20-channel chart, spectrum plot
+internal/app/           model, view (5 tabs), telemetry decoder, spectrum, config
 scripts/                developer tooling (DuckDB DLL fetch)
 diagrams/               self-contained SVG architecture/UI diagrams
 docs/                   assessment, acceptance evidence, hardware checklist,

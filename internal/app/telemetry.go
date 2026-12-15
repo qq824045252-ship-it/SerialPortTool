@@ -38,6 +38,28 @@ type TelemetryPacket struct {
 	Metadata TelemetryMetadata
 }
 
+// defaultChannelNames caches the "CHn" labels given to unnamed fields. A
+// streaming line repeats the same handful of labels thousands of times a
+// second; building them with "CH" + strconv.Itoa per field was twenty
+// allocations for every line, most of which a named line immediately
+// overwrote. The table is immutable and shared, so a packet's Names slice only
+// holds its own slice header.
+var defaultChannelNames = func() [64]string {
+	var names [64]string
+	for i := range names {
+		names[i] = "CH" + strconv.Itoa(i+1)
+	}
+	return names
+}()
+
+// defaultChannelName returns the label for channel i, counting from zero.
+func defaultChannelName(i int) string {
+	if i < len(defaultChannelNames) {
+		return defaultChannelNames[i]
+	}
+	return "CH" + strconv.Itoa(i+1)
+}
+
 // Feed appends incoming text chunk and extracts all completed telemetry lines.
 func (td *TelemetryDecoder) Feed(chunk string) []TelemetryPacket {
 	packets, _ := td.feedChecked(chunk)
@@ -55,7 +77,13 @@ func (td *TelemetryDecoder) feedChecked(chunk string) ([]TelemetryPacket, bool) 
 		chunk = chunk[end+1:]
 	}
 	td.buf += chunk
+	// A read usually carries several whole lines. Sizing the result once from
+	// the chunk's newline count keeps the slice from growing 1, 2, 4, 8...
+	// per read; the decoded packets are appended exactly as before.
 	var packets []TelemetryPacket
+	if n := strings.Count(td.buf, "\n"); n > 0 {
+		packets = make([]TelemetryPacket, 0, n)
+	}
 	discarded := false
 
 	for {
@@ -115,34 +143,87 @@ func (td *TelemetryDecoder) parseLine(line string) (TelemetryPacket, bool) {
 	}
 
 	// 2. Delimiter separated values (e.g. CSV or key:value pairs)
-	parts := strings.Split(trimmed, td.Delimiter)
-	values := make([]float64, len(parts))
-	names := make([]string, len(parts))
-	valid := false
-
-	for i, part := range parts {
-		token := strings.TrimSpace(part)
-		values[i] = math.NaN()
-		names[i] = "CH" + strconv.Itoa(i+1)
-
-		// A named field retains its name even when its value is missing or invalid.
-		if sepIdx := strings.IndexAny(token, ":="); sepIdx > 0 {
-			if name := strings.TrimSpace(token[:sepIdx]); name != "" {
-				names[i] = name
-				token = strings.TrimSpace(token[sepIdx+1:])
-			}
-		}
-		if val, err := strconv.ParseFloat(token, 64); err == nil {
-			values[i] = val
-			valid = true
-		}
-	}
-
-	if valid {
-		return TelemetryPacket{Values: values, Names: names}, true
+	if pkt, ok := td.parseDelimited(trimmed); ok {
+		return pkt, true
 	}
 
 	return TelemetryPacket{}, false
+}
+
+// parseDelimited parses one delimiter-separated line into a packet.
+//
+// It scans the line in place instead of calling strings.Split first: Split built
+// a []string of every field (20 strings for the simulated device) only for the
+// loop to walk it once, which was an allocation and a copy per line on a path
+// that runs a thousand times a second. The field count is still known up front,
+// so values and names are each allocated exactly once at their final length.
+func (td *TelemetryDecoder) parseDelimited(line string) (TelemetryPacket, bool) {
+	sep := td.Delimiter
+	if sep == "" {
+		// strings.Split's empty-separator case splits into runes; keep that
+		// behaviour for a caller that assigned Delimiter directly.
+		return parseFields(strings.Split(line, sep))
+	}
+	values := make([]float64, 0, strings.Count(line, sep)+1)
+	names := make([]string, 0, cap(values))
+	valid := false
+	for {
+		i := strings.Index(line, sep)
+		part, more := line, i >= 0
+		if more {
+			part, line = line[:i], line[i+len(sep):]
+		}
+		name, value, ok := parseField(len(values), part)
+		values = append(values, value)
+		names = append(names, name)
+		valid = valid || ok
+		if !more {
+			break
+		}
+	}
+	if !valid {
+		return TelemetryPacket{}, false
+	}
+	return TelemetryPacket{Values: values, Names: names}, true
+}
+
+// parseFields is parseDelimited for an already split line. It is only reached
+// with an empty Delimiter, whose rune-wise split no in-place scan reproduces.
+func parseFields(parts []string) (TelemetryPacket, bool) {
+	values := make([]float64, len(parts))
+	names := make([]string, len(parts))
+	valid := false
+	for i, part := range parts {
+		name, value, ok := parseField(i, part)
+		names[i], values[i] = name, value
+		valid = valid || ok
+	}
+	if !valid {
+		return TelemetryPacket{}, false
+	}
+	return TelemetryPacket{Values: values, Names: names}, true
+}
+
+// parseField parses one field at channel position index: an optional
+// "name:value" or "name=value" prefix, a value that may be missing or invalid
+// (NaN in the packet), and the channel's name, which is kept even when the
+// value is not a number.
+func parseField(index int, part string) (name string, value float64, valid bool) {
+	token := strings.TrimSpace(part)
+	value = math.NaN()
+	if sepIdx := strings.IndexAny(token, ":="); sepIdx > 0 {
+		if named := strings.TrimSpace(token[:sepIdx]); named != "" {
+			name = named
+			token = strings.TrimSpace(token[sepIdx+1:])
+		}
+	}
+	if name == "" {
+		name = defaultChannelName(index)
+	}
+	if v, err := strconv.ParseFloat(token, 64); err == nil {
+		return name, v, true
+	}
+	return name, value, false
 }
 
 func (td *TelemetryDecoder) tryParseJSON(s string) (TelemetryPacket, bool) {
@@ -160,7 +241,7 @@ func (td *TelemetryDecoder) tryParseJSON(s string) (TelemetryPacket, bool) {
 					values[i] = value
 				}
 			}
-			names[i] = "CH" + strconv.Itoa(i+1)
+			names[i] = defaultChannelName(i)
 		}
 		return TelemetryPacket{Values: values, Names: names}, true
 	}

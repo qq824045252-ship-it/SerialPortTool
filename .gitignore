@@ -16,6 +16,8 @@ Thumbs.db
 
 # Tooling artifacts: UI captures used for verification, never sources.
 /generated/
+# Agent harness session data (blobs, checkpoints), never part of the project.
+/.sourceharness/
 # Local run copies of the built app and the Windows NUL redirect artifact.
 /SerialPortTool-run.exe
 NUL

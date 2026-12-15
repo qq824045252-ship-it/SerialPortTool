@@ -450,10 +450,23 @@ func TestVirtualDeviceRunsAtSelectedRateAndReportsTraffic(t *testing.T) {
 		t.Fatalf("state = %v, want Connected", got)
 	}
 
-	port := m.Session.Port()
-	vp, ok := port.(*serial.VirtualPort)
-	if !ok {
-		t.Fatalf("port is %T, want *serial.VirtualPort", port)
+	// Session.State() flips on the reader goroutine, while the model applies the
+	// virtual device's rate from the queued state-change callback — the one the
+	// UI thread runs. Seeing Connected is therefore not enough: wait for the
+	// setting to land, draining as the view loop would.
+	var vp *serial.VirtualPort
+	for time.Now().Before(deadline) {
+		q.drain()
+		if port, ok := m.Session.Port().(*serial.VirtualPort); ok {
+			vp = port
+			if port.Interval() == 2*time.Millisecond {
+				break
+			}
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if vp == nil {
+		t.Fatalf("port is %T, want *serial.VirtualPort", m.Session.Port())
 	}
 	if got := vp.Interval(); got != 2*time.Millisecond {
 		t.Fatalf("emission interval = %v, want the selected 2 ms (500 Hz)", got)

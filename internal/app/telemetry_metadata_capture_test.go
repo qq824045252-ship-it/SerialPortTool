@@ -1,7 +1,6 @@
 package app
 
 import (
-	"strings"
 	"testing"
 	"time"
 )
@@ -13,26 +12,26 @@ func TestMetadataCaptureBoundaries(t *testing.T) {
 	}
 	feed := func(line string) {
 		for _, p := range m.Decoder.Feed(line + "\n") {
-			m.scopeReceive(p, time.Now())
+			m.receiveTelemetryPacket(p, time.Now())
 		}
 	}
 	feed("seq:1,t:1,x:1")
 	feed("seq:2,t:2,x:2")
-	if m.Scope.count != 2 {
-		t.Fatalf("contiguous: %d", m.Scope.count)
+	if m.selection.Count() != 2 {
+		t.Fatalf("contiguous: %d", m.selection.Count())
 	}
 	feed("seq:5,t:3,x:3")
-	if m.Scope.count != 1 || !strings.Contains(m.samplingQualityText(), "至少 2 帧") {
-		t.Fatalf("gap: %d %s", m.Scope.count, m.samplingQualityText())
+	if m.selection.Count() != 1 || m.capture.metadata.missing < 2 {
+		t.Fatalf("gap: retained=%d missing=%d", m.selection.Count(), m.capture.metadata.missing)
 	}
 	feed("seq:6,x:4")
 	feed("seq:7,t:5,x:5")
-	if m.Scope.count != 1 || !strings.Contains(m.samplingQualityText(), "部分未知") {
-		t.Fatalf("invalid: %d %s", m.Scope.count, m.samplingQualityText())
+	if m.selection.Count() != 1 || !m.capture.metadata.uncertain {
+		t.Fatalf("invalid: retained=%d uncertain=%v", m.selection.Count(), m.capture.metadata.uncertain)
 	}
 	feed("seq:8,t:4,x:6")
-	if m.Scope.count != 1 {
-		t.Fatalf("timestamp rollback: %d", m.Scope.count)
+	if m.selection.Count() != 1 {
+		t.Fatalf("timestamp rollback: %d", m.selection.Count())
 	}
 }
 
@@ -42,9 +41,9 @@ func TestMetadataTimestampAloneCannotBridge(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, p := range m.Decoder.Feed("t:1,x:1\nt:2,x:2\n") {
-		m.scopeReceive(p, time.Now())
+		m.receiveTelemetryPacket(p, time.Now())
 	}
-	if m.Scope.count != 1 {
-		t.Fatalf("timestamp only bridged %d frames", m.Scope.count)
+	if m.selection.Count() != 1 {
+		t.Fatalf("timestamp only bridged %d frames", m.selection.Count())
 	}
 }

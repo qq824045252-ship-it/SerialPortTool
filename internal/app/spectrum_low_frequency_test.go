@@ -21,21 +21,21 @@ func TestSpectrumUnresolvedLowFrequency(t *testing.T) {
 			s := &m.spectrum
 			s.Size, s.Rate, s.Interpolate = "256", "500", true
 			m.spectrumApply()
-			frames := make([]ScopeFrame, 256)
+			frames := make([]selectionCaptureFrame, 256)
 			for i := range frames {
-				frames[i] = ScopeFrame{Time: time.Unix(0, 0).Add(time.Duration(i) * s.interval), Values: []float64{math.Sin(2 * math.Pi * tc.frequency * float64(i) / 500)}}
+				frames[i] = selectionCaptureFrame{Time: time.Unix(0, 0).Add(time.Duration(i) * s.interval), Value: math.Sin(2 * math.Pi * tc.frequency * float64(i) / 500)}
 			}
 			m.spectrumAnalyze(frames, false)
 			if tc.unresolved {
-				for _, text := range []string{s.Message, s.Measurement} {
-					if !strings.Contains(text, "无可靠谱峰") || strings.Contains(text, "插值") {
-						t.Fatalf("misleading result: %s", text)
-					}
+				// Unresolved energy stays a measurement caveat; the status line keeps
+				// quiet unless something needs action.
+				if !strings.Contains(s.Measurement, "无可靠谱峰") || strings.Contains(s.Measurement, "三点插值") {
+					t.Fatalf("misleading result: %s", s.Measurement)
 				}
-				if !strings.Contains(s.Message, "0.512 秒") || !strings.Contains(s.Message, "1.95312 Hz") || !strings.Contains(s.Message, "不可分辨") {
-					t.Fatal(s.Message)
+				if !strings.Contains(s.Measurement, "不可分辨") || !strings.Contains(s.Measurement, "选区") {
+					t.Fatal(s.Measurement)
 				}
-			} else if !strings.Contains(s.Message, "最高谱峰频点 19.5312 Hz") || !strings.Contains(s.Measurement, "频带峰值") || !strings.Contains(s.Measurement, "三点插值") {
+			} else if !strings.Contains(s.Measurement, "频带峰值 19.5312 Hz") || !strings.Contains(s.Measurement, "三点插值") {
 				t.Fatalf("resolved tone rejected: %s; %s", s.Message, s.Measurement)
 			}
 		})

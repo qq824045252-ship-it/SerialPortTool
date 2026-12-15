@@ -13,21 +13,29 @@ import (
 const (
 	maxLiveSpectrumWindowsPerSecond = 125
 	maxLiveSpectrumSamplesPerSecond = 40960
+	// maxSpectrumHistoryWindows bounds the heatmap rows kept for both live and
+	// selected time-frequency views.
+	maxSpectrumHistoryWindows = 64
+	// maxSpectrumWholeFrameSize is the largest padded FFT a whole-selection
+	// analysis may use. It covers any selection the spectrum ring can retain.
+	maxSpectrumWholeFrameSize = 16384
 )
 
-// spectrumState is owned by the UI thread, as is the shared scope capture.
-// FFT work and history are bounded to keep each update small.
+// spectrumState is owned by the UI thread, as is the retained selection
+// capture. FFT work and history are bounded to keep each update small.
 type spectrumState struct {
 	Channel, Size, Rate, Start, End, Message, Overlap                                string
 	Mode, SelectionMode                                                              string
 	Window, Quantity, Scale, FrequencyScale                                          string
 	FreqLow, FreqHigh, BandLow, BandHigh, Fundamental, Harmonics, HalfWidth, Average string
 	DBReference, DBMin, DBMax                                                        string
+	DisplayError                                                                     string
 	RemoveDC, Hold, Advanced, Interpolate                                            bool
+	paused                                                                           bool
 	settingsScroll                                                                   ui.ScrollState
 	activeQuantity, activeScale, activeWindow                                        string
 	activeAverage                                                                    int
-	activeReference, activeFreqHigh                                                  float64
+	activeReference                                                                  float64
 	activeHold, activeRemoveDC                                                       bool
 	overlap                                                                          int
 	Measurement                                                                      string
@@ -35,48 +43,131 @@ type spectrumState struct {
 	averaged, held                                                                   []float64
 	averageCount                                                                     int
 	plot                                                                             *uikit.SpectrumPlot
-	waveform                                                                         *uikit.Scope
 	analyzer                                                                         *SpectrumAnalyzer
 	channel, size                                                                    int
 	interval                                                                         time.Duration
+	configuredInterval                                                               time.Duration
+	source                                                                           string
+	device                                                                           spectrumDeviceTiming
+	alias                                                                            string
 	history                                                                          [][]float64
 	historyTimes                                                                     []time.Time
+	historyRaw                                                                       bool
 	since, continuous                                                                int
 	virtualRate                                                                      bool
-	liveFrames                                                                       []ScopeFrame
+	liveValues                                                                       []float64
+	liveTimes                                                                        []time.Time
 	liveStart, liveCount                                                             int
 	liveNext, liveArrival                                                            time.Time
-	cursorA, cursorB                                                                 time.Time
-	cursorFrozen                                                                     bool
+	liveWindowValues                                                                 []float64
+	liveWindowTimes                                                                  []time.Time
+	lastAnalyzer                                                                     *SpectrumAnalyzer
+	lastPadded                                                                       int
+	peakUnreliable                                                                   bool
 	interrupted                                                                      bool
 }
 
 func (m *Model) spectrumInit() {
-	m.spectrum = spectrumState{Channel: "1", Size: "256", Overlap: "50", Start: "0", End: "255", Mode: "频谱", SelectionMode: "分窗时频", Window: "Hann", Quantity: "峰值", Scale: "线性", FrequencyScale: "线性", RemoveDC: true, Average: "1", DBReference: "1", DBMin: "-120", DBMax: "20", FreqLow: "0", FreqHigh: "0", BandLow: "0", BandHigh: "0", Fundamental: "", Harmonics: "2", HalfWidth: "1", Message: "真实串口请输入采样率并应用；虚拟设备自动使用所选采样率", plot: uikit.NewSpectrumPlot(), waveform: uikit.NewScope(1, time.Second, 2048)}
+	m.spectrum = spectrumState{Channel: "1", Size: "256", Overlap: "50", Start: "0", End: "255", Mode: "频谱", SelectionMode: "分窗时频", Window: "Hann", Quantity: "峰值", Scale: "线性", FrequencyScale: "线性", RemoveDC: true, Average: "1", DBReference: "1", DBMin: "-120", DBMax: "20", FreqLow: "0", FreqHigh: "0", BandLow: "0", BandHigh: "0", Fundamental: "", Harmonics: "2", HalfWidth: "1", Message: "", plot: uikit.NewSpectrumPlot()}
+	// A wheel zoom or drag on the plot is an axis edit: mirroring it into the
+	// 显示 form keeps the typed range, the toolbar and the drawn axis the same
+	// window instead of two competing ones.
+	m.spectrum.plot.SetFrequencyRangeHandler(m.spectrumSetFrequencyRange)
+}
+
+// spectrumSetFrequencyRange writes a window chosen by a plot gesture back into
+// the 显示 form. (0, 0) is the automatic range.
+func (m *Model) spectrumSetFrequencyRange(lo, hi float64) {
+	s := &m.spectrum
+	if !(hi > lo) {
+		s.FreqLow, s.FreqHigh = "0", "0"
+		return
+	}
+	s.FreqLow, s.FreqHigh = spectrumFrequencyText(lo), spectrumFrequencyText(hi)
+}
+
+// spectrumFrequencyText writes a frequency for an editable field with six
+// significant digits: enough to round-trip a zoomed window without the long
+// decimal tail of the derived bin edges.
+func spectrumFrequencyText(hz float64) string { return strconv.FormatFloat(hz, 'g', 6, 64) }
+
+// spectrumZoom narrows (factor > 1) or widens the drawn band about its centre.
+func (m *Model) spectrumZoom(factor float64) { m.spectrum.plot.ZoomFrequency(factor) }
+
+// spectrumResetZoom restores the automatic, full-band axis.
+func (m *Model) spectrumResetZoom() { m.spectrum.plot.ResetFrequencyRange() }
+
+// spectrumWindowText describes the band the plot is drawing right now, and how
+// to leave it. It stays empty on the automatic range, where the axis title and
+// the ticks already say everything.
+func (m *Model) spectrumWindowText() string {
+	lo, hi := m.spectrum.plot.VisibleFrequencyBounds()
+	if !m.spectrum.plot.Zoomed() || !(hi > lo) {
+		return ""
+	}
+	return "显示 " + uikit.FrequencyLabel(lo) + " – " + uikit.FrequencyLabel(hi) + " · 双击恢复全带宽"
+}
+
+// SpectrumPauseLabel describes the action performed by SpectrumTogglePause.
+func (m *Model) SpectrumPauseLabel() string {
+	if m.spectrum.paused {
+		return "继续"
+	}
+	return "暂停"
+}
+
+// SpectrumTogglePause freezes acquisition so a retained range can be selected
+// and analyzed. Resuming restarts the live window: samples that arrived while
+// paused are missing from the grid and must not be folded into a frame.
+func (m *Model) SpectrumTogglePause() {
+	s := &m.spectrum
+	s.paused = !s.paused
+	if s.paused {
+		s.Message = "已暂停采样：在选区中输入起止样本后点“分析选区”"
+		return
+	}
+	// The paused interval is missing from the grid, so the retained samples and
+	// the live window start a new segment instead of being stitched together.
+	m.spectrumClear()
+	m.selection.Clear()
+	s.Message = "继续采集中"
 }
 
 func (m *Model) spectrumClear() {
 	s := &m.spectrum
-	s.history = nil
-	s.historyTimes = nil
-	s.last = Spectrum{}
-	s.averaged, s.held = nil, nil
-	s.averageCount = 0
-	s.Measurement = ""
+	s.spectrumDropHistory()
 	s.continuous = 0
 	s.liveStart, s.liveCount = 0, 0
 	s.liveNext, s.liveArrival = time.Time{}, time.Time{}
 	s.interrupted = false
 	s.plot.SetSpectrum(nil, 0)
-	s.plot.SetHistory(nil, 0, 0)
 	s.since = 0
-	s.waveform.Clear()
-	s.Message = "等待连续样本；频率轴在实测到达节奏锁定前按假定采样率标定"
+	s.device.reset()
+	s.source = ""
+	s.alias = ""
+	s.Message = "等待连续样本"
+}
+
+// spectrumDropHistory forgets the windows that would join an incompatible
+// frequency axis or a previous continuous segment. The analyzer, source and
+// device timing stay intact: a completed window can still be valid even when
+// the history it would extend is not.
+func (s *spectrumState) spectrumDropHistory() {
+	s.history = nil
+	s.historyTimes = nil
+	s.historyRaw = false
+	s.last = Spectrum{}
+	s.lastAnalyzer, s.lastPadded = nil, 0
+	s.peakUnreliable = false
+	s.averaged, s.held = nil, nil
+	s.averageCount = 0
+	s.Measurement = ""
+	s.plot.SetHistory(nil, 0, 0)
 }
 
 func (m *Model) spectrumApply() {
 	s := &m.spectrum
-	virtual := m.scopeVirtualLive()
+	virtual := m.virtualDeviceLive()
 	rateText := s.Rate
 	if virtual {
 		rateText = strconv.FormatFloat(1/streamingInterval(m.SelectedRate).Seconds(), 'f', -1, 64)
@@ -88,7 +179,7 @@ func (m *Model) spectrumApply() {
 		s.Message = "请输入 0.001–1000000 Hz 的采样率并应用"
 		return
 	}
-	if e1 != nil || channel < 1 || channel > m.Scope.channels || e2 != nil || size < 4 || size > 2048 || size&(size-1) != 0 {
+	if e1 != nil || channel < 1 || channel > uikit.DefaultChannels || e2 != nil || size < 4 || size > 2048 || size&(size-1) != 0 {
 		s.Message = "通道须为 1–20；点数须为 4–2048 的 2 的幂"
 		return
 	}
@@ -103,21 +194,8 @@ func (m *Model) spectrumApply() {
 		return
 	}
 	average, avgErr := strconv.Atoi(s.Average)
-	lo, loErr := strconv.ParseFloat(s.FreqLow, 64)
-	hi, hiErr := strconv.ParseFloat(s.FreqHigh, 64)
-	if avgErr != nil || average < 1 || average > 1024 || loErr != nil || hiErr != nil || !uikit.NewSpectrumPlot().SetFrequencyRange(lo, hi, s.FrequencyScale == "对数") {
-		s.Message = "平均次数须为 1–1024；频率范围须有效，0–0 为自动范围，对数范围不含 DC"
-		return
-	}
-	if hi > 0 && hi > rate/2 {
-		s.Message = "频率上限不能超过奈奎斯特频率"
-		return
-	}
-	ref, refErr := strconv.ParseFloat(s.DBReference, 64)
-	dbMin, minErr := strconv.ParseFloat(s.DBMin, 64)
-	dbMax, maxErr := strconv.ParseFloat(s.DBMax, 64)
-	if refErr != nil || minErr != nil || maxErr != nil || math.IsNaN(ref) || math.IsInf(ref, 0) || ref <= 0 || math.IsNaN(dbMin) || math.IsInf(dbMin, 0) || math.IsNaN(dbMax) || math.IsInf(dbMax, 0) || dbMin >= dbMax {
-		s.Message = "dB 参考值须为有限正数；显示下限和上限须为有限数且下限小于上限"
+	if avgErr != nil || average < 1 || average > 1024 {
+		s.Message = "平均次数须为 1–1024"
 		return
 	}
 	interval := time.Duration(float64(time.Second) / rate)
@@ -126,27 +204,113 @@ func (m *Model) spectrumApply() {
 		s.Message = "分析设置无效：" + err.Error()
 		return
 	}
-	s.plot.SetFrequencyRange(lo, hi, s.FrequencyScale == "对数")
-	if s.Quantity == "PSD" {
-		s.plot.SetPowerDecibels(s.Scale == "dB", dbMin, dbMax, ref)
-	} else {
-		s.plot.SetDecibels(s.Scale == "dB", dbMin, dbMax, ref)
-	}
 	s.plot.ClearReference()
 	s.Rate = rateText
 	s.virtualRate = virtual
-	s.activeQuantity, s.activeScale, s.activeWindow = s.Quantity, s.Scale, s.Window
-	s.activeAverage, s.activeHold, s.activeRemoveDC, s.activeReference = average, s.Hold, s.RemoveDC, ref
-	s.activeFreqHigh = hi
+	s.activeQuantity, s.activeWindow = s.Quantity, s.Window
+	s.activeAverage, s.activeHold, s.activeRemoveDC = average, s.Hold, s.RemoveDC
 	s.overlap = overlap
 	s.channel, s.size, s.interval = channel-1, size, interval
+	s.configuredInterval = interval
 	s.analyzer = analyzer
+	m.spectrumDisplay()
 	m.spectrumClear()
+	s.source = spectrumSourceForm
+	if virtual {
+		s.source = spectrumSourceVirtual
+	} else if m.recording.replayDisplay {
+		s.source = spectrumSourceReplay
+	}
 }
 
-func (m *Model) spectrumReceive(values []float64, received time.Time) {
+// spectrumDisplay applies the 显示 group to the plot on every build. These
+// settings only choose how existing bins are drawn: they never restart the
+// analyzer and never drop history, so the axis the user types is the axis drawn.
+func (m *Model) spectrumDisplay() {
 	s := &m.spectrum
-	if s.analyzer == nil {
+	note := ""
+	lo, loErr := strconv.ParseFloat(s.FreqLow, 64)
+	hi, hiErr := strconv.ParseFloat(s.FreqHigh, 64)
+	if loErr != nil || hiErr != nil {
+		lo, hi = 0, 0
+		note = "频率范围须为数字；0–0 为自动范围"
+	}
+	if hi > 0 && s.analyzer != nil {
+		if nyquist := s.analyzer.sampleRate / 2; hi > nyquist {
+			hi = nyquist
+			note = fmt.Sprintf("频率上限超过奈奎斯特 %.5g Hz，已按该值绘制", nyquist)
+		}
+	}
+	if lo > 0 && s.analyzer != nil {
+		// A lower limit at or above the highest analysable bin would leave the
+		// axis with nothing to draw. Fall back to the automatic range and say so
+		// instead of silently ignoring the typed number.
+		if nyquist := s.analyzer.sampleRate / 2; lo >= nyquist {
+			lo = 0
+			note = fmt.Sprintf("频率下限须小于奈奎斯特 %.5g Hz，已按自动下限绘制", nyquist)
+		}
+	}
+	if !s.plot.SetFrequencyRange(lo, hi, s.FrequencyScale == "对数") && note == "" {
+		note = "频率范围无效：上限须大于下限，对数刻度不含 DC"
+	}
+
+	if s.Scale == "dB" {
+		ref, refErr := strconv.ParseFloat(s.DBReference, 64)
+		dbMin, minErr := strconv.ParseFloat(s.DBMin, 64)
+		dbMax, maxErr := strconv.ParseFloat(s.DBMax, 64)
+		ok := refErr == nil && minErr == nil && maxErr == nil
+		if s.activeQuantity == "PSD" {
+			ok = ok && s.plot.SetPowerDecibels(true, dbMin, dbMax, ref)
+		} else {
+			ok = ok && s.plot.SetDecibels(true, dbMin, dbMax, ref)
+		}
+		if ok {
+			s.activeScale, s.activeReference = s.Scale, ref
+		} else if note == "" {
+			note = "dB 设置无效：参考值须为正数，下限须小于上限"
+		}
+	} else {
+		if s.activeQuantity == "PSD" {
+			s.plot.SetPowerDecibels(false, 0, 0, 1)
+		} else {
+			s.plot.SetDecibels(false, 0, 0, 1)
+		}
+		s.activeScale = s.Scale
+	}
+	s.DisplayError = note
+}
+
+// spectrumAxisLabels names the drawn axes with the displayed parameter: the
+// quantity, its unit and the frequency scale. The chart states what it plots, so
+// the page does not need prose repeating the settings.
+func (s *spectrumState) spectrumAxisLabels() (x, y string) {
+	quantity, unit := "幅度", "输入单位"
+	switch s.activeQuantity {
+	case "RMS":
+		quantity = "RMS"
+	case "PSD":
+		quantity, unit = "PSD", "输入单位²/Hz"
+	case "ASD":
+		quantity, unit = "ASD", "输入单位/√Hz"
+	}
+	if s.activeScale == "dB" {
+		y = quantity + "（dB）"
+	} else {
+		y = quantity + "（" + unit + "）"
+	}
+	frequency := "频率（Hz，线性）"
+	if s.plot.FrequencyLog() {
+		frequency = "频率（Hz，对数）"
+	}
+	if s.Mode == "时频图" {
+		return "时间（窗中心）", frequency
+	}
+	return frequency, y
+}
+
+func (m *Model) spectrumReceive(values []float64, received time.Time, metadata ...TelemetryMetadata) {
+	s := &m.spectrum
+	if s.analyzer == nil || s.paused {
 		return
 	}
 	if s.channel >= len(values) || math.IsNaN(values[s.channel]) || math.IsInf(values[s.channel], 0) {
@@ -154,15 +318,52 @@ func (m *Model) spectrumReceive(values []float64, received time.Time) {
 		s.Message = "样本缺失或时间不连续，已拒绝分析并清除时频历史"
 		return
 	}
-	if len(s.liveFrames) != s.size {
-		s.liveFrames = make([]ScopeFrame, s.size)
+	if len(s.liveValues) != s.size {
+		s.liveValues = make([]float64, s.size)
+		s.liveTimes = make([]time.Time, s.size)
 		s.liveStart, s.liveCount = 0, 0
 		s.liveNext, s.liveArrival = time.Time{}, time.Time{}
 	}
-	// The FFT needs uniformly spaced samples, so live frames sit on a grid. That
-	// grid is only honest while frames keep arriving on it: a real interruption
-	// restarts the window at the arrival instead of folding the gap into a
-	// full-length frame that never existed.
+	var meta TelemetryMetadata
+	if len(metadata) > 0 {
+		meta = metadata[0]
+	}
+	if spectrumDeviceTimeAvailable(meta) {
+		m.spectrumReceiveDevice(values[s.channel], received, meta)
+		return
+	}
+	// A device timestamp may disappear mid-stream. Drop the partial device
+	// window and return to the configured/host time base instead of silently
+	// continuing on a stale grid.
+	fallback := false
+	if s.source == spectrumSourceDevice {
+		s.device.reset()
+		s.spectrumRestartWindow()
+		s.interrupted = true
+		if s.configuredInterval > 0 && differs(s.configuredInterval, s.interval) {
+			m.spectrumLockRateFrom(s.configuredInterval, "")
+		}
+		s.source = m.spectrumDefaultSource()
+		s.alias = ""
+		fallback = true
+	}
+	if s.source == "" || s.source == spectrumSourceForm {
+		if m.arrival.locked() && !differs(m.arrival.median(), s.interval) {
+			s.source = spectrumSourceArrival
+		}
+	}
+	m.spectrumReceiveHost(values[s.channel], received)
+	if fallback {
+		s.Message = spectrumDeviceFallbackMessage + "；" + s.Message
+	}
+}
+
+// spectrumReceiveHost keeps the original host-arrival grid. The FFT needs
+// uniformly spaced samples, so live frames sit on that grid; a real interruption
+// restarts the window at the arrival instead of folding the gap into a
+// full-length frame that never existed.
+func (m *Model) spectrumReceiveHost(value float64, received time.Time) {
+	s := &m.spectrum
 	if !s.liveArrival.IsZero() && !received.IsZero() {
 		gap := received.Sub(s.liveArrival)
 		if gap < 0 || gap > 3*s.interval/2 {
@@ -180,20 +381,41 @@ func (m *Model) spectrumReceive(values []float64, received time.Time) {
 			s.liveNext = time.Now()
 		}
 	}
-	frame := ScopeFrame{Time: s.liveNext, Values: append([]float64(nil), values...)}
+	at := s.liveNext
 	s.liveNext = s.liveNext.Add(s.interval)
 	s.liveArrival = received
+	m.spectrumPushSample(value, at)
+}
+
+// spectrumRestartWindow drops the partial live window after a time-base change
+// or a continuity break. The analyzer and completed history stay until a window
+// on the new segment proves whether it belongs to the same history.
+func (s *spectrumState) spectrumRestartWindow() {
+	s.liveStart, s.liveCount = 0, 0
+	s.liveNext, s.liveArrival = time.Time{}, time.Time{}
+	s.since = 0
+}
+
+// spectrumPushSample appends one sample on a uniformly spaced grid and analyzes
+// the completed live window. Both the host-arrival path and the resampled device
+// timestamp path share it so their overlap and history behavior stay identical.
+func (m *Model) spectrumPushSample(value float64, at time.Time) {
+	s := &m.spectrum
+	// Retain the sample on the analyzer's own grid: the 选区 indexes refer to
+	// this ring, so a selected range is uniformly spaced by construction.
+	m.selection.Push(at, value)
 	if s.liveCount < s.size {
-		s.liveFrames[(s.liveStart+s.liveCount)%s.size] = frame
+		i := (s.liveStart + s.liveCount) % s.size
+		s.liveValues[i], s.liveTimes[i] = value, at
 		s.liveCount++
 	} else {
-		s.liveFrames[s.liveStart] = frame
+		s.liveValues[s.liveStart], s.liveTimes[s.liveStart] = value, at
 		s.liveStart = (s.liveStart + 1) % s.size
 	}
 	s.since++
 	if s.liveCount < s.size {
 		if s.interrupted {
-			s.Message = fmt.Sprintf("到达间隔中断，已重新采集 %d / %d；历史在下一个完整窗时清除", s.liveCount, s.size)
+			s.Message = fmt.Sprintf("采样间隔中断，已重新采集 %d / %d；历史在下一个完整窗时清除", s.liveCount, s.size)
 		} else {
 			s.Message = fmt.Sprintf("等待样本 %d / %d", s.liveCount, s.size)
 		}
@@ -203,25 +425,52 @@ func (m *Model) spectrumReceive(values []float64, received time.Time) {
 		return
 	}
 	s.since = 0
-	frames := make([]ScopeFrame, s.size)
-	for i := range frames {
-		frames[i] = s.liveFrames[(s.liveStart+i)%s.size]
+	if cap(s.liveWindowValues) < s.size {
+		s.liveWindowValues = make([]float64, s.size)
+		s.liveWindowTimes = make([]time.Time, s.size)
 	}
-	m.spectrumAnalyze(frames, true)
+	s.liveWindowValues = s.liveWindowValues[:s.size]
+	s.liveWindowTimes = s.liveWindowTimes[:s.size]
+	for i := 0; i < s.size; i++ {
+		source := (s.liveStart + i) % s.size
+		s.liveWindowValues[i], s.liveWindowTimes[i] = s.liveValues[source], s.liveTimes[source]
+	}
+	m.spectrumAnalyzeSamples(s.liveWindowValues, s.liveWindowTimes, s.analyzer, 0, true)
 }
 
-func (m *Model) spectrumAnalyze(frames []ScopeFrame, live bool) {
-	s := &m.spectrum
+func (m *Model) spectrumAnalyze(frames []selectionCaptureFrame, live bool) {
 	values := make([]float64, len(frames))
+	times := make([]time.Time, len(frames))
 	for i, f := range frames {
-		if s.channel >= len(f.Values) || math.IsNaN(f.Values[s.channel]) || math.IsInf(f.Values[s.channel], 0) || (i > 0 && f.Time.Sub(frames[i-1].Time) != s.interval) {
+		times[i] = f.Time
+		values[i] = f.Value
+	}
+	m.spectrumAnalyzeSamples(values, times, m.spectrum.analyzer, 0, live)
+}
+
+// spectrumAnalyzeSamples analyzes one frame of a caller-selected analyzer.
+// values must have exactly analyzer.size entries; times holds the original
+// samples, so padded > 0 means the trailing values are zero padding. Keeping
+// the analyzer explicit lets a whole-selection spectrum use a padded size while
+// measurements and export report the size that actually produced the bins.
+func (m *Model) spectrumAnalyzeSamples(values []float64, times []time.Time, analyzer *SpectrumAnalyzer, padded int, live bool) {
+	s := &m.spectrum
+	if analyzer == nil {
+		return
+	}
+	if len(values) != analyzer.size || len(times) != len(values)-padded || len(times) == 0 {
+		m.spectrumClear()
+		s.Message = "样本缺失或时间不连续，已拒绝分析并清除时频历史"
+		return
+	}
+	for i := 1; i < len(times); i++ {
+		if times[i].Sub(times[i-1]) != s.interval {
 			m.spectrumClear()
 			s.Message = "样本缺失或时间不连续，已拒绝分析并清除时频历史"
 			return
 		}
-		values[i] = f.Values[s.channel]
 	}
-	result, err := s.analyzer.Analyze(values)
+	result, err := analyzer.Analyze(values)
 	if err != nil {
 		m.spectrumClear()
 		s.Message = "分析失败：" + err.Error()
@@ -230,28 +479,25 @@ func (m *Model) spectrumAnalyze(frames []ScopeFrame, live bool) {
 	// Do not compress a skipped interval between otherwise valid FFT windows.
 	historyGap := false
 	if live && len(s.historyTimes) > 0 {
-		center := spectrumFrameCenter(frames)
+		center := spectrumSampleCenter(times)
 		previous := s.historyTimes[len(s.historyTimes)-1]
 		if center.IsZero() || previous.IsZero() || center.Sub(previous) != time.Duration(s.size-s.overlap)*s.interval {
 			historyGap = true
-			m.spectrumClear()
+			s.spectrumDropHistory()
 		}
 	}
 	s.last = result
+	s.lastAnalyzer, s.lastPadded = analyzer, padded
 	s.interrupted = false
 	m.spectrumUpdatePlot(result, live)
-	s.waveform.Clear()
-	s.waveform.SetWindow(time.Duration(s.size) * s.interval)
-	for _, f := range frames {
-		s.waveform.PushFrame(uikit.ScopeFrame{Time: f.Time, Values: []float64{f.Values[s.channel]}})
-	}
 	if live {
 		s.history = append(s.history, s.spectrumDisplayBins())
-		s.historyTimes = append(s.historyTimes, spectrumFrameCenter(frames))
-		if len(s.history) > 64 {
-			s.history = s.history[len(s.history)-64:]
-			s.historyTimes = s.historyTimes[len(s.historyTimes)-64:]
+		s.historyTimes = append(s.historyTimes, spectrumSampleCenter(times))
+		if len(s.history) > maxSpectrumHistoryWindows {
+			s.history = s.history[len(s.history)-maxSpectrumHistoryWindows:]
+			s.historyTimes = s.historyTimes[len(s.historyTimes)-maxSpectrumHistoryWindows:]
 		}
+		s.historyRaw = false
 		s.spectrumSetHistory()
 	}
 	peakIndex := 0
@@ -260,42 +506,53 @@ func (m *Model) spectrumAnalyze(frames []ScopeFrame, live bool) {
 			peakIndex = i
 		}
 	}
-	constant := true
+	// A peak that is negligible against the input, or the first resolvable bin
+	// after DC removal, is not a reading worth quoting as a peak. The flag is
+	// recomputed here because only this frame has the raw sample scale.
 	maxSample := 0.0
-	for _, value := range values {
+	for _, value := range values[:len(times)] {
 		maxSample = math.Max(maxSample, math.Abs(value))
 	}
-	for _, value := range values[1:] {
-		if value != values[0] {
-			constant = false
-			break
-		}
-	}
-	peak := "最新原始帧：无有效谱峰"
-	if s.activeRemoveDC && peakIndex == 1 && result.Amplitudes[peakIndex] > 0 {
-		peak = "最新原始帧：无可靠谱峰；能量集中在首个非零频点，低频与 DC 不可分辨，请延长采样时长或降低采样率"
-	} else if (!constant || !s.activeRemoveDC) && result.Amplitudes[peakIndex] > 0 {
-		peak = fmt.Sprintf("最新原始帧：最高谱峰频点 %.6g Hz · 线性幅度 %.6g", result.Frequencies[peakIndex], result.Amplitudes[peakIndex])
-		if result.Amplitudes[peakIndex] > maxSample*1e-12 {
-			if _, estimate, err := result.InterpolatedPeak(0, result.Frequencies[len(result.Frequencies)-1]); err == nil {
-				peak += fmt.Sprintf(" · 三点插值频率估计 %.6g Hz（适用于孤立峰）", estimate)
-			}
-		}
-		if warning, err := s.analyzer.AmplitudeEdgeWarning(peakIndex); err == nil && warning {
-			peak += "（靠近 DC 或奈奎斯特，幅度可能有偏差）"
-		}
-	}
-	s.Message = fmt.Sprintf("CH%d · %.6g Hz · %d 点 · %s 窗 · %.4g%% 重叠；%s；采样时长 %.6g 秒 · 频点间隔 %.6g Hz · 频率上限 %.6g Hz；频点间隔不等于频率测量精度；采样率来源见采样质量", s.channel+1, 1/s.interval.Seconds(), s.size, s.activeWindow, 100*float64(s.overlap)/float64(s.size), peak, float64(s.size)*s.interval.Seconds(), result.Frequencies[1]-result.Frequencies[0], result.Frequencies[len(result.Frequencies)-1])
+	s.peakUnreliable = result.Amplitudes[peakIndex] <= maxSample*1e-9 || (s.activeRemoveDC && peakIndex == 1 && result.Amplitudes[peakIndex] > 0)
+	// The caveat depends on the peak and on the time base that produced this
+	// window, so it is recomputed for every frame instead of carried over.
+	s.alias = m.spectrumAliasingWarning(result, peakIndex, analyzer)
+	// The status line carries only what needs saying: waiting, rejections and
+	// caveats. Parameters live in the parameter line and on the axes, and the
+	// reading lives in the measurement line, so nothing is stated twice.
+	s.Message = ""
 	if historyGap {
-		s.Message += "；到达间隔跳变，时频历史已清除"
+		s.spectrumStatus("到达间隔跳变，时频历史已清除")
+	}
+	if s.alias != "" {
+		s.spectrumStatus(s.alias)
 	}
 	m.spectrumMeasure()
 }
 
+// spectrumStatus appends one short status phrase without leaving a dangling
+// separator when the line was empty.
+func (s *spectrumState) spectrumStatus(text string) {
+	if text == "" {
+		return
+	}
+	if s.Message == "" {
+		s.Message = text
+		return
+	}
+	s.Message += "；" + text
+}
+
 // spectrumLockRate rebuilds the analyzer at the measured arrival interval so the
 // frequency axis reports observed Hz instead of the number typed into the form.
-// Bins and history are kept: every row is relabelled by the shared axis.
+// Windows already analysed at the old rate belong to a different frequency axis,
+// so they cannot be relabelled: the history and the partial live window are
+// dropped and rebuilt at the measured rate.
 func (m *Model) spectrumLockRate(interval time.Duration) {
+	m.spectrumLockRateFrom(interval, spectrumSourceArrival)
+}
+
+func (m *Model) spectrumLockRateFrom(interval time.Duration, source string) {
 	s := &m.spectrum
 	if interval <= 0 || s.analyzer == nil || !differs(interval, s.interval) {
 		return
@@ -304,90 +561,30 @@ func (m *Model) spectrumLockRate(interval time.Duration) {
 	if err != nil {
 		return
 	}
+	if source == "" {
+		source = spectrumSourceArrival
+	}
 	s.analyzer, s.interval = analyzer, interval
 	s.Rate = strconv.FormatFloat(1/interval.Seconds(), 'f', -1, 64)
+	s.source = source
 	// Windows analysed at the old rate are not re-labelled: their bins belong to
 	// a different frequency axis, so the history and the partial live window are
 	// dropped and rebuilt at the measured rate.
 	s.history, s.historyTimes = nil, nil
+	s.historyRaw = false
+	s.last, s.lastAnalyzer, s.lastPadded = Spectrum{}, nil, 0
+	s.peakUnreliable = false
 	s.averaged, s.held = nil, nil
 	s.averageCount = 0
 	s.liveStart, s.liveCount = 0, 0
 	s.liveNext, s.liveArrival = time.Time{}, time.Time{}
+	s.since = 0
 	s.interrupted = false
+	s.alias = ""
 	s.plot.SetHistory(nil, 0, 0)
-	s.Message = fmt.Sprintf("采样率已按实测到达节奏锁定为 %.6g Hz；时频历史按新时间基准重新采集", 1/interval.Seconds())
-}
-
-func (m *Model) spectrumGraphSelection() {
-	s := &m.spectrum
-	frozen := m.ScopePaused || m.Scope.Triggered()
-	if !frozen {
-		s.cursorFrozen = false
-		return
-	}
-	if !s.cursorFrozen {
-		// Discard clicks made while the capture was still moving.
-		s.cursorFrozen = true
-		frames := m.Scope.Frames()
-		s.waveform.Clear()
-		for _, f := range frames[max(0, len(frames)-s.size):] {
-			if s.channel < len(f.Values) {
-				s.waveform.PushFrame(uikit.ScopeFrame{Time: f.Time, Values: []float64{f.Values[s.channel]}})
-			}
-		}
-		s.cursorA, s.cursorB = time.Time{}, time.Time{}
-		return
-	}
-	a, b := s.waveform.CursorTimes()
-	if a.Equal(s.cursorA) && b.Equal(s.cursorB) {
-		return
-	}
-	s.cursorA, s.cursorB = a, b
-	if a.IsZero() || b.IsZero() {
-		return
-	}
-	frames := m.Scope.Frames()
-	// A completed pair always starts a fresh pair, including rejected ranges.
-	defer func() {
-		if x, y := s.waveform.CursorTimes(); !x.IsZero() || !y.IsZero() {
-			s.waveform.Clear()
-			for _, f := range frames[max(0, len(frames)-s.size):] {
-				if s.channel < len(f.Values) {
-					s.waveform.PushFrame(uikit.ScopeFrame{Time: f.Time, Values: []float64{f.Values[s.channel]}})
-				}
-			}
-		}
-		s.cursorA, s.cursorB = time.Time{}, time.Time{}
-	}()
-	nearest := func(at time.Time) int {
-		if len(frames) == 0 || at.Before(frames[0].Time) || at.After(frames[len(frames)-1].Time) {
-			return -1
-		}
-		index := -1
-		var distance time.Duration
-		for i, frame := range frames {
-			if frame.Time.IsZero() {
-				continue
-			}
-			d := frame.Time.Sub(at)
-			if d < 0 {
-				d = at.Sub(frame.Time)
-			}
-			if index < 0 || d < distance {
-				index, distance = i, d
-			}
-		}
-		return index
-	}
-	first, second := nearest(a), nearest(b)
-	if first < 0 || second < 0 {
-		s.Message = "游标时间超出保留样本范围，请重新选点"
-		return
-	}
-	start, end := min(first, second), max(first, second)
-	s.Start, s.End = strconv.Itoa(start), strconv.Itoa(end)
-	m.spectrumSelection()
+	m.selection.Clear()
+	m.selectionMsg = fmt.Sprintf("采样率已按%s锁定，保留样本重新采集", source)
+	s.Message = fmt.Sprintf("采样率已按%s锁定为 %.6g Hz；时频历史按新时间基准重新采集", source, 1/interval.Seconds())
 }
 
 func (m *Model) spectrumSelection() {
@@ -396,50 +593,63 @@ func (m *Model) spectrumSelection() {
 		s.Message = "请先应用固定采样率和频谱设置"
 		return
 	}
-	if m.Scope.interval != s.interval {
-		s.Message = "示波器选区时间基准与频谱采样率不一致，无法分析选区"
+	if !s.paused {
+		s.Message = "请先暂停频谱采样再分析选区"
 		return
 	}
-	if !m.ScopePaused && !m.Scope.Triggered() {
-		s.Message = "请先暂停示波器捕获"
-		return
-	}
-	frames := m.Scope.Frames()
+	frames := m.selection.Frames()
 	start, e1 := strconv.Atoi(s.Start)
 	end, e2 := strconv.Atoi(s.End)
-	if e1 != nil || e2 != nil || start < 0 || end < start || end >= len(frames) || end-start+1 < s.size {
-		s.Message = fmt.Sprintf("选区须在 0–%d 内，至少包含 %d 个连续样本（含首尾）", len(frames)-1, s.size)
+	if e1 != nil || e2 != nil || start < 0 || end < start || end >= len(frames) {
+		s.Message = fmt.Sprintf("选区须在 0–%d 内", len(frames)-1)
 		return
 	}
 	length := end - start + 1
-	if s.SelectionMode == "选区整体频谱" {
-		if length != s.size {
-			s.Message = fmt.Sprintf("选区整体频谱须恰好包含 %d 个样本；请调整选区或 FFT 点数（上限 %d）", s.size, maxSpectrumCaptureFrameSize)
+	whole := s.SelectionMode == "选区整体频谱"
+	if whole {
+		if length < 4 || length > maxSpectrumWholeFrameSize {
+			s.Message = fmt.Sprintf("选区整体频谱须包含 4–%d 个连续样本；请缩短选区", maxSpectrumWholeFrameSize)
 			return
 		}
+	} else if length < s.size {
+		s.Message = fmt.Sprintf("选区须在 0–%d 内，至少包含 %d 个连续样本（含首尾）", len(frames)-1, s.size)
+		return
 	} else if _, err := spectrumCaptureFrameCount(length, s.size, s.overlap); err != nil {
 		s.Message = fmt.Sprintf("选区最多支持 %d 窗；请缩短选区或降低重叠率", maxSpectrumCaptureFrames)
 		return
 	}
-	values := make([]float64, end-start+1)
-	for i := range values {
+	values := make([]float64, length)
+	times := make([]time.Time, length)
+	for i := 0; i < length; i++ {
 		f := frames[start+i]
-		if s.channel >= len(f.Values) || math.IsNaN(f.Values[s.channel]) || math.IsInf(f.Values[s.channel], 0) || (i > 0 && f.Time.Sub(frames[start+i-1].Time) != s.interval) {
+		if math.IsNaN(f.Value) || math.IsInf(f.Value, 0) || (i > 0 && f.Time.Sub(frames[start+i-1].Time) != s.interval) {
 			m.spectrumClear()
 			s.Message = "样本缺失或时间不连续，已拒绝分析并清除时频历史"
 			return
 		}
-		values[i] = f.Values[s.channel]
+		values[i], times[i] = f.Value, f.Time
 	}
-	if s.SelectionMode == "选区整体频谱" {
-		s.history = nil
-		s.historyTimes = nil
-		s.averaged, s.held = nil, nil
-		s.averageCount = 0
-		s.plot.SetHistory(nil, 0, 0)
-		m.spectrumAnalyze(frames[start:end+1], false)
+	// A selected spectrum is independent of the live history.
+	s.history = nil
+	s.historyTimes = nil
+	s.historyRaw = false
+	s.averaged, s.held = nil, nil
+	s.averageCount = 0
+	s.plot.SetHistory(nil, 0, 0)
+	if whole {
+		// Zero-padding the whole selection keeps every selected sample in one
+		// window; padding narrows the bin spacing but does not add resolution.
+		padded := spectrumPaddedFrameSize(length)
+		analyzer, err := NewSpectrumAnalyzerWithOptions(padded, 1/s.interval.Seconds(), SpectrumOptions{Window: spectrumWindow(s.activeWindow), RemoveDC: s.activeRemoveDC})
+		if err != nil {
+			s.Message = "分析设置无效：" + err.Error()
+			return
+		}
+		samples := make([]float64, padded)
+		copy(samples, values)
+		m.spectrumAnalyzeSamples(samples, times, analyzer, padded-length, false)
 		s.Mode = "频谱"
-		s.Message += "；选区整体频谱（全部选中样本，单窗）"
+		s.spectrumStatus(fmt.Sprintf("选区整体频谱：%d 个选中样本零填充到 %d 点", length, padded))
 		return
 	}
 	results, err := AnalyzeSpectrumCapture(values, SpectrumCaptureOptions{
@@ -451,46 +661,49 @@ func (m *Model) spectrumSelection() {
 		s.Message = "分析失败：" + err.Error()
 		return
 	}
-	// A selected spectrum is independent of the live history.
-	s.history = nil
-	s.historyTimes = nil
-	s.averaged, s.held = nil, nil
-	s.averageCount = 0
-	s.plot.SetHistory(nil, 0, 0)
 	last := results[len(results)-1]
 	m.spectrumAnalyze(frames[start+last.Start:start+last.Start+s.size], false)
 	if len(results) > 1 {
-		s.averaged, s.held = nil, nil
-		s.averageCount = 0
 		for _, frame := range results {
-			m.spectrumUpdatePlot(frame.Spectrum, true)
-			s.history = append(s.history, s.spectrumDisplayBins())
-			window := frames[start+frame.Start : start+frame.Start+s.size]
-			s.historyTimes = append(s.historyTimes, spectrumFrameCenter(window))
-			if len(s.history) > 64 {
-				s.history = s.history[1:]
-				s.historyTimes = s.historyTimes[1:]
+			s.history = append(s.history, s.spectrumQuantityBins(frame.Spectrum))
+			s.historyTimes = append(s.historyTimes, spectrumSampleCenter(times[frame.Start:frame.Start+s.size]))
+			if len(s.history) > maxSpectrumHistoryWindows {
+				s.history = s.history[len(s.history)-maxSpectrumHistoryWindows:]
+				s.historyTimes = s.historyTimes[len(s.historyTimes)-maxSpectrumHistoryWindows:]
 			}
 		}
+		s.historyRaw = true
 		s.spectrumSetHistory()
 		s.Mode = "时频图"
-		s.Message += fmt.Sprintf("；分窗时频：选区 %d 窗，显示最近 %d 窗，末尾不足一窗的样本已忽略", len(results), len(s.history))
+		s.spectrumStatus(fmt.Sprintf("分窗时频：选区 %d 窗，显示最近 %d 窗", len(results), len(s.history)))
 	} else {
 		s.Mode = "频谱"
 	}
 }
 
-func spectrumFrameCenter(frames []ScopeFrame) time.Time {
-	if len(frames) == 0 || frames[0].Time.IsZero() {
-		return time.Time{}
+// spectrumPaddedFrameSize returns the smallest usable FFT size that can hold
+// length samples. Padding is zero fill, so it only interpolates the spectrum.
+func spectrumPaddedFrameSize(length int) int {
+	size := 4
+	for size < length && size < maxSpectrumWholeFrameSize {
+		size <<= 1
 	}
-	return frames[0].Time.Add(frames[len(frames)-1].Time.Sub(frames[0].Time) / 2)
+	return size
 }
 
+func spectrumSampleCenter(times []time.Time) time.Time {
+	if len(times) == 0 || times[0].IsZero() {
+		return time.Time{}
+	}
+	return times[0].Add(times[len(times)-1].Sub(times[0]) / 2)
+}
+
+// spectrumSetHistory publishes the retained windows on the plot's time axis;
+// the settings rail owns the explanation of how they were produced.
 func (s *spectrumState) spectrumSetHistory() {
 	s.plot.SetHistory(s.history, 0.5/s.interval.Seconds(), float64(s.size-s.overlap)*s.interval.Seconds())
 	if len(s.historyTimes) > 0 {
-		s.plot.SetHistoryTiming(s.historyTimes[0], float64(s.size)*s.interval.Seconds(), "Averaged spectrum; time base follows the measured arrival cadence; discontinuities clear history")
+		s.plot.SetHistoryTiming(s.historyTimes[0])
 	}
 }
 
@@ -551,6 +764,22 @@ func (s *spectrumState) spectrumDisplayBins() []float64 {
 	return append([]float64(nil), s.averaged...)
 }
 
+// spectrumQuantityBins returns one raw frame in the selected display quantity,
+// without averaging or peak hold. Selected time-frequency windows use it so a
+// heatmap row is the spectrum of exactly that window.
+func (s *spectrumState) spectrumQuantityBins(r Spectrum) []float64 {
+	values := r.Amplitudes
+	switch s.activeQuantity {
+	case "RMS":
+		values = r.RMS
+	case "PSD":
+		values = r.PSD
+	case "ASD":
+		values = r.ASD
+	}
+	return append([]float64(nil), values...)
+}
+
 func (m *Model) spectrumMeasure() {
 	s := &m.spectrum
 	r := s.last
@@ -577,27 +806,32 @@ func (m *Model) spectrumMeasure() {
 		s.Measurement = "峰值：" + err.Error()
 		return
 	}
-	unreliablePeak := peak.Amplitude == 0 || (s.activeRemoveDC && peak.Bin == 1)
+	unreliablePeak := peak.Amplitude == 0 || s.peakUnreliable || (s.activeRemoveDC && peak.Bin == 1)
 	values, quantity, unit := s.measurementSeries(r)
+	analyzer := s.lastAnalyzer
+	if analyzer == nil {
+		analyzer = s.analyzer
+	}
 	if unreliablePeak {
-		s.Measurement = "最新原始帧测量：频带内无可靠谱峰"
+		s.Measurement = "频带内无可靠谱峰"
 		if peak.Amplitude > 0 {
-			s.Measurement += "（首个非零频点靠近 DC，低频不可分辨；请延长采样时长或降低采样率）"
+			s.Measurement += "（贴近 DC，低频不可分辨；降低采样率或改用选区）"
 		}
 	} else {
-		s.Measurement = fmt.Sprintf("最新原始帧测量：%s 频带峰值 %.5g Hz / %.5g %s", quantity, peak.Frequency, values[peak.Bin], unit)
-		if warning, err := s.analyzer.AmplitudeEdgeWarning(peak.Bin); err == nil && warning {
-			s.Measurement += "（靠近 DC 或奈奎斯特，幅度可能有偏差）"
+		// The y axis already names the quantity; the line quotes its value and unit.
+		s.Measurement = fmt.Sprintf("频带峰值 %.6g Hz · %.5g %s", peak.Frequency, values[peak.Bin], unit)
+		if warning, err := analyzer.AmplitudeEdgeWarning(peak.Bin); err == nil && warning {
+			s.Measurement += "（贴近 DC/奈奎斯特，幅度可能有偏差）"
 		}
 	}
-	s.Measurement += fmt.Sprintf("；频带均方 %.5g 输入单位² (Σ PSD·Δf)", power)
+	s.Measurement += fmt.Sprintf("；均方 %.5g 输入单位²", power)
 	// Three-point interpolation is defined on amplitude-like bins only.
 	if s.Interpolate && !unreliablePeak && (quantity == "峰值" || quantity == "RMS") {
 		_, frequency, err := r.InterpolatedPeak(low, high)
 		if err != nil {
 			s.Measurement += "；插值不可用：" + err.Error()
 		} else {
-			s.Measurement += fmt.Sprintf("；三点插值 %.5g Hz（弱信号、邻峰及窗函数可能造成偏差）", frequency)
+			s.Measurement += fmt.Sprintf("；三点插值 %.6g Hz", frequency)
 		}
 	}
 	if s.Fundamental == "" {
@@ -616,7 +850,7 @@ func (m *Model) spectrumMeasure() {
 		s.Measurement += "；THD：" + err.Error()
 		return
 	}
-	s.Measurement += fmt.Sprintf("；THD %.4g%%（基频频点 %.5g Hz，积分 ±%d 点至 %d 次谐波）", 100*thd, r.Frequencies[bin], width, order)
+	s.Measurement += fmt.Sprintf("；THD %.4g%%（基频 %.5g Hz，±%d 点至 %d 次谐波）", 100*thd, r.Frequencies[bin], width, order)
 }
 
 // measurementSeries returns the values the chart draws and what they are, so a

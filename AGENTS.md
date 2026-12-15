@@ -49,7 +49,7 @@ go test -race -count=1 ./...            # shared state; must be clean
 go test -list '.*' ./...                # enumerate test functions
 ```
 
-All of the above are green as of 2026-10-20; `gofmt -l .` is empty.
+All of the above are green as of 2026-12-14 (330 top-level test functions); `gofmt -l .` is empty.
 
 ### `go tool mygo` works now
 
@@ -171,8 +171,7 @@ The rules that keep them working:
 ### Settings live in one rail, in one order
 
 The instrument tabs used to grow three different settings surfaces: a 280 px chart
-drawer with its own ✕, a 330 px spectrum drawer, and a 150 px scroll box buried
-inside the scope's plot card. Same controls, three look-alikes.
+drawer with its own ✕, and a 330 px spectrum drawer. Same controls, look-alikes.
 
 - **`internal/app/settings_rail.go` is the only rail.** `settingsRail(c, title,
   hint, scroll, body)` fixes the width (`settingsRailWidth = 320`), the title, the
@@ -189,35 +188,67 @@ inside the scope's plot card. Same controls, three look-alikes.
   caption above its trigger; dropping a caption and a drop-down into one `ui.Row`
   truncates both to a dash (seen in the 显示 group).
 
-Layout tests: `TestScopeViewAcceptance`, `TestScopePulseViewAcceptance`,
-`TestSpectrumFullViewReferenceAndLayout`, `TestSpectrumAdvancedControlsAndPlotSpace`,
-`TestApplyButtonsKeepOtherFormPending`.
+Layout tests: `TestSpectrumFullViewReferenceAndLayout`,
+`TestSpectrumAdvancedControlsAndPlotSpace`, `TestApplyButtonsKeepPendingFormValues`.
+
+### The frequency window has one source of truth
+
+The spectrum tab sits immediately after 实时曲线 (终端 / 实时曲线 / 频谱 /
+文件传输 / 配置): it is the frequency view of the same samples, so putting the
+chart and the spectrum at opposite ends of the tab strip is a product bug, not a
+layout preference.
+
+- **Gestures edit the form.** `SpectrumPlot.SetFrequencyRangeHandler` mirrors a
+  wheel zoom, a drag pan and a double-click reset into `FreqLow/FreqHigh`; the
+  next build feeds the same numbers back through `spectrumDisplay`. Never let
+  the drawn axis and the typed range be two competing windows.
+- **Automatic stays automatic.** A window as wide as the data, or `0–0`, stores
+  the automatic range, so a later FFT-size change still spans the full band.
+  Clamp to the data bounds, keep at least full/2048 of span, and keep the
+  frequency under the pointer fixed while zooming.
+- **Ticks carry units.** `frequencyTicks` labels round values through
+  `spectrumFrequencyLabel` (Hz/kHz/MHz), and the dB limits are the drawn
+  vertical axis. A bare bin index or an unlabeled decimal is not an instrument
+  axis.
+
+Regression tests: `TestSpectrumWheelZoomAnchorsDragPansAndDoubleClickResets`,
+`TestSpectrumAxisGesturesWriteDisplayFields`, `TestSpectrumFrequencyTicksUseUnits`,
+`TestTabsReachableAtMinimumWindowSize`.
 
 ### Time base and frequency axis are measured, never assumed
 
-Every Hz the scope or the spectrum reports is derived from the time between
+Every Hz the spectrum reports is derived from the time between
 frames, so that interval has to come from the line, not from the form.
 
 - **One read is not one sample.** `Model.packetTimes` divides the interval since
   the previous read across the packets the read contained, last packet at the
   read's own timestamp. A burst that follows a long pause is compressed to the
   observed cadence, so a five-second stall is never spread into five seconds of
-  invented samples. Without this, twenty lines in one read share one timestamp:
-  the scope stacks them and the spectrum measures nothing.
+  invented samples. Without this, twenty lines in one read share one timestamp
+  and the spectrum measures nothing.
 - **The cadence is a median, not a mean.** `cadence` keeps the last 128
   inter-frame intervals, reports their median, the median absolute deviation as
   `jitter`, and counts interruptions (an interval over 1.5× the median). One
   stall must not rescale every past sample.
 - **A measured cadence replaces the assumed rate.** After 16 frames
-  `Model.lockCadence` rescales the scope's grid (`RescaleSampleInterval`) and
-  rebuilds the spectrum analyzer (`spectrumLockRate`) when they disagree by more
-  than 1% (5% on a jittery line). Both restart their capture: frames stamped with
-  the old step must not be mixed into a window measured on the new one. This is
+  `Model.lockCadence` rebuilds the spectrum analyzer (`spectrumLockRate`) when it
+  disagrees with the arrival cadence by more than 1% (5% on a jittery line). The
+  capture restarts: samples stamped with the old step must not be mixed into a
+  window measured on the new one. This is
   what keeps `1 Hz × (assumed/actual)` from being reported as fact — the failure
   the old code shipped.
-- **A real gap is a gap.** In fixed mode `AddFrame` keeps frames on the grid
-  until one arrives more than 1.5 steps late, which starts a new segment at the
-  arrival; the spectrum resets its FFT window for the same reason. The old
+- **The virtual device's known grid is the exception.** `VIRTUAL_IOT` emits on
+  the interval its sample-rate control selects and delivers several due lines per
+  read. `Model.virtualGridSampling` makes `packetTimes` stamp every line from that
+  configured step instead of splitting the read span, and `lockCadence` leaves
+  both instruments alone; otherwise the batch spacing (5 ms for a 2 ms grid) was
+  measured as ~562 Hz with invented jitter and gaps. Headers say
+  `虚拟设备固定网格 … 按配置` rather than `已按实测锁定`, and the spectrum reports
+  its gap count as unknown because a read says nothing about line spacing.
+  Regression test: `TestVirtualFixedGridIgnoresBatchArrivals`.
+- **A real gap is a gap.** A sample more than 1.5 steps late restarts the
+  spectrum's FFT window at the arrival instead of folding the missing interval
+  into a frame that never existed. The old
   "discontinuity" checks compared synthetic timestamps and could never fire.
 - **dB limits are the axis.** `SpectrumPlot.lineBounds` returns `dbMin/dbMax`
   when dB is on: a lower/upper limit the user typed must be the axis drawn, in

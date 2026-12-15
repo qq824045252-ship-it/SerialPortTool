@@ -20,14 +20,13 @@ type recordingState struct {
 	closing                                 *recordingRun
 	replay                                  *replayRun
 	replayDisplay                           bool
-	liveScopeTiming, liveScopeRate          string
-	liveScopeInterval                       time.Duration
-	liveScopeVirtual                        bool
 	seekIndex, selectionStart, selectionEnd string
 	replayPaused                            bool
 	replayGeneration                        uint64
 	failure                                 error
 	duckdbWarning                           string
+	duckdbCheck                             string
+	duckdbCheckOK, duckdbCheckBusy          bool
 }
 type recordingRun struct {
 	queue           chan recording.Sample
@@ -78,7 +77,7 @@ func (m *Model) RecordingStart(path string) error {
 	if !m.Session.BlockPause() {
 		return errors.New("请先继续接收，再开始录制")
 	}
-	settings, _ := json.Marshal(struct{ ScopeTiming, ScopeRate, ScopeWindow, ScopeMode, SpectrumRate string }{m.ScopeTiming, m.ScopeRate, m.ScopeWindow, m.ScopeMode, m.spectrum.Rate})
+	settings, _ := json.Marshal(struct{ SpectrumRate string }{m.spectrum.Rate})
 	device, _ := json.Marshal(struct {
 		Port string `json:"port"`
 	}{m.SelectedPort})
@@ -89,6 +88,8 @@ func (m *Model) RecordingStart(path string) error {
 	m.recording.Path = path
 	m.recording.failure = nil
 	m.recording.duckdbWarning = ""
+	m.recording.duckdbCheck = ""
+	m.recording.duckdbCheckOK, m.recording.duckdbCheckBusy = false, false
 	if len(m.Decoder.buf) > 0 {
 		m.Decoder.discardPartialLine()
 	}
@@ -342,15 +343,9 @@ func (m *Model) ReplayRecording(path string, consume func(recording.Metadata, re
 	m.recording.replayPaused = false
 	m.recording.replayGeneration++
 	m.recording.replay = r
-	if !m.recording.replayDisplay {
-		m.recording.liveScopeTiming, m.recording.liveScopeRate = m.ScopeTiming, m.ScopeRate
-		m.recording.liveScopeInterval = m.Scope.Interval()
-		m.recording.liveScopeVirtual = m.Scope.virtualTiming
-	}
 	m.recording.replayDisplay = true
-	m.ScopeReset()
-	_ = m.Scope.SetTiming(time.Time{}, 0)
-	m.ScopeTiming = "接收时间"
+	m.spectrum.paused = false
+	m.selection.Clear()
 	m.Chart.Clear()
 	if len(m.Decoder.buf) > 0 {
 		m.Decoder.discardPartialLine()
@@ -426,7 +421,7 @@ func (m *Model) replayWorker(r *replayRun, path string, generation uint64, consu
 				}
 				m.Updater(func() {
 					if m.recording.replay == r && m.recording.replayGeneration == cmd.generation {
-						m.ScopeReset()
+						m.selection.Clear()
 						m.Chart.Clear()
 					}
 				})
@@ -548,16 +543,13 @@ func (m *Model) ReplayStop() {
 func (m *Model) leaveReplayDisplay() {
 	if m.recording.replayDisplay {
 		m.recording.replayDisplay = false
-		m.ScopeTiming, m.ScopeRate = m.recording.liveScopeTiming, m.recording.liveScopeRate
-		m.ScopeReset()
+		m.selection.Clear()
 		m.Chart.Clear()
 		m.resetChartChannelNames()
 		partial := m.Decoder.skipUntilNewline
-		if m.scopeVirtualLive() {
+		if m.virtualDeviceLive() {
 			m.spectrumVirtualRate()
 		} else {
-			_ = m.Scope.SetTiming(time.Time{}, m.recording.liveScopeInterval)
-			m.Scope.virtualTiming = m.recording.liveScopeVirtual
 			m.arrival.reset()
 			m.rxLast = time.Time{}
 		}

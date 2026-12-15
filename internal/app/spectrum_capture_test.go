@@ -43,13 +43,11 @@ func TestSpectrumSelectionRejectsExcessiveWindows(t *testing.T) {
 	m := New(nil, nil)
 	s := &m.spectrum
 	s.Size, s.Rate, s.Overlap = "8", "16", "87.5"
-	m.ScopeTiming, m.ScopeRate = "固定采样率", s.Rate
-	m.ScopeApplyTiming()
 	m.spectrumApply()
 	for i := 0; i < 136; i++ {
-		m.scopeReceive(TelemetryPacket{Names: []string{"x"}, Values: []float64{float64(i)}}, time.Now())
+		m.receiveTelemetryPacket(TelemetryPacket{Names: []string{"x"}, Values: []float64{float64(i)}}, time.Now())
 	}
-	m.ScopeTogglePause()
+	m.SpectrumTogglePause()
 	s.Start, s.End = "0", "135"
 	m.spectrumSelection()
 	if !strings.Contains(s.Message, "最多支持 128 窗") {

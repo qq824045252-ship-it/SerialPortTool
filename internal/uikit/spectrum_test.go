@@ -2,6 +2,7 @@ package uikit
 
 import (
 	"math"
+	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -112,7 +113,7 @@ func TestSpectrumScalingAndSelection(t *testing.T) {
 	s.SetHistory([][]float64{{0, .1, 1}, {1, .1, 0}}, 1000, 1)
 	s.SetMode(SpectrumHeatmap)
 	tt.Frame()
-	if !tt.HasText("Time (rows), oldest to newest   •   Amplitude (dB): -40 → 0") {
+	if !tt.HasText("幅度 -40 → 0 dB") {
 		t.Fatalf("missing dB legend: %q", tt.Texts())
 	}
 	if err := tt.Click("Time-frequency heatmap"); err != nil {
@@ -141,12 +142,12 @@ func TestSpectrumPowerDecibelsAndCursor(t *testing.T) {
 	s.selected, s.selectedHz = true, 50
 	tt := ui.NewTester(func(ctx *ui.Context) { s.View(ctx) }, 800, 500)
 	tt.Frame()
-	if !tt.HasText("Selected: 50 Hz   •   Bin: 50 Hz, 0.01 (input units), -20 dB relative to 1 (input units)") || !tt.HasText("Power (dB)") {
+	if !tt.HasText("选中 50 Hz   ·   频点 50 Hz · 0.01 输入单位 · -20 dB") || !tt.HasText("Power (dB)") {
 		t.Fatalf("power cursor: %q", tt.Texts())
 	}
 	s.selectedHz = 0
 	tt.Frame()
-	if !tt.HasText("Selected: 0 Hz   •   Bin: 0 Hz, 0 (input units), -Inf dB relative to 1 (input units)") {
+	if !tt.HasText("选中 0 Hz   ·   频点 0 Hz · 0 输入单位 · -Inf dB") {
 		t.Fatalf("zero cursor: %q", tt.Texts())
 	}
 	if !s.SetDecibels(true, -40, 0, 1) || s.powerDB {
@@ -154,14 +155,14 @@ func TestSpectrumPowerDecibelsAndCursor(t *testing.T) {
 	}
 	s.selectedHz = 50
 	tt.Frame()
-	if !tt.HasText("Selected: 50 Hz   •   Bin: 50 Hz, 0.01 (input units), -40 dB relative to 1 (input units)") {
+	if !tt.HasText("选中 50 Hz   ·   频点 50 Hz · 0.01 输入单位 · -40 dB") {
 		t.Fatalf("amplitude cursor: %q", tt.Texts())
 	}
 	s.SetHistory([][]float64{{.1, 1}}, 100, 1)
 	s.SetMode(SpectrumHeatmap)
 	s.SetPowerDecibels(true, -10, 10, 1)
 	tt.Frame()
-	if !tt.HasText("Time (rows), oldest to newest   •   Power (dB): -10 → 10") {
+	if !tt.HasText("功率 -10 → 10 dB") {
 		t.Fatalf("power heatmap legend: %q", tt.Texts())
 	}
 }
@@ -182,7 +183,7 @@ func TestSpectrumReferenceSnapshot(t *testing.T) {
 	}
 	tt := ui.NewTester(func(ctx *ui.Context) { s.View(ctx) }, 800, 500)
 	tt.Frame()
-	if !tt.HasText("● Live") || !tt.HasText("● Reference (frozen)") {
+	if !tt.HasText("● 实时") || !tt.HasText("● 参考（已冻结）") {
 		t.Fatalf("missing reference legend: %q", tt.Texts())
 	}
 	s.SetDecibels(true, -40, 10, 1)
@@ -191,13 +192,13 @@ func TestSpectrumReferenceSnapshot(t *testing.T) {
 	s.SetHistory([][]float64{{1, 2}}, 300, 1)
 	s.SetMode(SpectrumHeatmap)
 	tt.Frame()
-	if tt.HasText("● Reference (frozen)") || s.referenceMaxHz != 100 {
+	if tt.HasText("● 参考（已冻结）") || s.referenceMaxHz != 100 {
 		t.Fatal("heatmap must hide but preserve reference")
 	}
 	s.SetMode(SpectrumLine)
 	s.ClearReference()
 	tt.Frame()
-	if tt.HasText("● Reference (frozen)") || len(s.referenceBins) != 0 {
+	if tt.HasText("● 参考（已冻结）") || len(s.referenceBins) != 0 {
 		t.Fatal("reference was not cleared")
 	}
 	s.SetReference([]float64{1}, math.Inf(1))
@@ -294,8 +295,119 @@ func TestSpectrumSingleWindowTimeLabel(t *testing.T) {
 	s.SetMode(SpectrumHeatmap)
 	tt := ui.NewTester(func(ctx *ui.Context) { s.View(ctx) }, 800, 500)
 	tt.Frame()
-	if !tt.HasText("0 (center)") || tt.HasText("0.25") || tt.HasText("0.5") || tt.HasText("0.75") {
+	if !tt.HasText("0（中心）") || tt.HasText("0.25") || tt.HasText("0.5") || tt.HasText("0.75") {
 		t.Fatalf("single window must show only its center time: %q", tt.Texts())
+	}
+}
+
+// TestSpectrumWheelZoomAnchorsDragPansAndDoubleClickResets pins the axis
+// gestures: the wheel keeps the frequency under the pointer fixed, a drag moves
+// the window with the pointer instead of jumping, a double click returns to the
+// full band, and the caller hears about every window the plot decides on.
+func TestSpectrumWheelZoomAnchorsDragPansAndDoubleClickResets(t *testing.T) {
+	s := NewSpectrumPlot()
+	s.SetSpectrum([]float64{1, 2, 3, 2, 1}, 1000)
+	var syncedLo, syncedHi float64
+	s.SetFrequencyRangeHandler(func(lo, hi float64) { syncedLo, syncedHi = lo, hi })
+	tt := ui.NewTester(func(ctx *ui.Context) { s.View(ctx) }, 800, 500)
+	tt.Frame()
+	area, ok := tt.Find("One-sided spectrum")
+	if !ok || area.W <= 0 || area.H <= 0 {
+		t.Fatalf("plot area missing: %+v found=%v", area, ok)
+	}
+	if lo, hi := s.VisibleFrequencyBounds(); lo != 0 || hi != 1000 {
+		t.Fatalf("automatic band = %g, %g", lo, hi)
+	}
+
+	anchor := 0.8
+	x, y := area.X+area.W*float32(anchor), area.Y+area.H/2
+	tt.Scroll(x, y, 0, -1)
+	tt.Frame()
+	lo, hi := s.VisibleFrequencyBounds()
+	if !(hi-lo < 1000) || !(hi > lo) || !s.Zoomed() {
+		t.Fatalf("wheel did not zoom: %g, %g", lo, hi)
+	}
+	if got := lo + anchor*(hi-lo); math.Abs(got-1000*anchor) > 1 {
+		t.Fatalf("zoom moved the anchored frequency: %g Hz, want %g Hz", got, 1000*anchor)
+	}
+	if syncedLo != lo || syncedHi != hi {
+		t.Fatalf("handler got %g, %g; plot draws %g, %g", syncedLo, syncedHi, lo, hi)
+	}
+
+	// Dragging left moves the content left, so the window slides to higher
+	// frequencies while keeping the span the wheel chose.
+	span := hi - lo
+	tt.Press(x, y)
+	tt.Move(x-area.W*0.25, y)
+	tt.Release(x-area.W*0.25, y)
+	tt.Frame()
+	pannedLo, pannedHi := s.VisibleFrequencyBounds()
+	if math.Abs((pannedHi-pannedLo)-span) > 1e-6 || pannedLo <= lo {
+		t.Fatalf("drag did not pan: %g, %g from %g, %g", pannedLo, pannedHi, lo, hi)
+	}
+
+	// A double click is two presses at the same point, and it restores the
+	// automatic range both on the plot and in the caller's form.
+	cx, cy := area.X+area.W/2, area.Y+area.H/2
+	tt.Press(cx, cy)
+	tt.Release(cx, cy)
+	tt.Press(cx, cy)
+	tt.Release(cx, cy)
+	tt.Frame()
+	if s.Zoomed() {
+		t.Fatalf("double click kept the zoom: %v", s.freqMin)
+	}
+	if syncedLo != 0 || syncedHi != 0 {
+		t.Fatalf("handler got %g, %g after reset", syncedLo, syncedHi)
+	}
+	if lo, hi := s.VisibleFrequencyBounds(); lo != 0 || hi != 1000 {
+		t.Fatalf("reset band = %g, %g", lo, hi)
+	}
+}
+
+// TestSpectrumLogZoomKeepsPositiveAxis checks that a wheel zoom on the log axis
+// cannot walk the window down to DC, where it has no coordinates.
+func TestSpectrumLogZoomKeepsPositiveAxis(t *testing.T) {
+	s := NewSpectrumPlot()
+	s.SetSpectrum([]float64{1, 2, 3, 2, 1}, 1000)
+	s.SetFrequencyRange(10, 1000, true)
+	for i := 0; i < 40; i++ {
+		s.ZoomFrequency(1.5)
+	}
+	lo, hi := s.VisibleFrequencyBounds()
+	if !(lo > 0) || !(hi > lo) || hi > 1000 {
+		t.Fatalf("log zoom left the axis: %g, %g", lo, hi)
+	}
+}
+
+// TestSpectrumFrequencyTicksUseUnits pins the readability fix: every bottom
+// tick states its unit instead of a bare decimal number.
+func TestSpectrumFrequencyTicksUseUnits(t *testing.T) {
+	for _, tc := range []struct {
+		maxHz float64
+		want  string
+	}{
+		{1000, " Hz"},
+		{44100, " kHz"},
+	} {
+		s := NewSpectrumPlot()
+		s.SetSpectrum(make([]float64, 2049), tc.maxHz)
+		ticks := s.frequencyTicks()
+		if len(ticks) < 2 {
+			t.Fatalf("%g Hz: too few ticks: %v", tc.maxHz, ticks)
+		}
+		found := false
+		for _, tick := range ticks {
+			if !strings.HasSuffix(tick.Label, " Hz") && !strings.HasSuffix(tick.Label, " kHz") && !strings.HasSuffix(tick.Label, " MHz") {
+				t.Fatalf("%g Hz: tick %q has no unit", tc.maxHz, tick.Label)
+			}
+			if strings.HasSuffix(tick.Label, tc.want) {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("%g Hz: no tick in %q: %v", tc.maxHz, tc.want, ticks)
+		}
 	}
 }
 
@@ -311,7 +423,7 @@ func TestSpectrumPlotNativeViews(t *testing.T) {
 	s.SetHistory([][]float64{{0, 1, 2}, nil, {math.NaN(), 4}, {1}}, 1000, .25)
 	s.SetMode(SpectrumHeatmap)
 	tt.Frame()
-	if !tt.HasText("Time-frequency heatmap") || !tt.HasText("Frequency (Hz)") || !tt.HasText("Time (rows), oldest to newest   •   Linear amplitude: 0 → 4") {
+	if !tt.HasText("Time-frequency heatmap") || !tt.HasText("Frequency (Hz)") || !tt.HasText("Time (clock, window center)") || !tt.HasText("线性幅度 0 → 4") {
 		t.Fatalf("missing heatmap labels: %q", tt.Texts())
 	}
 	if tt.FramePending() {

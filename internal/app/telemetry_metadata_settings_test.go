@@ -10,7 +10,7 @@ import (
 func TestTelemetryMetadataSettingsConfigRoundTrip(t *testing.T) {
 	m := New(nil, nil)
 	m.syncTelemetryMetadataSettings()
-	s := &m.cursor.metadataSettings
+	s := &m.capture.metadataSettings
 	s.sequence, s.bits, s.timestamp, s.unit = "seq", "16", "clock", "0.001"
 	if err := m.applyTelemetryMetadataSettings(); err != nil {
 		t.Fatal(err)
@@ -33,8 +33,8 @@ func TestTelemetryMetadataSettingsConfigRoundTrip(t *testing.T) {
 	if got := other.Decoder.metadata; got == nil || *got != *m.Decoder.metadata {
 		t.Fatalf("mapping: %+v", got)
 	}
-	if other.cursor.metadataSettings.unit != "0.001" {
-		t.Fatal(other.cursor.metadataSettings)
+	if other.capture.metadataSettings.unit != "0.001" {
+		t.Fatal(other.capture.metadataSettings)
 	}
 	if err := other.ImportConfig([]byte(`{"port":"VIRTUAL_IOT"}`)); err != nil {
 		t.Fatal(err)
@@ -54,7 +54,7 @@ func TestTelemetryMetadataInvalidSettingsPreserveMapping(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.syncTelemetryMetadataSettings()
-	m.cursor.metadataSettings.bits = "0"
+	m.capture.metadataSettings.bits = "0"
 	if err := m.applyTelemetryMetadataSettings(); err == nil {
 		t.Fatal("invalid bits accepted")
 	}

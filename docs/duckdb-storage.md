@@ -120,6 +120,37 @@ Missing channel values are SQL `NULL`, matching the JSONL `null` semantics. A
 checksum remains the authority on sample integrity; a DuckDB file is never
 treated as a verified recording on its own.
 
+## Checking whether the mirror has data
+
+An empty `.duckdb` file is still a valid file: the schema and a `sessions` row
+are written before the first sample. File size and existence therefore do not
+prove that samples were mirrored.
+
+In the app, stop the recording and press **检查 DuckDB** in the
+录制 / 回放 panel. The check reports the actual `samples` row count, the number
+of sessions and the latest status. "有数据" means `samples > 0`; an empty
+mirror is reported separately along with the reason the JSONL file is still
+usable. The file is locked while a recording is active, so stop and save first.
+
+From a DuckDB shell, the same question is one query:
+
+```sql
+-- actual rows present; this is the authoritative count
+SELECT count(*) AS samples FROM samples;
+
+-- declared count and status per session, written when the recording closes
+SELECT session_id, sample_count, status, mirror_error
+FROM sessions ORDER BY started_at;
+```
+
+```powershell
+duckdb capture.duckdb "SELECT count(*) AS samples FROM samples;"
+```
+
+`sample_count` is updated on close; `count(*)` is what is actually in the file,
+so a crash can leave the declaration at 0 while rows exist. JSONL remains the
+source of truth either way: a missing or empty mirror never invalidates it.
+
 ## Example queries
 
 ```sql

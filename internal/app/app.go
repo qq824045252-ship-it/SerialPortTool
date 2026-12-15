@@ -35,31 +35,30 @@ var (
 	SendNewlineOptions = []string{"CRLF", "LF", "CR", "None"}
 	DelimiterOptions   = []string{",", " ", "\\t", ";", "自定义"}
 	ChartWindowOptions = []string{"100", "200", "500", "1000", "2000", "5000"}
-	TabLabels          = []string{"终端 (Terminal)", "实时曲线 (Chart)", "文件传输 (File)", "配置 (Config)", "示波器 (Scope)", "频谱仪 (Spectrum)"}
+	TabLabels          = []string{"终端 (Terminal)", "实时曲线 (Chart)", "频谱 (Spectrum)", "文件传输 (File)", "配置 (Config)"}
 )
 
 // Model holds the state and controllers for the native UI serial assistant.
 type Model struct {
-	Backend                                                                                serial.Backend
-	Session                                                                                *serial.Session
-	Term                                                                                   *uikit.Terminal
-	Chart                                                                                  *uikit.Chart
-	Decoder                                                                                *TelemetryDecoder
-	Scope                                                                                  *Oscilloscope
-	ScopePlot                                                                              *uikit.Scope
-	ScopePaused                                                                            bool
-	ScopeSettingsOpen                                                                      bool
-	scopeSettingsScroll                                                                    ui.ScrollState
-	ScopeLevel, ScopeChannel, ScopeEdge, ScopeTiming, ScopeRate, ScopeWindow, ScopeMessage string
-	scopeNames                                                                             map[string]int
-	scopeLast                                                                              ScopeFrame
-	cursor                                                                                 scopeCursorState
-	arrival                                                                                cadence
-	rxLast                                                                                 time.Time
-	spectrum                                                                               spectrumState
-	recording                                                                              recordingState
-	ScopePre, ScopePost, ScopeHysteresis, ScopeMode                                        string
-	Updater                                                                                func(func())
+	Backend serial.Backend
+	Session *serial.Session
+	Term    *uikit.Terminal
+	Chart   *uikit.Chart
+	Decoder *TelemetryDecoder
+
+	// Selection capture. The spectrum's 选区 analysis reads this ring; its
+	// samples are appended on the analyzer's own grid so a selection is
+	// uniformly spaced by construction.
+	selection    *selectionCapture
+	selectionMsg string
+	capture      captureState
+	captureNames map[string]int
+
+	arrival   cadence
+	rxLast    time.Time
+	spectrum  spectrumState
+	recording recordingState
+	Updater   func(func())
 
 	// Port form selections
 	Ports               []serial.PortInfo
@@ -93,6 +92,14 @@ type Model struct {
 	ShowTimestamp    bool
 	Autoscroll       bool
 	terminalLineOpen bool
+
+	// Receive-path scratch buffers. handleRXAt runs on the UI thread and
+	// consumes each of these before the next read, so reusing them removes an
+	// allocation per read (the timestamped terminal text and the per-packet
+	// arrival times) and one per packet (the captured channel values).
+	terminalText  []byte
+	rxTimes       []time.Time
+	captureValues [uikit.DefaultChannels]float64
 
 	// Send options
 	SendInput           string
@@ -158,29 +165,16 @@ func New(backend serial.Backend, updater func(func())) *Model {
 	term := uikit.NewTerminal(uikit.DefaultTerminalCapacity)
 	chart := uikit.NewChart(uikit.DefaultChannels, uikit.DefaultPointsPerChannel)
 	decoder := NewTelemetryDecoder(",")
-	scope, _ := NewMultiChannelOscilloscope(scopeFrameCapacity, uikit.DefaultChannels)
 
 	m := &Model{
 		Backend:             backend,
 		Session:             session,
+		Updater:             updater,
 		Term:                term,
 		Chart:               chart,
 		Decoder:             decoder,
-		Scope:               scope,
-		ScopePlot:           uikit.NewScope(uikit.DefaultChannels, 10*time.Second, scopeFrameCapacity),
-		ScopeLevel:          "0",
-		ScopeHysteresis:     "0",
-		ScopeChannel:        "1",
-		ScopeEdge:           "上升沿",
-		ScopeMode:           "单次",
-		ScopeTiming:         "接收时间",
-		ScopeRate:           "100",
-		ScopeWindow:         "10",
-		ScopePre:            "100",
-		ScopePost:           "100",
-		cursor:              scopeCursorState{A: "0", B: "0", Result: "暂停或完成捕获后应用游标"},
-		scopeNames:          make(map[string]int),
-		Updater:             updater,
+		selection:           newSelectionCapture(selectionCaptureCapacity),
+		captureNames:        make(map[string]int),
 		SelectedBaud:        "115200",
 		CustomBaud:          "115200",
 		SelectedRate:        "50 Hz (20 ms - 标准)",
@@ -214,9 +208,6 @@ func New(backend serial.Backend, updater func(func())) *Model {
 	}
 
 	m.spectrumInit()
-	for i := 1; i < uikit.DefaultChannels; i++ {
-		m.ScopePlot.SetVisible(i, false)
-	}
 
 	session.OnStateChangeWithGeneration(func(st serial.State, generation uint64) {
 		m.Updater(func() {
@@ -244,7 +235,7 @@ func New(backend serial.Backend, updater func(func())) *Model {
 				if st == serial.StateDisconnected || st == serial.StateError {
 					m.RecordingStop()
 				}
-				m.ScopeReset()
+				m.resetCapture()
 				m.Decoder.Reset()
 				m.arrival.reset()
 				m.rxLast = time.Time{}
@@ -256,16 +247,8 @@ func New(backend serial.Backend, updater func(func())) *Model {
 				// rate to set: its throughput follows the baud rate and the
 				// traffic, so the control is not even listed for it.
 				m.applyStreamingRate(m.SelectedRate)
-				// A fresh virtual connection starts on the configured grid; the
-				// scope's time-base selector can switch it to real arrivals.
-				m.ScopeTiming = "固定采样率"
 				m.spectrumVirtualRate()
 			} else if st == serial.StateConnected {
-				if m.Scope.virtualTiming {
-					_ = m.Scope.SetTiming(time.Time{}, 0)
-					m.ScopeTiming = "接收时间"
-					m.ScopeRate = ""
-				}
 				if m.spectrum.virtualRate {
 					m.spectrum.analyzer = nil
 					m.spectrum.virtualRate = false

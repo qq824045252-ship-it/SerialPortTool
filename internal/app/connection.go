@@ -185,36 +185,28 @@ func (m *Model) SetStreamingRate(rateStr string) {
 }
 
 // spectrumVirtualRate starts a fresh capture at the virtual device's rate. The
-// chosen time base survives a rate change: reception timestamps keep the real
-// arrivals, the fixed grid follows the new configured cadence.
+// simulator is the one source whose cadence is known before a measurement, so
+// its configured grid is applied as soon as the port opens.
 func (m *Model) spectrumVirtualRate() {
 	interval := streamingInterval(m.SelectedRate)
-	m.ScopeReset()
+	m.selection.Clear()
 	m.arrival.reset()
 	m.rxLast = time.Time{}
-	if m.ScopeTiming == "接收时间" {
-		if err := m.Scope.SetTiming(time.Time{}, 0); err != nil {
-			m.spectrum.Message = err.Error()
-			return
-		}
-		m.ScopeRate = ""
-	} else {
-		// Virtual intervals are positive and time.Now supplies a valid epoch.
-		if err := m.Scope.SetTiming(time.Now(), interval); err != nil {
-			m.spectrum.Message = err.Error()
-			return
-		}
-		m.ScopeTiming = "固定采样率"
-		m.ScopeRate = strconv.FormatFloat(1/interval.Seconds(), 'f', -1, 64)
-	}
-	m.Scope.virtualTiming = true
-	if m.scopeLimitWindow(interval) {
-		m.ScopeMessage = fmt.Sprintf("采样率变化：窗口已缩至 %s（最多 %d 帧）", m.ScopePlot.Window(), scopeFrameCapacity)
-	}
 	if m.recording.active != nil && len(m.Decoder.buf) > 0 {
 		m.recordingFail(m.recording.active, fmt.Errorf("sampling rate changed with partial telemetry"))
 	}
 	m.Decoder.Reset()
+	if m.spectrum.size == 0 {
+		// No spectrum configuration has ever been applied. The virtual device is
+		// the one source whose cadence is known before a measurement, so start
+		// from the form the user can already see instead of leaving the tab
+		// blank until the apply button is discovered.
+		m.spectrumApply()
+		if m.spectrum.analyzer != nil {
+			m.spectrum.Message = "虚拟设备已自动启动频谱；调整参数后请重新应用 · " + m.spectrum.Message
+		}
+		return
+	}
 	m.spectrumReconfigureVirtualRate(interval)
 }
 
@@ -230,12 +222,9 @@ func (m *Model) spectrumReconfigureVirtualRate(interval time.Duration) {
 	rate := 1 / interval.Seconds()
 	s.analyzer = nil
 	s.virtualRate = true
+	s.configuredInterval = interval
 	if windows := rate / float64(s.size-s.overlap); windows > maxLiveSpectrumWindowsPerSecond || windows*float64(s.size) > maxLiveSpectrumSamplesPerSecond {
 		s.Message = "已应用的频谱设置在当前采样率下超过实时处理上限；请调整并应用频谱设置"
-		return
-	}
-	if s.activeFreqHigh > rate/2 {
-		s.Message = "已应用的频谱频率上限超过当前奈奎斯特频率；请调整并应用频谱设置"
 		return
 	}
 	analyzer, err := NewSpectrumAnalyzerWithOptions(s.size, rate, SpectrumOptions{Window: spectrumWindow(s.activeWindow), RemoveDC: s.activeRemoveDC})
@@ -244,6 +233,8 @@ func (m *Model) spectrumReconfigureVirtualRate(interval time.Duration) {
 		return
 	}
 	s.interval, s.analyzer = interval, analyzer
+	s.source = spectrumSourceVirtual
+	m.spectrumDisplay()
 }
 
 // applyStreamingRate hands an interval to the open port. It is separate from

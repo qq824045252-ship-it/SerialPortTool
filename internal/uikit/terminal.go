@@ -1,6 +1,7 @@
 package uikit
 
 import (
+	"time"
 	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui"
@@ -11,6 +12,18 @@ import (
 // generous for a debugging session and small enough that even a chatty
 // device at 115200 baud cannot grow the process without bound.
 const DefaultTerminalCapacity = 5000
+
+// The terminal writes received text into its rope in batches. A serial stream
+// arrives as hundreds of small reads a second and every rope write copies the
+// leaf it lands in (up to 4 KiB), so one write per read made the text buffer
+// the largest application-side cost at 500-1000 Hz. Text is therefore collected
+// in pendingText and written when a frame is built, when the batch reaches
+// terminalFlushBytes, or when terminalFlushInterval has passed — whichever
+// comes first, so the display still follows the stream within one frame.
+const (
+	terminalFlushBytes    = 16 * 1024
+	terminalFlushInterval = 16 * time.Millisecond
+)
 
 // Terminal shows received bytes as scrolling, selectable, monospaced
 // text. The text lives in a ui.TextBuffer, a persistent rope that only
@@ -50,17 +63,19 @@ type Terminal struct {
 	// which is how the view learns where the user scrolled to.
 	scroll ui.ScrollState
 
-	// pending holds the bytes at the end of the last chunk that form the
-	// beginning of a multi-byte rune. A serial read splits wherever the
-	// wire does, so a UTF-8 character can arrive in two Appends; holding
-	// its first bytes is what stops a split character from being shown
-	// as two replacement characters. See Append.
-	pending []byte
+	// pendingText holds sanitized bytes that have arrived but are not in the
+	// rope yet; see the flush constants above. pendingRune holds the bytes at
+	// the end of the last chunk that form the beginning of a multi-byte rune.
+	// A serial read splits wherever the wire does, so a UTF-8 character can
+	// arrive in two Appends; holding its first bytes is what stops a split
+	// character from being shown as two replacement characters. See Append.
+	pendingText []byte
+	lastFlush   time.Time
+	pendingRune []byte
 
-	// scratch is the sanitized copy of the last chunk, reused so that a
-	// steady stream of small reads does not allocate per read. The rope
-	// copies what it is given, so reusing it is safe.
-	scratch []byte
+	// flushes counts rope writes, for tests that assert batching. The
+	// component itself never reads it.
+	flushes int
 
 	// builds counts View calls. It exists for tests that assert a frame
 	// budget; the component itself never reads it.
@@ -90,13 +105,23 @@ func NewTerminal(capacityLines int) *Terminal {
 }
 
 // Buffer returns the underlying ui.TextBuffer, for a caller that wants
-// to read it, save it, or hand it to a plain ui.TextAreaBuffer. The
-// Terminal keeps using it; writing to it behind the Terminal's back
-// skips the capacity bound, so prefer Append.
-func (t *Terminal) Buffer() *ui.TextBuffer { return t.buf }
+// to read it, save it, or hand it to a plain ui.TextAreaBuffer. Pending bytes
+// are written first, so the buffer always holds everything Append received.
+// The Terminal keeps using it; writing to it behind the Terminal's back skips
+// the capacity bound and the batching, so prefer Append.
+func (t *Terminal) Buffer() *ui.TextBuffer {
+	t.flush()
+	return t.buf
+}
 
-// Append adds received bytes to the terminal and trims the buffer back
-// to the capacity. An empty slice is ignored.
+// Append adds received bytes to the terminal. An empty slice is ignored.
+//
+// The bytes are not written into the rope immediately: they are collected in a
+// batch that is written when a frame is built (View), when the batch reaches
+// terminalFlushBytes or terminalFlushInterval, or when an accessor that promises
+// to describe the whole document is called. Nothing is ever hidden — Text,
+// LineCount and Buffer flush first — so batching is invisible to a caller; it
+// only stops a chatty stream from paying one rope copy per read.
 //
 // # Invalid bytes: what a terminal shows, and why
 //
@@ -126,7 +151,7 @@ func (t *Terminal) Buffer() *ui.TextBuffer { return t.buf }
 // # Split runes
 //
 // A multi-byte rune can be split across two Appends. The trailing
-// partial rune is held in t.pending — at most 3 bytes, since no rune is
+// partial rune is held in t.pendingRune — at most 3 bytes, since no rune is
 // longer — and prepended to the next chunk. So a UTF-8 character split
 // across a packet boundary is shown once, correctly; only a chunk that
 // truly ends in junk is replaced.
@@ -136,51 +161,79 @@ func (t *Terminal) Append(p []byte) {
 	}
 
 	data := p
-	if len(t.pending) > 0 {
-		data = make([]byte, 0, len(t.pending)+len(p))
-		data = append(data, t.pending...)
+	if len(t.pendingRune) > 0 {
+		data = make([]byte, 0, len(t.pendingRune)+len(p))
+		data = append(data, t.pendingRune...)
 		data = append(data, p...)
-		t.pending = t.pending[:0]
+		t.pendingRune = t.pendingRune[:0]
 	}
 
 	// Hold back a trailing partial rune; it is not junk yet, it is
 	// waiting for the rest of itself.
 	hold := utf8Tail(data)
+	end := len(data) - hold
 
-	clean := t.scratch[:0]
-	for i := 0; i < len(data)-hold; {
-		r, size := utf8.DecodeRune(data[i:])
-		if r == utf8.RuneError && size <= 1 {
-			// One replacement character for a maximal subpart, not one
-			// per byte: a lead byte and the continuation bytes that
-			// cannot finish it are one mistake, and every other UTF-8
-			// decoder in the toolchain reports them as one. So the bytes
-			// 0xE6 0x97 followed by an ASCII letter are shown as "?A" and
-			// not "??A".
-			j := i + 1
-			for j < len(data)-hold && data[j]&0xC0 == 0x80 {
-				j++
-			}
-			clean = utf8.AppendRune(clean, utf8.RuneError)
-			i = j
-			continue
-		}
-		clean = append(clean, data[i:i+size]...)
-		i += size
+	// Received text is almost always valid UTF-8, so the common case is a
+	// straight copy; decoding rune by rune is only paid when a byte really
+	// cannot be part of a valid sequence.
+	if utf8.Valid(data[:end]) {
+		t.pendingText = append(t.pendingText, data[:end]...)
+	} else {
+		t.pendingText = appendSanitized(t.pendingText, data[:end])
 	}
-	t.scratch = clean
 	if hold > 0 {
-		t.pending = append(t.pending[:0], data[len(data)-hold:]...)
+		t.pendingRune = append(t.pendingRune[:0], data[len(data)-hold:]...)
 	}
-	if len(clean) == 0 {
+	if len(t.pendingText) == 0 {
 		return
 	}
 
+	if len(t.pendingText) >= terminalFlushBytes || time.Since(t.lastFlush) >= terminalFlushInterval {
+		t.flush()
+	}
+}
+
+// appendSanitized appends b to dst with every byte that is not part of a valid
+// UTF-8 sequence replaced by U+FFFD, and returns the extended slice.
+//
+// One replacement character is written per maximal subpart, not one per byte: a
+// lead byte and the continuation bytes that cannot finish it are one mistake,
+// and every other UTF-8 decoder in the toolchain reports them as one. So the
+// bytes 0xE6 0x97 followed by an ASCII letter are shown as "?A", not "??A".
+func appendSanitized(dst, b []byte) []byte {
+	for i := 0; i < len(b); {
+		r, size := utf8.DecodeRune(b[i:])
+		if r == utf8.RuneError && size <= 1 {
+			j := i + 1
+			for j < len(b) && b[j]&0xC0 == 0x80 {
+				j++
+			}
+			dst = utf8.AppendRune(dst, utf8.RuneError)
+			i = j
+			continue
+		}
+		dst = append(dst, b[i:i+size]...)
+		i += size
+	}
+	return dst
+}
+
+// flush writes the pending bytes into the rope as one edit, then trims. It is
+// called from Append (size or time budget reached), from View (so a frame
+// shows everything that arrived), and from the accessors that promise to
+// describe the whole document.
+func (t *Terminal) flush() {
+	if len(t.pendingText) == 0 {
+		return
+	}
 	// ui.TextBuffer has no Append; Replace over a half-open range at the
 	// current length is how text goes on the end. Offsets are runes, so
 	// Len() is the end and the rope copies the string for us.
 	at := t.buf.Len()
-	t.buf.Replace(at, at, string(clean))
+	t.buf.Replace(at, at, string(t.pendingText))
+	t.pendingText = t.pendingText[:0]
+	t.lastFlush = time.Now()
+	t.flushes++
 	t.trim()
 }
 
@@ -297,6 +350,9 @@ func (t *Terminal) updateScroll(area ui.Element) ui.Element {
 // mid-read.
 func (t *Terminal) View(c *ui.Context) ui.Element {
 	t.builds++
+	// A frame is the moment the pending bytes must be in the rope: the text
+	// area lays out the document during this build.
+	t.flush()
 
 	// The surface and the glyph color come from the frame theme, so the
 	// terminal belongs to the palette the window installed — Onevra's
@@ -353,7 +409,9 @@ func (t *Terminal) SetAutoscroll(on bool) {
 // is on the next build re-pins it, which for an empty buffer is 0.
 func (t *Terminal) Clear() {
 	t.buf.Set("")
-	t.pending = t.pending[:0]
+	t.pendingText = t.pendingText[:0]
+	t.pendingRune = t.pendingRune[:0]
+	t.lastFlush = time.Time{}
 	t.scroll.X, t.scroll.Y = 0, 0
 	t.scroll.MaxX, t.scroll.MaxY = 0, 0
 	t.following = true
@@ -364,13 +422,21 @@ func (t *Terminal) Clear() {
 // sense: a newline ends a line and an empty document is one empty line,
 // so a cleared terminal reports 1. It never exceeds the capacity given
 // to NewTerminal, which is the observable half of the memory bound.
-func (t *Terminal) LineCount() int { return t.buf.LineCount() }
+// Pending bytes are written first, so the count covers every Append.
+func (t *Terminal) LineCount() int {
+	t.flush()
+	return t.buf.LineCount()
+}
 
 // Text returns the whole visible text as a Go string, for saving a log
 // or putting one on the clipboard. It materializes the document — the
 // rope exists so that ordinary rendering never has to — so it is not on
-// any frame path.
-func (t *Terminal) Text() string { return t.buf.String() }
+// any frame path. Pending bytes are written first, so the result includes
+// every Append.
+func (t *Terminal) Text() string {
+	t.flush()
+	return t.buf.String()
+}
 
 // utf8Tail returns the length of the longest suffix of b that is the
 // beginning of a multi-byte rune whose continuation bytes have not
@@ -382,7 +448,7 @@ func (t *Terminal) Text() string { return t.buf.String() }
 // ever encode overlong forms, or 0xF8-0xFF) — is reported as 0, so it
 // is flushed as junk rather than held forever waiting for a continuation
 // that would not help. The returned length is therefore always at most
-// 3, which is what bounds t.pending.
+// 3, which is what bounds t.pendingRune.
 func utf8Tail(b []byte) int {
 	for i := max(0, len(b)-utf8.UTFMax+1); i < len(b); i++ {
 		var need int

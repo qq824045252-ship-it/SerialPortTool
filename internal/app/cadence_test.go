@@ -70,6 +70,27 @@ func TestPacketTimesSplitOneRead(t *testing.T) {
 	}
 }
 
+func TestPacketTimesReusedBufferHasNoStaleTimes(t *testing.T) {
+	m := New(nil, nil)
+	base := time.Unix(1700000000, 0)
+	m.packetTimes(8, base)
+	// Growing into the reused buffer must overwrite every slot, not expose a
+	// timestamp left by the previous read.
+	times := m.packetTimes(4, base.Add(time.Second))
+	for i, at := range times {
+		if at.IsZero() || at.Before(base) {
+			t.Fatalf("reused packet %d = %v, stale or zero", i, at)
+		}
+	}
+	// A zero arrival means "unknown" and must clear the reused buffer rather
+	// than return the previous read's times.
+	for i, at := range m.packetTimes(4, time.Time{}) {
+		if !at.IsZero() {
+			t.Fatalf("zero-arrival packet %d = %v, want the zero time", i, at)
+		}
+	}
+}
+
 func TestPacketTimesCompressABurstAfterALongPause(t *testing.T) {
 	m := New(nil, nil)
 	base := time.Unix(1700000000, 0)

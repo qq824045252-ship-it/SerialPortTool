@@ -110,6 +110,70 @@ func TestTelemetryDecoderJSONArrayGaps(t *testing.T) {
 	}
 }
 
+func TestTelemetryDecoderDelimiterBoundaries(t *testing.T) {
+	// The decoder scans fields in place instead of calling strings.Split first.
+	// The field boundaries must be exactly Split's: empty fields are kept, a
+	// trailing delimiter yields an empty last field, and a separator can be more
+	// than one byte or longer than the line itself.
+	nan := math.NaN()
+	tests := []struct {
+		delim  string
+		line   string
+		names  []string
+		values []float64
+	}{
+		{",", "1,2,", []string{"CH1", "CH2", "CH3"}, []float64{1, 2, nan}},
+		{";", "1;;2", []string{"CH1", "CH2", "CH3"}, []float64{1, nan, 2}},
+		{"|", "1|2|3", []string{"CH1", "CH2", "CH3"}, []float64{1, 2, 3}},
+		{"::", "1::2::", []string{"CH1", "CH2", "CH3"}, []float64{1, 2, nan}},
+		{"--", "1--2", []string{"CH1", "CH2"}, []float64{1, 2}},
+		{"|||", "1", []string{"CH1"}, []float64{1}},
+	}
+	for _, tc := range tests {
+		td := NewTelemetryDecoder(",")
+		td.Delimiter = tc.delim
+		packets := td.Feed(tc.line + "\n")
+		if len(packets) != 1 {
+			t.Fatalf("%q with %q: got %d packets, want 1", tc.line, tc.delim, len(packets))
+		}
+		pkt := packets[0]
+		if !reflect.DeepEqual(pkt.Names, tc.names) || len(pkt.Values) != len(tc.values) {
+			t.Fatalf("%q with %q: packet = %+v, want names %v and %d values", tc.line, tc.delim, pkt, tc.names, len(tc.values))
+		}
+		for i, want := range tc.values {
+			got := pkt.Values[i]
+			if got != want && !(math.IsNaN(got) && math.IsNaN(want)) {
+				t.Errorf("%q with %q: value %d = %v, want %v", tc.line, tc.delim, i, got, want)
+			}
+		}
+	}
+}
+
+func TestTelemetryDecoderEmptyDelimiterKeepsRuneSplit(t *testing.T) {
+	// Assigning Delimiter directly to "" used to reach strings.Split, whose empty
+	// separator splits into runes. That slow path is kept; the in-place scan must
+	// not take it over and report one field.
+	td := NewTelemetryDecoder(",")
+	td.Delimiter = ""
+	packets := td.Feed("1,2\n")
+	if len(packets) != 1 {
+		t.Fatalf("got %d packets, want 1", len(packets))
+	}
+	pkt := packets[0]
+	if want := []float64{1, math.NaN(), 2}; len(pkt.Values) != len(want) {
+		t.Fatalf("values = %v, want 3 rune fields", pkt.Values)
+	} else {
+		for i := range want {
+			if got, w := pkt.Values[i], want[i]; got != w && !(math.IsNaN(got) && math.IsNaN(w)) {
+				t.Errorf("value %d = %v, want %v", i, got, w)
+			}
+		}
+	}
+	if !reflect.DeepEqual(pkt.Names, []string{"CH1", "CH2", "CH3"}) {
+		t.Errorf("names = %v, want CH1..CH3", pkt.Names)
+	}
+}
+
 func TestTelemetryDecoderFieldPositions(t *testing.T) {
 	td := NewTelemetryDecoder(",")
 	pkts := td.Feed(",2,bad,4,\n温度:1, 湿度=bad, 电压:, 4\ninvalid,,bad\n")

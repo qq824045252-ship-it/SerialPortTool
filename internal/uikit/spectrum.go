@@ -28,16 +28,50 @@ type SpectrumPlot struct {
 	referenceMaxHz          float64
 	history                 [][]float64
 	historyOrigin           time.Time
-	windowSeconds           float64
-	historyDescription      string
 	maxHz, interval         float64
 	db, logFrequency        bool
 	powerDB                 bool
 	dbMin, dbMax, reference float64
 	freqMin, freqMax        float64
+	axisX, axisY            string
 	selectedHz              float64
 	selected                bool
 	plotWidth, plotHeight   float32
+
+	// rangeHandler mirrors a pointer zoom or pan into the caller's axis form.
+	// The plot still updates its own range first, so it also works standalone.
+	rangeHandler func(minHz, maxHz float64)
+	drag         spectrumDrag
+
+	// historyBins is the widest retained history row. version changes whenever
+	// an input to the heatmap raster changes, so drawHeat can reuse the previous
+	// per-cell levels instead of rescanning every bin on every frame.
+	historyBins int
+	version     uint64
+	heat        spectrumHeatRaster
+}
+
+// spectrumDrag is one pointer drag over the plot: where it started, the window
+// it started from, and whether it travelled far enough to count as a pan rather
+// than a click that selects a frequency.
+type spectrumDrag struct {
+	active         bool
+	moved          bool
+	heat           bool
+	startX, startY float32
+	lo, hi         float64
+}
+
+// spectrumHeatRaster caches normalized heatmap cell levels. Level -1 is a blank
+// cell (no valid bin), which is distinguishable from a valid zero amplitude.
+type spectrumHeatRaster struct {
+	valid         bool
+	version       uint64
+	width, height float32
+	scale         float32
+	peak          float64
+	cols, rows    int
+	levels        []float64
 }
 
 // NewSpectrumPlot creates an empty spectrum plot.
@@ -78,21 +112,38 @@ func (s *SpectrumPlot) ClearReference() { s.SetReference(nil, 0) }
 // A single time sample or frequency bin fills that dimension.
 func (s *SpectrumPlot) SetHistory(history [][]float64, maxHz, intervalSeconds float64) {
 	s.history = make([][]float64, len(history))
+	s.historyBins = 0
 	for i, row := range history {
 		s.history[i] = append([]float64(nil), row...)
+		s.historyBins = max(s.historyBins, len(row))
 	}
 	s.maxHz, s.interval = spectrumPositive(maxHz), spectrumPositive(intervalSeconds)
-	s.historyOrigin, s.windowSeconds, s.historyDescription = time.Time{}, 0, ""
+	s.historyOrigin = time.Time{}
+	s.version++
 }
 
-// SetHistoryTiming labels the first displayed window center and analysis window
-// duration. Times use the capture's time base, which may be synthetic.
-func (s *SpectrumPlot) SetHistoryTiming(origin time.Time, windowSeconds float64, description string) {
-	s.historyOrigin, s.windowSeconds, s.historyDescription = origin, spectrumPositive(windowSeconds), description
+// SetHistoryTiming labels the first displayed window center. Times use the
+// capture's time base, which may be synthetic.
+func (s *SpectrumPlot) SetHistoryTiming(origin time.Time) {
+	s.historyOrigin = origin
 }
 
 // SetMode selects which representation View draws. Unknown modes use the line.
-func (s *SpectrumPlot) SetMode(mode SpectrumMode) { s.mode = mode }
+func (s *SpectrumPlot) SetMode(mode SpectrumMode) {
+	if s.mode == mode {
+		return
+	}
+	s.mode = mode
+	s.version++
+}
+
+// SetAxisLabels names the drawn horizontal and vertical axes. The caller owns
+// the wording, so the chart can name the quantity, unit and scale it actually
+// plots instead of explaining them in prose. Empty labels restore the defaults.
+func (s *SpectrumPlot) SetAxisLabels(x, y string) { s.axisX, s.axisY = x, y }
+
+// FrequencyLog reports whether the horizontal frequency axis is logarithmic.
+func (s *SpectrumPlot) FrequencyLog() bool { return s.logFrequency }
 
 // SetDecibels enables amplitude dB for the line and heatmap. Values are
 // 20*log10(amplitude/reference). Both views use the configured display bounds,
@@ -101,6 +152,9 @@ func (s *SpectrumPlot) SetMode(mode SpectrumMode) { s.mode = mode }
 func (s *SpectrumPlot) SetDecibels(enabled bool, minDB, maxDB, reference float64) bool {
 	if enabled && (!spectrumFinite(minDB) || !spectrumFinite(maxDB) || maxDB <= minDB || spectrumPositive(reference) == 0) {
 		return false
+	}
+	if s.db != enabled || s.dbMin != minDB || s.dbMax != maxDB || s.reference != reference {
+		s.version++
 	}
 	s.db, s.dbMin, s.dbMax, s.reference, s.powerDB = enabled, minDB, maxDB, reference, false
 	return true
@@ -125,8 +179,137 @@ func (s *SpectrumPlot) SetFrequencyRange(minHz, maxHz float64, logarithmic bool)
 	if !(minHz == 0 && maxHz == 0) && (!spectrumFinite(minHz) || !spectrumFinite(maxHz) || minHz < 0 || maxHz <= minHz || (logarithmic && minHz == 0)) {
 		return false
 	}
+	if s.freqMin != minHz || s.freqMax != maxHz || s.logFrequency != logarithmic {
+		s.version++
+	}
 	s.freqMin, s.freqMax, s.logFrequency = minHz, maxHz, logarithmic
 	return true
+}
+
+// FrequencyLimits returns the configured display range, before clipping to the
+// data's maximum. (0, 0) means the automatic range.
+func (s *SpectrumPlot) FrequencyLimits() (float64, float64) { return s.freqMin, s.freqMax }
+
+// SetFrequencyRangeHandler installs fn to receive the frequency window chosen
+// by a wheel zoom, a drag pan or a double-click reset. (0, 0) asks for the
+// automatic range. The plot applies the same window locally, so a standalone
+// plot responds whether or not a handler is installed.
+func (s *SpectrumPlot) SetFrequencyRangeHandler(fn func(minHz, maxHz float64)) {
+	s.rangeHandler = fn
+}
+
+// VisibleFrequencyBounds returns the frequency range the plot actually draws:
+// the configured range clipped to the data, or the automatic range.
+func (s *SpectrumPlot) VisibleFrequencyBounds() (float64, float64) {
+	return s.frequencyBounds()
+}
+
+// Zoomed reports whether the drawn frequency range is narrower than automatic.
+func (s *SpectrumPlot) Zoomed() bool { return s.freqMin > 0 || s.freqMax > 0 }
+
+// ZoomFrequency scales the visible frequency span about its centre. A factor
+// above one zooms in. It reports whether the range changed.
+func (s *SpectrumPlot) ZoomFrequency(factor float64) bool {
+	if factor <= 0 || math.IsNaN(factor) || math.IsInf(factor, 0) {
+		return false
+	}
+	return s.zoomAt(1/factor, 0.5)
+}
+
+// PanFrequency shifts the visible window by fraction of its span; positive
+// values move it towards higher frequencies. It reports whether it changed.
+func (s *SpectrumPlot) PanFrequency(fraction float64) bool {
+	lo, hi := s.frequencyBounds()
+	if hi <= lo || fraction == 0 || math.IsNaN(fraction) || math.IsInf(fraction, 0) {
+		return false
+	}
+	span := hi - lo
+	return s.applyWindow(lo+fraction*span, hi+fraction*span)
+}
+
+// ResetFrequencyRange restores the automatic range.
+func (s *SpectrumPlot) ResetFrequencyRange() { s.setRange(0, 0) }
+
+// dataBounds returns the widest window the data itself covers: the whole
+// one-sided band. A log axis starts at the first positive bin, since zero has no
+// place on it.
+func (s *SpectrumPlot) dataBounds() (float64, float64) {
+	hi := s.maxHz
+	if !(hi > 0) {
+		return 0, 0
+	}
+	if !s.logFrequency {
+		return 0, hi
+	}
+	n := len(s.amplitudes)
+	if s.mode == SpectrumHeatmap {
+		n = s.historyBins
+	}
+	if n < 2 {
+		n = 1024
+	}
+	return hi / float64(n-1), hi
+}
+
+// setRange stores a configured window and mirrors it to the caller, so the
+// axis fields and the drawn axis can never disagree. (0, 0) is automatic. It
+// reports whether the drawn window changed.
+func (s *SpectrumPlot) setRange(lo, hi float64) bool {
+	if s.freqMin == lo && s.freqMax == hi {
+		return false
+	}
+	s.freqMin, s.freqMax = lo, hi
+	s.version++
+	if s.rangeHandler != nil {
+		s.rangeHandler(lo, hi)
+	}
+	return true
+}
+
+// applyWindow clamps a requested window to the data and stores it. A window as
+// wide as the data restores the automatic range, so the axis keeps following a
+// new FFT size instead of freezing the span of the moment it was reset.
+func (s *SpectrumPlot) applyWindow(lo, hi float64) bool {
+	fullLo, fullHi := s.dataBounds()
+	if !(fullHi > fullLo) || !spectrumFinite(lo) || !spectrumFinite(hi) || !(hi > lo) {
+		return false
+	}
+	span := hi - lo
+	full := fullHi - fullLo
+	// A window narrower than about one pixel of the widest axis shows no bins
+	// and cannot be zoomed back out from the pointer's anchor.
+	minSpan := full / 2048
+	if span >= full {
+		return s.setRange(0, 0)
+	}
+	if span < minSpan {
+		mid := (lo + hi) / 2
+		lo, hi, span = mid-minSpan/2, mid+minSpan/2, minSpan
+	}
+	if lo < fullLo {
+		hi, lo = hi+(fullLo-lo), fullLo
+	}
+	if hi > fullHi {
+		lo, hi = lo-(hi-fullHi), fullHi
+	}
+	lo, hi = max(lo, fullLo), min(hi, fullHi)
+	if !(hi > lo) || hi-lo >= full*0.999 {
+		return s.setRange(0, 0)
+	}
+	return s.setRange(lo, hi)
+}
+
+// zoomAt scales the visible window about a normalized position along the axis.
+// The frequency under the pointer stays under it, which is what makes a wheel
+// zoom feel anchored to the data rather than to the panel. A factor below one
+// zooms in.
+func (s *SpectrumPlot) zoomAt(factor, anchor float64) bool {
+	lo, hi := s.frequencyBounds()
+	if !(hi > lo) || !spectrumFinite(factor) || !(factor > 0) {
+		return false
+	}
+	at := s.frequencyValue(lo, hi, math.Max(0, math.Min(1, anchor)))
+	return s.applyWindow(at-(at-lo)*factor, at+(hi-at)*factor)
 }
 
 // SelectedFrequency returns the frequency selected by clicking the plot.
@@ -183,7 +366,13 @@ func (s *SpectrumPlot) frequencyAt(at float64) float64 {
 	if hi == 0 {
 		return 0
 	}
-	if s.logFrequency {
+	return s.frequencyValue(lo, hi, at)
+}
+
+// frequencyValue maps a normalized position onto a window, following the same
+// linear or logarithmic spacing the axis draws with.
+func (s *SpectrumPlot) frequencyValue(lo, hi, at float64) float64 {
+	if s.logFrequency && lo > 0 {
 		return math.Exp(math.Log(lo) + at*(math.Log(hi)-math.Log(lo)))
 	}
 	return lo + at*(hi-lo)
@@ -215,15 +404,130 @@ func (s *SpectrumPlot) level(v, peak float64) float64 {
 	}
 	return math.Max(0, math.Min(1, (s.decibels(v)-s.dbMin)/(s.dbMax-s.dbMin)))
 }
+
+// frequencyTicks marks round frequencies with a unit, so a zoomed window reads
+// like an instrument dial instead of five equally spaced decimal numbers.
 func (s *SpectrumPlot) frequencyTicks() []chart.Tick {
-	if _, hi := s.frequencyBounds(); hi == 0 {
+	lo, hi := s.frequencyBounds()
+	if hi <= lo {
 		return chart.NewLinear(0, 1).Ticks(5)
 	}
-	ticks := make([]chart.Tick, 5)
+	var ticks []chart.Tick
+	if s.logFrequency && lo > 0 {
+		ticks = spectrumLogTicks(lo, hi)
+	} else {
+		for _, t := range chart.NewLinear(lo, hi).Ticks(5) {
+			ticks = append(ticks, chart.Tick{At: t.At, Value: t.Value, Label: spectrumFrequencyLabel(t.Value)})
+		}
+	}
+	if len(ticks) < 2 {
+		ticks = []chart.Tick{
+			{At: 0, Value: lo, Label: spectrumFrequencyLabel(lo)},
+			{At: 1, Value: hi, Label: spectrumFrequencyLabel(hi)},
+		}
+	}
+	return ticks
+}
+
+// amplitudeTicks marks round values on the amplitude axis. dB keeps the
+// configured limits verbatim; linear uses the automatic bounds.
+func (s *SpectrumPlot) amplitudeTicks(lo, hi float64) []chart.Tick {
+	if !(hi > lo) || !spectrumFinite(lo) || !spectrumFinite(hi) {
+		return chart.NewLinear(0, 1).Ticks(5)
+	}
+	ticks := chart.NewLinear(lo, hi).Ticks(5)
 	for i := range ticks {
-		at := float64(i) / 4
-		f := s.frequencyAt(at)
-		ticks[i] = chart.Tick{At: float32(at), Value: f, Label: spectrumNumber(f)}
+		ticks[i].Label = spectrumNumber(ticks[i].Value)
+	}
+	return ticks
+}
+
+// timeTicks labels the heatmap's bottom axis with the capture's own clock. The
+// precision follows the span, so a long capture does not repeat milliseconds
+// and a short one does not repeat the same second.
+func (s *SpectrumPlot) timeTicks(xMax float64) []chart.Tick {
+	switch {
+	case len(s.history) == 1:
+		return []chart.Tick{{At: 0.5, Label: "0（中心）"}}
+	case xMax <= 0:
+		return nil
+	}
+	const count = 5
+	ticks := make([]chart.Tick, count)
+	layout := "15:04:05.000"
+	switch {
+	case xMax >= 3600:
+		layout = "15:04"
+	case xMax >= 60:
+		layout = "15:04:05"
+	case xMax >= 2:
+		layout = "15:04:05.0"
+	}
+	for i := range ticks {
+		at := float64(i) / (count - 1)
+		ticks[i] = chart.Tick{At: float32(at)}
+		if !s.historyOrigin.IsZero() {
+			ticks[i].Label = s.historyOrigin.Add(time.Duration(at * xMax * float64(time.Second))).Format(layout)
+		} else {
+			ticks[i].Label = spectrumNumber(at * xMax)
+		}
+	}
+	return ticks
+}
+
+// FrequencyLabel writes a frequency with the unit a reader expects at that
+// magnitude: 250 Hz, 1.25 kHz, 2 MHz. It is exported for readouts outside the
+// plot that describe the same axis, such as a toolbar window.
+func FrequencyLabel(hz float64) string { return spectrumFrequencyLabel(hz) }
+
+// spectrumFrequencyLabel writes a frequency with the unit a reader expects at
+// that magnitude: 250 Hz, 1.25 kHz, 2 MHz.
+func spectrumFrequencyLabel(hz float64) string {
+	switch abs := math.Abs(hz); {
+	case abs >= 1e6:
+		return spectrumNumber(hz/1e6) + " MHz"
+	case abs >= 1e3:
+		return spectrumNumber(hz/1e3) + " kHz"
+	default:
+		return spectrumNumber(hz) + " Hz"
+	}
+}
+
+// spectrumLogTicks keeps a logarithmic axis readable: 1-2-5 steps within a few
+// decades, decade steps when the span would otherwise print too many labels.
+func spectrumLogTicks(lo, hi float64) []chart.Tick {
+	first := int(math.Ceil(math.Log10(lo)))
+	last := int(math.Floor(math.Log10(hi)))
+	build := func(multipliers []float64, exponentStep int) []float64 {
+		var values []float64
+		for exp := first; exp <= last; exp += max(1, exponentStep) {
+			for _, m := range multipliers {
+				v := m * math.Pow(10, float64(exp))
+				if v >= lo && v <= hi {
+					values = append(values, v)
+				}
+			}
+		}
+		return values
+	}
+	values := build([]float64{1, 2, 5}, 1)
+	if len(values) > 8 {
+		values = build([]float64{1}, int(math.Ceil(float64(last-first+1)/6)))
+	}
+	if len(values) < 2 {
+		base := math.Pow(10, math.Floor(math.Log10(lo)))
+		values = values[:0]
+		for m := 1.0; m <= 9; m++ {
+			v := base * m
+			if v >= lo && v <= hi {
+				values = append(values, v)
+			}
+		}
+	}
+	ticks := make([]chart.Tick, 0, len(values))
+	for _, v := range values {
+		pos := (math.Log(v) - math.Log(lo)) / (math.Log(hi) - math.Log(lo))
+		ticks = append(ticks, chart.Tick{At: float32(pos), Value: v, Label: spectrumFrequencyLabel(v)})
 	}
 	return ticks
 }
@@ -281,12 +585,17 @@ func spectrumMax(rows [][]float64) float64 {
 	return max
 }
 
-// View builds a native MyGo plot with frequency, amplitude or time axes and a
-// labeled linear-amplitude legend. No animation is scheduled automatically.
+// View draws the spectrum with chart.Plot, so the grid, tick positions and
+// labels line up exactly as they do in the live chart: round frequencies in
+// Hz/kHz/MHz on the bottom axis, and the amplitude or dB range on the left. The
+// wheel zooms the frequency axis about the pointer, dragging pans, a double
+// click restores the automatic range, and a click without dragging selects a
+// frequency. No animation is scheduled automatically.
 func (s *SpectrumPlot) View(ctx *ui.Context) ui.Element {
 	th := ctx.Theme()
 	heat := s.mode == SpectrumHeatmap
 	peak := spectrumMax([][]float64{s.amplitudes, s.referenceBins})
+	xMax := s.maxHz
 	if heat {
 		peak = 0
 		lo, hi := s.frequencyBounds()
@@ -295,199 +604,244 @@ func (s *SpectrumPlot) View(ctx *ui.Context) ui.Element {
 				peak = math.Max(peak, s.spectrumHeatPeak(row, lo, hi))
 			}
 		}
+		xMax = float64(max(0, len(s.history)-1)) * s.interval
 	}
 	scalePeak := peak
 	if scalePeak == 0 {
 		scalePeak = 1
 	}
-	yMax := scalePeak
-	xMax := s.maxHz
-	if heat {
-		yMax = s.maxHz
-		xMax = float64(max(0, len(s.history)-1)) * s.interval
-	}
-	if yMax == 0 {
-		yMax = 1
-	}
-	if xMax == 0 && !heat {
-		xMax = 1
-	}
 	lineMin, lineMax := s.lineBounds()
-	yMin := 0.0
-	if !heat {
-		yMin, yMax = lineMin, lineMax
-	}
-	left := make([]chart.Tick, 5)
-	bottom := make([]chart.Tick, 5)
-	for i := range left {
-		at := float64(i) / 4
-		left[i] = chart.Tick{At: float32(at), Label: spectrumNumber(yMin + at*(yMax-yMin))}
-		bottom[i] = chart.Tick{At: float32(at), Label: spectrumNumber(at * xMax)}
-	}
+	left, bottom := s.amplitudeTicks(lineMin, lineMax), s.frequencyTicks()
 	if heat {
-		left = s.frequencyTicks()
-		switch {
-		case len(s.history) == 1:
-			bottom = []chart.Tick{{At: 0.5, Label: "0 (center)"}}
-		case xMax == 0:
-			bottom = nil
-		case !s.historyOrigin.IsZero():
-			// Rows are window centers on the capture's time base; label the axis
-			// with those times so the heatmap cannot claim a t=0 that moves.
-			for i := range bottom {
-				at := float64(i) / 4
-				bottom[i].Label = s.historyOrigin.Add(time.Duration(at * xMax * float64(time.Second))).Format("15:04:05.000")
-			}
-		}
-	} else {
-		bottom = s.frequencyTicks()
+		left, bottom = s.frequencyTicks(), s.timeTicks(xMax)
+	}
+	xLabel, yLabel := s.axisLabels(heat)
+	label, description := "One-sided spectrum", "频谱：滚轮缩放频率轴，拖动平移，双击恢复自动范围，单击选中频点"
+	if heat {
+		label, description = "Time-frequency heatmap", "时频图：滚轮缩放频率轴，拖动平移，双击恢复自动范围，单击选中频点"
 	}
 	return ui.Column(ctx).Fill().Gap(6).Children(func() {
-		if heat {
-			components.Text(ctx, "Frequency (Hz)").FontSize(11).TextColor(th.TextMuted)
-		} else if s.db {
-			label := "Amplitude (dB)"
-			if s.powerDB {
-				label = "Power (dB)"
+		ui.Row(ctx).AlignItems(ui.Center).Children(func() {
+			components.Text(ctx, yLabel).FontSize(11).TextColor(th.TextMuted).SingleLine()
+			ui.Spacer(ctx)
+			if lo, hi := s.frequencyBounds(); s.Zoomed() && hi > lo {
+				components.Text(ctx, "显示 "+spectrumFrequencyLabel(lo)+" – "+spectrumFrequencyLabel(hi)).FontSize(10).TextColor(th.TextMuted).SingleLine()
 			}
-			components.Text(ctx, label).FontSize(11).TextColor(th.TextMuted)
-		} else {
-			components.Text(ctx, "Amplitude (linear)").FontSize(11).TextColor(th.TextMuted)
-		}
-		ui.Row(ctx).Grow(1).FillWidth().Gap(4).Children(func() {
-			ui.Column(ctx).Width(55).FillHeight().Children(func() {
-				for i := len(left) - 1; i >= 0; i-- {
-					components.Text(ctx, left[i].Label).FontSize(10).TextColor(th.TextMuted).NoWrap()
-					if i > 0 {
-						ui.Box(ctx).Grow(1)
-					}
-				}
-			})
-			ui.Column(ctx).Grow(1).FillHeight().Gap(4).Children(func() {
-				area := ui.Box(ctx).Grow(1).FillWidth()
-				label := "One-sided spectrum"
-				if heat {
-					label = "Time-frequency heatmap"
-				}
-				area.Label(label).HandleInput(func(ev ui.InputEvent) bool {
-					if ev.Kind != ui.InputPointerDown || ev.Button != 0 {
-						return false
-					}
-					_, hi := s.frequencyBounds()
-					if hi == 0 || s.plotWidth <= 0 || s.plotHeight <= 0 {
-						return false
-					}
-					at := float64(ev.X / s.plotWidth)
-					if heat {
-						at = 1 - float64(ev.Y/s.plotHeight)
-					}
-					s.selectedHz, s.selected = s.frequencyAt(math.Max(0, math.Min(1, at))), true
-					return true
-				}).Draw(func(p *ui.Painter, r ui.Rect) {
+		})
+		chart.Plot(ctx, chart.Axes{
+			Left:   left,
+			Bottom: bottom,
+			Label: func(_ chart.Side, tick chart.Tick) {
+				components.Text(ctx, tick.Label).FontSize(10).TextColor(th.TextMuted).NoWrap()
+			},
+		}, func(area ui.Element) {
+			area.Label(label).Description(description).
+				HandleInput(s.spectrumInput()).
+				Draw(func(p *ui.Painter, r ui.Rect) {
 					s.plotWidth, s.plotHeight = r.W, r.H
-					p.Fill(r, th.Background, 0)
-					if !heat {
-						for _, tick := range left {
-							yy := r.Y + r.H*(1-tick.At)
-							p.Line(r.X, yy, r.X+r.W, yy, 1, th.Border)
-						}
-						for _, tick := range bottom {
-							xx := r.X + r.W*tick.At
-							p.Line(xx, r.Y, xx, r.Y+r.H, 1, th.Border)
-						}
-					}
-					if heat {
-						s.drawHeat(p, r, scalePeak)
-					} else {
-						s.drawLine(p, r, lineMin, lineMax, s.referenceBins, s.referenceMaxHz, ui.RGB(230, 140, 35))
-						s.drawLine(p, r, lineMin, lineMax, s.amplitudes, s.maxHz, th.Accent)
-					}
-					if s.selected {
-						at := s.frequencyPosition(s.selectedHz)
-						if at >= 0 && at <= 1 {
-							if heat {
-								y := r.Y + r.H*(1-float32(at))
-								p.Line(r.X, y, r.X+r.W, y, 1, th.Accent)
-							} else {
-								x := r.X + r.W*float32(at)
-								p.Line(x, r.Y, x, r.Y+r.H, 1, th.Accent)
-							}
-						}
-					}
-					p.Stroke(r, th.Border, 0, 1)
+					s.drawSpectrum(p, r, th, left, bottom, lineMin, lineMax, scalePeak)
 				})
-				ui.Row(ctx).Children(func() {
-					if heat && len(s.history) == 1 {
-						ui.Box(ctx).Grow(1)
-					}
-					for i, tick := range bottom {
-						if i > 0 {
-							ui.Box(ctx).Grow(1)
-						}
-						components.Text(ctx, tick.Label).FontSize(10).TextColor(th.TextMuted).NoWrap()
-					}
-					if heat && len(s.history) == 1 {
-						ui.Box(ctx).Grow(1)
-					}
-				})
-			})
+		}).Grow(1).Fill()
+		ui.Row(ctx).AlignItems(ui.Center).Children(func() {
+			ui.Spacer(ctx)
+			components.Text(ctx, xLabel).FontSize(10).TextColor(th.TextMuted).SingleLine()
+			ui.Spacer(ctx)
 		})
 		if heat {
-			axis := "Time (rows), oldest to newest"
-			if !s.historyOrigin.IsZero() {
-				axis = "Time (clock, window center), oldest to newest"
-			}
-			legend := axis + "   •   Linear amplitude: 0 → " + spectrumNumber(peak)
+			caption := "线性幅度 0 → " + spectrumNumber(peak)
 			if s.db {
-				quantity := "Amplitude"
+				quantity := "幅度"
 				if s.powerDB {
-					quantity = "Power"
+					quantity = "功率"
 				}
-				legend = axis + "   •   " + quantity + " (dB): " + spectrumNumber(s.dbMin) + " → " + spectrumNumber(s.dbMax)
+				caption = quantity + " " + spectrumNumber(s.dbMin) + " → " + spectrumNumber(s.dbMax) + " dB"
 			}
-			components.Text(ctx, legend).FontSize(11).TextColor(th.TextMuted)
-			timing := ""
-			if !s.historyOrigin.IsZero() {
-				timing = "Oldest window center: " + s.historyOrigin.UTC().Format(time.RFC3339Nano) + " UTC"
-			}
-			if s.windowSeconds > 0 && s.interval > 0 {
-				timing += "   •   Window " + spectrumNumber(s.windowSeconds) + " s; hop " + spectrumNumber(s.interval) + " s"
-			}
-			if timing != "" {
-				components.Text(ctx, timing).FontSize(11).TextColor(th.TextMuted)
-			}
-			if s.historyDescription != "" {
-				components.Text(ctx, s.historyDescription).FontSize(11).TextColor(th.TextMuted)
-			}
+			components.Text(ctx, caption).FontSize(11).TextColor(th.TextMuted).SingleLine()
 			ui.Row(ctx).Height(10).Gap(0).Children(func() {
 				for i := 0; i < 32; i++ {
 					ui.Box(ctx).Grow(1).Height(10).Background(spectrumColor(float64(i) / 31))
 				}
 			})
-		} else {
-			label := "Frequency (Hz)   •   Spectrum (linear amplitude)"
-			if s.db {
-				label = "Frequency (Hz)   •   Spectrum (dB)"
-			}
-			components.Text(ctx, label).FontSize(11).TextColor(th.TextMuted)
-			if len(s.referenceBins) > 0 {
-				ui.Row(ctx).Gap(12).Children(func() {
-					components.Text(ctx, "● Live").FontSize(11).TextColor(th.Accent)
-					components.Text(ctx, "● Reference (frozen)").FontSize(11).TextColor(ui.RGB(230, 140, 35))
-				})
-			}
+		} else if len(s.referenceBins) > 0 {
+			ui.Row(ctx).Gap(12).Children(func() {
+				components.Text(ctx, "● 实时").FontSize(11).TextColor(th.Accent)
+				components.Text(ctx, "● 参考（已冻结）").FontSize(11).TextColor(ui.RGB(230, 140, 35))
+			})
 		}
 		if s.selected {
-			label := "Selected: " + spectrumNumber(s.selectedHz) + " Hz"
+			label := "选中 " + spectrumNumber(s.selectedHz) + " Hz"
 			if f, v, ok := s.AmplitudeAt(s.selectedHz); ok && !heat {
-				label += "   •   Bin: " + spectrumNumber(f) + " Hz, " + spectrumNumber(v) + " (input units)"
+				label += "   ·   频点 " + spectrumNumber(f) + " Hz · " + spectrumNumber(v) + " 输入单位"
 				if s.db {
-					label += ", " + spectrumNumber(s.decibels(v)) + " dB relative to " + spectrumNumber(s.reference) + " (input units)"
+					label += " · " + spectrumNumber(s.decibels(v)) + " dB"
 				}
 			}
-			components.Text(ctx, label).FontSize(11).TextColor(th.TextMuted)
+			components.Text(ctx, label).FontSize(11).TextColor(th.TextMuted).SingleLine()
 		}
 	})
+}
+
+// drawSpectrum paints the grid, the trace or raster, the selection cursor and a
+// crisp frame inside the area chart.Plot reserves for the data.
+func (s *SpectrumPlot) drawSpectrum(p *ui.Painter, r ui.Rect, th *ui.Theme, left, bottom []chart.Tick, lineMin, lineMax, peak float64) {
+	heat := s.mode == SpectrumHeatmap
+	p.Fill(r, th.Background, 0)
+	if heat {
+		s.drawHeat(p, r, peak)
+	} else {
+		for _, tick := range left {
+			y := chart.Y(r, tick.At)
+			p.Line(r.X, y, r.X+r.W, y, 1, th.Border)
+		}
+		for _, tick := range bottom {
+			x := chart.X(r, tick.At)
+			p.Line(x, r.Y, x, r.Y+r.H, 1, th.Border)
+		}
+		s.drawLine(p, r, lineMin, lineMax, s.referenceBins, s.referenceMaxHz, ui.RGB(230, 140, 35))
+		s.drawLine(p, r, lineMin, lineMax, s.amplitudes, s.maxHz, th.Accent)
+	}
+	if s.selected {
+		at := s.frequencyPosition(s.selectedHz)
+		if at >= 0 && at <= 1 {
+			if heat {
+				y := chart.Y(r, float32(at))
+				p.Line(r.X, y, r.X+r.W, y, 1, th.Accent)
+			} else {
+				x := chart.X(r, float32(at))
+				p.Line(x, r.Y, x, r.Y+r.H, 1, th.Accent)
+			}
+		}
+	}
+	// The frame names the plotted region: an axis line a step brighter than the
+	// grid, and hairlines on the two sides no axis sits on.
+	axisColor := th.Border.Mix(th.Text, 0.35)
+	p.Line(r.X, r.Y, r.X, r.Y+r.H, 1.5, axisColor)
+	p.Line(r.X, r.Y+r.H, r.X+r.W, r.Y+r.H, 1.5, axisColor)
+	p.Line(r.X, r.Y, r.X+r.W, r.Y, 1, th.Border)
+	p.Line(r.X+r.W, r.Y, r.X+r.W, r.Y+r.H, 1, th.Border)
+}
+
+// spectrumInput handles the pointer over the plot. The wheel zooms the
+// frequency axis about the pointer, a drag pans the window with the pointer, a
+// double click restores the automatic range, and a press released without
+// moving selects the frequency under it. Each action is applied to the plot
+// first, so the drawn axis answers immediately; the range handler then mirrors
+// the same window into the caller's axis form.
+func (s *SpectrumPlot) spectrumInput() func(ui.InputEvent) bool {
+	return func(ev ui.InputEvent) bool {
+		switch ev.Kind {
+		case ui.InputScroll:
+			if s.plotWidth <= 0 || s.plotHeight <= 0 {
+				return false
+			}
+			at := float64(ev.X / s.plotWidth)
+			if s.mode == SpectrumHeatmap {
+				at = 1 - float64(ev.Y/s.plotHeight)
+			}
+			return s.zoomAt(spectrumZoomFactor(ev.DY, ev.Precise), at)
+		case ui.InputPointerDown:
+			if ev.Button != 0 {
+				return false
+			}
+			if ev.Clicks >= 2 {
+				s.drag = spectrumDrag{}
+				s.ResetFrequencyRange()
+				return true
+			}
+			lo, hi := s.frequencyBounds()
+			s.drag = spectrumDrag{active: true, heat: s.mode == SpectrumHeatmap, startX: ev.X, startY: ev.Y, lo: lo, hi: hi}
+			return true
+		case ui.InputPointerMove:
+			if !s.drag.active || ev.Button != 0 {
+				return false
+			}
+			dx, dy := ev.X-s.drag.startX, ev.Y-s.drag.startY
+			if !s.drag.moved {
+				if math.Hypot(float64(dx), float64(dy)) < 3 {
+					return true
+				}
+				s.drag.moved = true
+			}
+			span := s.drag.hi - s.drag.lo
+			if !(span > 0) {
+				return true
+			}
+			// The content follows the pointer, as it does in a map: dragging right
+			// reveals lower frequencies, and on the heatmap's vertical frequency
+			// axis dragging up does the same.
+			fraction := 0.0
+			switch {
+			case s.drag.heat && s.plotHeight > 0:
+				fraction = float64(dy) / float64(s.plotHeight)
+			case !s.drag.heat && s.plotWidth > 0:
+				fraction = float64(-dx) / float64(s.plotWidth)
+			}
+			if fraction != 0 {
+				s.applyWindow(s.drag.lo+fraction*span, s.drag.hi+fraction*span)
+			}
+			return true
+		case ui.InputPointerUp:
+			if !s.drag.active {
+				return false
+			}
+			moved := s.drag.moved
+			s.drag = spectrumDrag{}
+			if moved {
+				return true
+			}
+			if s.plotWidth <= 0 || s.plotHeight <= 0 {
+				return false
+			}
+			if _, hi := s.frequencyBounds(); hi == 0 {
+				return false
+			}
+			at := float64(ev.X / s.plotWidth)
+			if s.mode == SpectrumHeatmap {
+				at = 1 - float64(ev.Y/s.plotHeight)
+			}
+			s.selectedHz, s.selected = s.frequencyAt(math.Max(0, math.Min(1, at))), true
+			return true
+		}
+		return false
+	}
+}
+
+// spectrumZoomFactor turns a scroll distance into a scale for the visible span:
+// each wheel notch changes the span by 20%, and a touchpad's pixels are scaled
+// to about the same step. Scrolling down widens the span.
+func spectrumZoomFactor(dy float32, precise bool) float64 {
+	steps := float64(dy)
+	if precise {
+		steps /= 40
+	}
+	return math.Pow(1.2, steps)
+}
+
+// axisLabels returns the labels of the drawn horizontal and vertical axes. The
+// caller may override them with SetAxisLabels; the defaults describe the data so
+// a standalone plot is still labeled.
+func (s *SpectrumPlot) axisLabels(heat bool) (string, string) {
+	x, y := s.axisX, s.axisY
+	if y == "" {
+		switch {
+		case heat:
+			y = "Frequency (Hz)"
+		case s.db && s.powerDB:
+			y = "Power (dB)"
+		case s.db:
+			y = "Amplitude (dB)"
+		default:
+			y = "Amplitude (linear)"
+		}
+	}
+	if x == "" {
+		if heat {
+			x = "Time (clock, window center)"
+		} else {
+			x = "Frequency (Hz)"
+		}
+	}
+	return x, y
 }
 
 func spectrumColor(v float64) ui.Color {
@@ -646,41 +1000,77 @@ func (s *SpectrumPlot) spectrumHeatPeak(row []float64, flo, fhi float64) float64
 	return best
 }
 
-func (s *SpectrumPlot) drawHeat(p *ui.Painter, r ui.Rect, peak float64) {
+// heatLevels returns the cached normalized level of every heatmap cell in
+// row-major order, with -1 for a blank cell. The cache is keyed by the plot's
+// data/settings version, the plot geometry, and the peak that normalizes color.
+// Reusing it turns every redraw that changes only the selection cursor into a
+// cheap draw pass instead of a full bin rescan.
+func (s *SpectrumPlot) heatLevels(r ui.Rect, scale float32, peak float64) (int, int, []float64) {
 	n := len(s.history)
-	if n == 0 || r.W <= 0 || r.H <= 0 {
-		return
+	if n == 0 || r.W <= 0 || r.H <= 0 || s.maxHz <= 0 {
+		return 0, 0, nil
 	}
-	// Aggregate into at most one cell per device pixel, retaining narrow peaks.
-	cols := min(n, max(1, int(math.Ceil(float64(r.W*p.Scale())))))
-	maxBins := 0
-	for _, row := range s.history {
-		maxBins = max(maxBins, len(row))
+	cols := min(n, max(1, int(math.Ceil(float64(r.W*scale)))))
+	rows := min(s.historyBins, max(1, int(math.Ceil(float64(r.H*scale)))))
+	if rows == 0 {
+		return 0, 0, nil
 	}
-	if maxBins == 0 {
-		return
+	cache := &s.heat
+	if cache.valid && cache.version == s.version && cache.width == r.W && cache.height == r.H && cache.scale == scale && cache.peak == peak && cache.cols == cols && cache.rows == rows {
+		return cols, rows, cache.levels
 	}
-	rows := min(maxBins, max(1, int(math.Ceil(float64(r.H*p.Scale())))))
-	p.Clip(r, 0, func() {
-		for x := 0; x < cols; x++ {
-			xlo, xhi := spectrumCellBounds(x, cols)
-			first, last := spectrumCellRange(xlo, xhi, n)
-			for y := 0; y < rows; y++ {
-				ylo, yhi := spectrumCellBounds(y, rows)
-				flo, fhi := s.frequencyAt(ylo), s.frequencyAt(yhi)
-				if s.maxHz <= 0 || fhi <= flo {
-					continue
-				}
-				best := -1.0
+	levels := cache.levels[:0]
+	if cap(levels) < cols*rows {
+		levels = make([]float64, 0, cols*rows)
+	}
+	for x := 0; x < cols; x++ {
+		xlo, xhi := spectrumCellBounds(x, cols)
+		first, last := spectrumCellRange(xlo, xhi, n)
+		for y := 0; y < rows; y++ {
+			ylo, yhi := spectrumCellBounds(y, rows)
+			flo, fhi := s.frequencyAt(ylo), s.frequencyAt(yhi)
+			best := -1.0
+			if fhi > flo {
 				for i := first; i < last; i++ {
 					best = math.Max(best, s.spectrumHeatPeak(s.history[i], flo, fhi))
 				}
-				if best < 0 {
+			}
+			if best < 0 {
+				levels = append(levels, -1)
+				continue
+			}
+			levels = append(levels, s.level(best, peak))
+		}
+	}
+	*cache = spectrumHeatRaster{valid: true, version: s.version, width: r.W, height: r.H, scale: scale, peak: peak, cols: cols, rows: rows, levels: levels}
+	return cols, rows, levels
+}
+
+func (s *SpectrumPlot) drawHeat(p *ui.Painter, r ui.Rect, peak float64) {
+	cols, rows, levels := s.heatLevels(r, p.Scale(), peak)
+	if cols == 0 || rows == 0 {
+		return
+	}
+	p.Clip(r, 0, func() {
+		for y := 0; y < rows; y++ {
+			ylo, yhi := spectrumCellBounds(y, rows)
+			y0, y1 := r.Y+r.H*(1-float32(yhi)), r.Y+r.H*(1-float32(ylo))
+			row := levels[y*cols : (y+1)*cols]
+			for x := 0; x < cols; {
+				level := row[x]
+				if level < 0 {
+					x++
 					continue
 				}
+				end := x + 1
+				for end < cols && row[end] == level {
+					end++
+				}
+				xlo, _ := spectrumCellBounds(x, cols)
+				_, xhi := spectrumCellBounds(end-1, cols)
 				x0, x1 := r.X+r.W*float32(xlo), r.X+r.W*float32(xhi)
-				y0, y1 := r.Y+r.H*(1-float32(yhi)), r.Y+r.H*(1-float32(ylo))
-				p.Fill(ui.Rect{X: x0, Y: y0, W: x1 - x0, H: y1 - y0}, spectrumColor(s.level(best, peak)), 0)
+				p.Fill(ui.Rect{X: x0, Y: y0, W: x1 - x0, H: y1 - y0}, spectrumColor(level), 0)
+				x = end
 			}
 		}
 	})

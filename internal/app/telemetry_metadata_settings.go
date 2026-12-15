@@ -16,7 +16,7 @@ type telemetryMetadataSettings struct {
 }
 
 func (m *Model) syncTelemetryMetadataSettings() {
-	s := &m.cursor.metadataSettings
+	s := &m.capture.metadataSettings
 	*s = telemetryMetadataSettings{bits: "32", unit: "1", initialized: true}
 	if c := m.Decoder.metadata; c != nil {
 		s.sequence, s.timestamp = c.SequenceField, c.TimestampField
@@ -30,7 +30,7 @@ func (m *Model) syncTelemetryMetadataSettings() {
 }
 
 func (m *Model) applyTelemetryMetadataSettings() error {
-	s := &m.cursor.metadataSettings
+	s := &m.capture.metadataSettings
 	c := TelemetryMetadataConfig{SequenceField: strings.TrimSpace(s.sequence), TimestampField: strings.TrimSpace(s.timestamp)}
 	if c.SequenceField == "" && c.TimestampField == "" {
 		return m.ConfigureTelemetryMetadata(nil)
@@ -54,7 +54,7 @@ func (m *Model) applyTelemetryMetadataSettings() error {
 
 // renderTelemetryMetadataSettings can be placed in the configuration tab.
 func (m *Model) renderTelemetryMetadataSettings(c *ui.Context) {
-	s := &m.cursor.metadataSettings
+	s := &m.capture.metadataSettings
 	if !s.initialized {
 		m.syncTelemetryMetadataSettings()
 	}

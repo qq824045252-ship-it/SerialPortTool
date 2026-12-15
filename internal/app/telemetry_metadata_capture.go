@@ -2,7 +2,6 @@ package app
 
 import (
 	"errors"
-	"fmt"
 	"math"
 )
 
@@ -22,8 +21,8 @@ func (s *telemetryCaptureMetadata) reset() { *s = telemetryCaptureMetadata{} }
 // ResetTelemetryContinuity starts a new capture at a connection boundary.
 // Call on the UI thread before processing bytes from a new session.
 func (m *Model) ResetTelemetryContinuity() {
-	m.cursor.metadata.reset()
-	m.scopeMetadataBoundary()
+	m.capture.metadata.reset()
+	m.selectionMetadataBoundary()
 }
 
 // ConfigureTelemetryMetadata is the capture-safe entry point for native settings.
@@ -39,10 +38,7 @@ func (m *Model) ConfigureTelemetryMetadata(config *TelemetryMetadataConfig) erro
 	// not be interpreted under the new mapping.
 	m.Chart.Clear()
 	m.resetChartChannelNames()
-	clear(m.scopeNames)
-	for i := 0; i < m.ScopePlot.ChannelCount(); i++ {
-		m.ScopePlot.Channel(i).SetName(fmt.Sprintf("CH%d", i+1))
-	}
+	clear(m.captureNames)
 	if len(m.Decoder.buf) > 0 {
 		m.Decoder.discardPartialLine()
 	}
@@ -54,12 +50,28 @@ func (m *Model) telemetrySettingsLocked() bool {
 	return m.recording.active != nil || m.recording.closing != nil || m.recording.replayDisplay
 }
 
+// telemetryBoundary distinguishes a real capture discontinuity from the
+// weaker statement that a timestamp-only mapping cannot prove frame continuity.
+// The capture must not bridge the latter, but the spectrum can still use the
+// timestamps as a time base and detect gaps from their intervals.
+type telemetryBoundary uint8
+
+const (
+	telemetryNoBoundary telemetryBoundary = iota
+	telemetryContinuityBoundary
+	telemetryTimestampOnlyBoundary
+)
+
 func (m *Model) observeTelemetryMetadata(meta TelemetryMetadata) bool {
-	s := &m.cursor.metadata
+	return m.observeTelemetryMetadataKind(meta) != telemetryNoBoundary
+}
+
+func (m *Model) observeTelemetryMetadataKind(meta TelemetryMetadata) telemetryBoundary {
+	s := &m.capture.metadata
 	config := m.Decoder.metadata
-	boundary := false
+	result := telemetryNoBoundary
 	if config != s.config {
-		boundary = true
+		result = telemetryContinuityBoundary
 		s.reset()
 		s.config = config
 		if config != nil && config.SequenceField != "" {
@@ -67,7 +79,7 @@ func (m *Model) observeTelemetryMetadata(meta TelemetryMetadata) bool {
 		}
 	}
 	if config == nil {
-		return boundary
+		return result
 	}
 	if meta.Invalid || (config.SequenceField != "" && !meta.HasSequence) || (config.TimestampField != "" && !meta.HasTimestamp) {
 		s.uncertain = true
@@ -75,18 +87,21 @@ func (m *Model) observeTelemetryMetadata(meta TelemetryMetadata) bool {
 		if s.tracker != nil {
 			s.tracker.Reset()
 		}
-		return true
+		return telemetryContinuityBoundary
 	}
+	timestampOnly := false
 	if s.tracker == nil {
-		// A timestamp alone cannot prove that frames have not been lost.
+		// A timestamp alone cannot prove that frames have not been lost. The
+		// spectrum still uses it as a time base; only the retained selection samples
+		// reset here.
 		s.uncertain = true
-		boundary = true
+		timestampOnly = true
 	} else {
 		event, err := s.tracker.Observe(meta.Sequence, false, false)
 		if err != nil {
 			s.tracker.Reset()
 			s.uncertain = true
-			boundary = true
+			result = telemetryContinuityBoundary
 		} else {
 			if math.MaxUint64-s.missing < event.Missing {
 				s.missing = math.MaxUint64
@@ -97,55 +112,44 @@ func (m *Model) observeTelemetryMetadata(meta TelemetryMetadata) bool {
 				s.uncertain = true
 				s.tracker.Reset()
 			}
-			boundary = boundary || event.Discontinuity || (event.First && m.Scope != nil && m.Scope.count > 0)
+			if event.Discontinuity || (event.First && m.selection.Count() > 0) {
+				result = telemetryContinuityBoundary
+			}
 		}
 	}
 	if meta.HasTimestamp {
 		if math.IsNaN(meta.TimestampSeconds) || math.IsInf(meta.TimestampSeconds, 0) {
 			s.uncertain = true
 			s.hasTimestamp = false
-			return true
+			return telemetryContinuityBoundary
 		}
 		if s.hasTimestamp && meta.TimestampSeconds <= s.lastTimestamp {
 			s.uncertain = true
-			boundary = true
+			result = telemetryContinuityBoundary
 		}
 		s.lastTimestamp, s.hasTimestamp = meta.TimestampSeconds, true
 	}
-	return boundary
+	if result == telemetryNoBoundary && timestampOnly {
+		result = telemetryTimestampOnlyBoundary
+	}
+	return result
 }
 
-func (s *telemetryCaptureMetadata) qualityText(scope *Oscilloscope) string {
-	timing := "主机接收时间（同批按接收间隔估算）"
-	if scope == nil {
-		timing = "时间基准未知"
-	} else if scope.interval > 0 {
-		timing = fmt.Sprintf("假设采样率 %.6g Hz", 1/scope.interval.Seconds())
-	}
-	missing := fmt.Sprintf("序号间缺失至少 %d 帧", s.missing)
-	if s.tracker == nil || s.uncertain {
-		missing += " · 连续性部分未知"
-	}
-	if s.config.TimestampField != "" {
-		timing += " · 设备相对时间仅用于回退检测"
-	}
-	return "采样质量：" + timing + " · " + missing + " · 缺失来源未知"
-}
-
-// Discard retained frames as well as spectrum state: selection analysis can
-// otherwise cross a gap even after the live FFT history has been reset.
-func (m *Model) scopeMetadataBoundary() {
-	if m.Scope == nil {
+// spectrumContinuityBoundary discards spectrum state after a real capture gap.
+// A device-derived interval cannot survive unknown missing frames: when the
+// device timestamp time base was active, return to the configured rate so a
+// later host-only packet is not analyzed on a stale device grid.
+func (m *Model) spectrumContinuityBoundary() {
+	if m.spectrum.plot == nil {
 		return
 	}
-	armed, mode := m.Scope.armed, m.Scope.mode
-	m.Scope.Clear()
-	m.Scope.armed, m.Scope.mode = armed, mode
-	if m.ScopePlot != nil {
-		m.ScopePlot.Clear()
+	s := &m.spectrum
+	device := s.source == spectrumSourceDevice
+	configured := s.configuredInterval
+	m.spectrumClear()
+	if device && configured > 0 && differs(configured, s.interval) {
+		m.spectrumLockRateFrom(configured, "")
+		s.source = m.spectrumDefaultSource()
+		s.Message = spectrumDeviceFallbackMessage
 	}
-	if m.spectrum.plot != nil && m.spectrum.waveform != nil {
-		m.spectrumClear()
-	}
-	m.scopeInvalidateCursor()
 }

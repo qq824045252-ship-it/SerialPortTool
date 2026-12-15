@@ -17,7 +17,11 @@ import (
 // on the UI thread, independently of subsequent changes to the controls.
 func (m *Model) spectrumExportSnapshot() (Spectrum, SpectrumExportParams, error) {
 	s := &m.spectrum
-	if s.analyzer == nil || len(s.last.Frequencies) == 0 {
+	analyzer := s.lastAnalyzer
+	if analyzer == nil {
+		analyzer = s.analyzer
+	}
+	if analyzer == nil || len(s.last.Frequencies) == 0 {
 		return Spectrum{}, SpectrumExportParams{}, fmt.Errorf("没有可导出的完整频谱")
 	}
 	r := s.last
@@ -27,8 +31,8 @@ func (m *Model) spectrumExportSnapshot() (Spectrum, SpectrumExportParams, error)
 	r.PSD = append([]float64(nil), r.PSD...)
 	r.ASD = append([]float64(nil), r.ASD...)
 	return r, SpectrumExportParams{
-		Channel: fmt.Sprintf("CH%d", s.channel+1), SampleRateHz: s.analyzer.sampleRate,
-		FFTSize: s.analyzer.size, Window: string(spectrumWindow(s.activeWindow)), RemoveDC: s.analyzer.removeDC,
+		Channel: fmt.Sprintf("CH%d", s.channel+1), SampleRateHz: analyzer.sampleRate,
+		FFTSize: analyzer.size, Window: string(spectrumWindow(s.activeWindow)), RemoveDC: analyzer.removeDC,
 	}, nil
 }
 
@@ -65,7 +69,7 @@ func (m *Model) displayedSpectrumCSV() ([]byte, error) {
 	if s.Mode == "时频图" {
 		return nil, fmt.Errorf("时频图包含多个窗口，请切换到频谱后导出显示曲线")
 	}
-	if s.analyzer == nil || len(s.last.Frequencies) == 0 || len(s.averaged) != len(s.last.Frequencies) {
+	if len(s.last.Frequencies) == 0 || len(s.averaged) != len(s.last.Frequencies) {
 		return nil, fmt.Errorf("没有可导出的显示频谱")
 	}
 	bins := s.averaged

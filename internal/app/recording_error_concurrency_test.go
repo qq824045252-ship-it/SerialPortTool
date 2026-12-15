@@ -12,6 +12,8 @@ import (
 
 func TestReplayOpenFailureReportsQueuedCommands(t *testing.T) {
 	m, updates := recordingTestModel()
+	m.spectrum.Size, m.spectrum.Rate = "8", "100"
+	m.spectrumApply()
 	ctx, cancel := context.WithCancel(context.Background())
 	r := &replayRun{cancel: make(chan struct{}), commands: make(chan replayCommand, 4), ctx: ctx, cancelScan: cancel}
 	m.recording.replay = r
@@ -41,14 +43,16 @@ func TestReplaySeekFailureReportsRemainingCommandsAndKeepsPlot(t *testing.T) {
 		t.Fatal(err)
 	}
 	m, updates := recordingTestModel()
+	m.spectrum.Size, m.spectrum.Rate = "8", "100"
+	m.spectrumApply()
 	ctx, cancel := context.WithCancel(context.Background())
 	r := &replayRun{cancel: make(chan struct{}), commands: make(chan replayCommand, 4), ctx: ctx, cancelScan: cancel}
 	m.recording.replay = r
 	value := 3.0
 	m.recordingReplaySample(recording.Metadata{Channels: []recording.Channel{{Name: "x"}}}, recording.Sample{Time: time.Unix(1, 0), Values: []*float64{&value}})
-	before := len(m.Scope.Frames())
+	before := len(m.selection.Frames())
 	if before == 0 {
-		t.Fatal("failed to seed scope")
+		t.Fatal("failed to seed the selection capture")
 	}
 	if err := m.ReplaySeek(10); err != nil {
 		t.Fatal(err)
@@ -61,7 +65,7 @@ func TestReplaySeekFailureReportsRemainingCommandsAndKeepsPlot(t *testing.T) {
 	if msg := m.RecordingMessage(); !strings.Contains(msg, "seek command failed") || !strings.Contains(msg, "1 queued replay command(s) not executed") {
 		t.Fatal(msg)
 	}
-	if len(m.Scope.Frames()) != before {
+	if len(m.selection.Frames()) != before {
 		t.Fatal("failed seek cleared plot")
 	}
 }

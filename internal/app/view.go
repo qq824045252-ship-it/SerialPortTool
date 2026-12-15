@@ -60,13 +60,11 @@ func (m *Model) View(c *ui.Context) {
 					case 1:
 						m.renderChartTab(c)
 					case 2:
-						m.renderFileTab(c)
-					case 3:
-						m.renderConfigTab(c)
-					case 4:
-						m.renderScopeTab(c)
-					case 5:
 						m.renderSpectrumTab(c)
+					case 3:
+						m.renderFileTab(c)
+					case 4:
+						m.renderConfigTab(c)
 					}
 				})
 			})
@@ -513,177 +511,6 @@ func (m *Model) renderTerminalTab(c *ui.Context) {
 	})
 }
 
-func (m *Model) renderScopeTab(c *ui.Context) {
-	t := c.Theme()
-	ui.Column(c).Grow(1).Fill().Background(t.Surface).Border(1, t.Border).Radius(10).Padding(10).Gap(8).Children(func() {
-		// Toolbar: what the scope is doing, and the four actions that change it.
-		// Settings live in the rail so the plot is never shrunk by a drawer that
-		// pushes the trace into a 150-point strip.
-		ui.Row(c).AlignItems(ui.Center).Gap(8).Wrap().Children(func() {
-			components.Text(c, m.scopeStatusText()).FontSize(11).Bold().SingleLine()
-			pause := "暂停"
-			if m.ScopePaused || (m.Scope != nil && m.Scope.Triggered()) {
-				pause = "继续"
-			}
-			if components.Button(c, pause, components.ButtonSecondary).Clicked() {
-				m.ScopeTogglePause()
-			}
-			if components.Button(c, "清空", components.ButtonSecondary).Clicked() {
-				m.ScopeReset()
-			}
-			armLabel := "应用触发"
-			if m.ScopeMode == "单次" {
-				armLabel = "单次捕获"
-			}
-			if components.Button(c, armLabel, components.ButtonPrimary).Clicked() {
-				m.ScopeArm()
-			}
-			ui.Spacer(c)
-			if components.Button(c, settingsToggleLabel(m.ScopeSettingsOpen), components.ButtonSecondary).Clicked() {
-				m.ScopeSettingsOpen = !m.ScopeSettingsOpen
-			}
-			if m.ScopePlot != nil {
-				components.Text(c, fmt.Sprintf("显示窗口 %s", m.ScopePlot.Window())).FontSize(11).TextColor(t.TextMuted).SingleLine()
-				components.Text(c, fmt.Sprintf("最多 %d 帧", scopeFrameCapacity)).FontSize(11).TextColor(t.TextMuted).SingleLine()
-				if m.Scope != nil && m.Scope.interval == 0 {
-					components.Text(c, "实际时长取决于帧率").FontSize(11).TextColor(t.TextMuted).SingleLine()
-				}
-			}
-		})
-		components.Text(c, m.samplingQualityText()).FontSize(11).TextColor(t.TextMuted).SingleLine()
-		if m.ScopeMessage != "" {
-			components.Text(c, m.ScopeMessage).FontSize(11).TextColor(t.Text).Bold().SingleLine()
-		}
-		if m.recording.Message != "" {
-			components.Text(c, m.recording.Message).FontSize(11).TextColor(t.Text).Bold().SingleLine()
-		}
-		ui.Row(c).Grow(1).Fill().Gap(8).Children(func() {
-			ui.Column(c).Grow(1).Fill().Gap(6).Children(func() {
-				ui.Column(c).Grow(1).Fill().Background(t.Background).Border(1, t.Border).Radius(6).Padding(8).Children(func() {
-					if m.ScopePlot != nil {
-						m.ScopePlot.OnLegendClick = func(channel int) { m.ScopeChannel = strconv.Itoa(channel + 1) }
-						m.ScopePlot.View(c).Grow(1).Fill()
-					}
-				})
-				components.Text(c, m.scopeReadingsText()).FontSize(11).TextColor(t.TextMuted).SingleLine()
-				if m.ScopePlot != nil {
-					a, b := m.ScopePlot.CursorTimes()
-					components.Text(c, m.scopeGraphCursorText(a, b)).FontSize(11).TextColor(t.TextMuted).SingleLine()
-				}
-			})
-			if m.ScopeSettingsOpen {
-				m.renderScopeSettings(c)
-			}
-		})
-	})
-}
-
-// scopeStatusText names the acquisition state once, for the toolbar.
-func (m *Model) scopeStatusText() string {
-	// The capture state wins over the link state: an armed capture that is
-	// waiting for its trigger says so even when the port form is not connected.
-	switch {
-	case m.Scope == nil:
-		return "未初始化"
-	case m.Scope.Triggered():
-		return "采集完成"
-	case m.ScopePaused:
-		return "已暂停"
-	case m.Scope.Armed():
-		return "等待触发 / 采集中"
-	case m.Session.State() != serial.StateConnected:
-		return "未连接"
-	}
-	return "采集中"
-}
-
-// scopeReadingsText summarises the channel inside the displayed window.
-func (m *Model) scopeReadingsText() string {
-	channel, err := strconv.Atoi(m.ScopeChannel)
-	if err != nil || m.Scope == nil || channel < 1 || channel > m.Scope.channels {
-		return "统计（显示窗口）: 暂无数据"
-	}
-	values, ok := m.Scope.DisplayWindowMeasurements(channel-1, m.ScopePlot.Window())
-	if !ok {
-		return "统计（显示窗口）: 暂无数据"
-	}
-	text := fmt.Sprintf("CH%d · N %d · 最小 %.4g · 最大 %.4g · 均值 %.4g · RMS %.4g · 峰峰 %.4g", channel, values.Count, values.Min, values.Max, values.Mean, values.RMS, values.PeakToPeak)
-	if values.FrequencyAvailable {
-		text += fmt.Sprintf(" · 频率 %.4g Hz", values.FrequencyHz)
-	} else {
-		text += " · 频率 --"
-	}
-	if values.DutyCycleAvailable {
-		text += fmt.Sprintf(" · 占空比 %.4g%%", values.DutyCyclePercent)
-	} else {
-		text += " · 占空比 --"
-	}
-	return text
-}
-
-// renderScopeSettings is the scope's settings rail: acquisition, trigger, then
-// recording. Acquisition and trigger apply separately because they change
-// different things: the time base restarts the capture, the trigger arms it.
-func (m *Model) renderScopeSettings(c *ui.Context) {
-	state := m.scopeCursor()
-	if state.triggerKind == "" {
-		state.triggerKind, state.pulseMin, state.pulseMax = "边沿", "1ms", "100ms"
-	}
-	settingsRail(c, "示波器设置", "采集与触发分别应用；工具栏负责暂停、清空与布防", &m.scopeSettingsScroll, func() {
-		settingsSection(c, "采集", "应用后重启采集", func() {
-			switch {
-			case m.scopeVirtualLive():
-				settingsNote(c, fmt.Sprintf("虚拟设备采样率 %.6g Hz 由左侧配置决定", 1/streamingInterval(m.SelectedRate).Seconds()))
-				settingsSelect(c, "时间基准", "时间基准", &m.ScopeTiming, []string{"接收时间", "固定采样率"}, settingsControlWidth)
-			case m.recording.replayDisplay:
-				settingsNote(c, "来源：回放时间")
-			default:
-				settingsSelect(c, "时间基准", "时间基准", &m.ScopeTiming, []string{"接收时间", "固定采样率"}, settingsControlWidth)
-				// Kept visible on reception timing too: the field is what the user
-				// fills in before switching to a grid, and hiding it made "应用采集"
-				// silently fall back to a value that could not be edited.
-				settingsField(c, "指定采样率 Hz（实测前回退）", "采样率 Hz", &m.ScopeRate, 110)
-			}
-			settingsField(c, "窗口 s", "时间窗口 秒", &m.ScopeWindow, 110)
-			settingsAction(c, "应用采集", true, m.ScopeApplyTiming)
-			settingsNote(c, m.cadenceText())
-		})
-		settingsSection(c, "触发", "工具栏按钮布防", func() {
-			ui.Row(c).Gap(8).Children(func() {
-				settingsField(c, "通道（从 1 开始）", "触发及统计通道，从 1 开始", &m.ScopeChannel, 70)
-				settingsField(c, "阈值", "触发阈值", &m.ScopeLevel, 80)
-			})
-			if channel, err := strconv.Atoi(m.ScopeChannel); err == nil && m.ScopePlot != nil && channel >= 1 && channel <= m.ScopePlot.ChannelCount() {
-				settingsNote(c, fmt.Sprintf("图例 %d · %s", channel, m.ScopePlot.Channel(channel-1).Name()))
-			}
-			settingsSelect(c, "触发类型", "触发类型", &state.triggerKind, []string{"边沿", "脉宽"}, settingsControlWidth)
-			// The pulse bounds sit next to the selector that reveals them; below
-			// the trigger mode they were a screenful away from the control that
-			// makes them matter.
-			if state.triggerKind == "脉宽" {
-				ui.Row(c).Gap(8).Children(func() {
-					settingsField(c, "最小脉宽", "最小脉宽", &state.pulseMin, 80)
-					settingsField(c, "最大脉宽", "最大脉宽", &state.pulseMax, 80)
-				})
-				settingsNote(c, "上升沿=高脉冲，下降沿=低脉冲；脉宽需要固定采样率，且假定间隔准确、无缺帧")
-			}
-			ui.Row(c).Gap(8).Children(func() {
-				settingsSelect(c, "触发模式", "触发模式", &m.ScopeMode, []string{"单次", "正常", "自动"}, 128)
-				settingsSelect(c, "触发沿", "触发沿", &m.ScopeEdge, []string{"上升沿", "下降沿"}, 128)
-			})
-			settingsField(c, "迟滞", "触发迟滞：上升沿先低于阈值减迟滞，下降沿先高于阈值加迟滞", &m.ScopeHysteresis, 80)
-			ui.Row(c).Gap(8).Children(func() {
-				settingsField(c, "前帧", "触发前帧数", &m.ScopePre, 80)
-				settingsField(c, "后帧", "触发后帧数", &m.ScopePost, 80)
-			})
-			settingsNote(c, "配置后点工具栏的「应用触发」或「单次捕获」布防")
-		})
-		settingsSection(c, "记录", "采集到录制文件", func() {
-			m.RecordingControls(c)
-		})
-	})
-}
-
 // renderChartTab renders the 20-channel telemetry waveform chart with the same
 // settings rail as the other instruments.
 func (m *Model) renderChartTab(c *ui.Context) {
@@ -823,6 +650,9 @@ func (m *Model) renderChartSettings(c *ui.Context) {
 					m.setActionResult("应用通道设置", nil)
 				})
 			}
+		})
+		settingsSection(c, "记录", "录制与回放遥测样本", func() {
+			m.RecordingControls(c)
 		})
 	})
 }

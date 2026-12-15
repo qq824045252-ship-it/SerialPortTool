@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/oneo-me/onevra/source/components"
@@ -10,68 +11,73 @@ import (
 
 func (m *Model) renderSpectrumTab(c *ui.Context) {
 	s := &m.spectrum
-	m.spectrumGraphSelection()
+	// Display settings are axis configuration, not acquisition: applying them on
+	// every build is what makes the drawn axes match the fields in 显示.
+	m.spectrumDisplay()
 	t := c.Theme()
 	ui.Column(c).Grow(1).Fill().Gap(8).Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			components.Text(c, "频谱分析").FontSize(11).Bold().SingleLine()
 			selectField(c, &s.Mode, []string{"频谱", "时频图"}, "频谱显示模式").Width(100)
-			if components.Button(c, m.ScopePauseLabel(), components.ButtonSecondary).Clicked() {
-				m.ScopeTogglePause()
+			if components.Button(c, m.SpectrumPauseLabel(), components.ButtonSecondary).Clicked() {
+				m.SpectrumTogglePause()
+			}
+			// Axis controls sit beside the plot they act on: the same window can
+			// also be zoomed with the wheel, panned by dragging and reset by a
+			// double click, and every route writes the 显示 fields.
+			if components.Button(c, "缩小", components.ButtonSecondary).Width(56).Clicked() {
+				m.spectrumZoom(1.6)
+			}
+			if components.Button(c, "放大", components.ButtonSecondary).Width(56).Clicked() {
+				m.spectrumZoom(1 / 1.6)
+			}
+			if components.Button(c, "全带宽", components.ButtonSecondary).Width(72).Clicked() {
+				m.spectrumResetZoom()
 			}
 			ui.Spacer(c)
+			if s.analyzer == nil {
+				if components.Button(c, "启动频谱分析", components.ButtonSecondary).Clicked() {
+					m.spectrumApply()
+				}
+			}
 			if components.Button(c, settingsToggleLabel(s.Advanced), components.ButtonSecondary).Clicked() {
 				s.Advanced = !s.Advanced
 			}
 		})
-		quality := m.samplingQualityText()
-		if s.analyzer != nil {
-			source := "表单指定（实测节奏未锁定）"
-			if s.virtualRate && !m.recording.replayDisplay {
-				source = "左侧虚拟设备配置"
-			} else if m.recording.replayDisplay {
-				source = "回放分析假定"
-			} else if m.arrival.locked() && !differs(m.arrival.median(), s.interval) {
-				source = "实测到达节奏"
+		ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+			components.Text(c, m.spectrumParamText()).FontSize(11).TextColor(t.TextMuted).SingleLine()
+			if window := m.spectrumWindowText(); window != "" {
+				ui.Spacer(c)
+				components.Text(c, window).FontSize(11).TextColor(t.TextMuted).SingleLine()
 			}
-			quality = fmt.Sprintf("采样率 %.6g Hz · 来源：%s · 可分析频率上限 %.6g Hz · %s", s.analyzer.sampleRate, source, s.analyzer.sampleRate/2, quality)
+		})
+		// One notice line instead of one row per condition: the plot keeps the
+		// height, and a warning colour is reserved for lines that ask for action.
+		if notice, warning := m.spectrumNoticeText(); notice != "" {
+			color := t.TextMuted
+			if warning {
+				color = t.Warning
+			}
+			components.Text(c, notice).FontSize(11).TextColor(color).SingleLine()
 		}
-		components.Text(c, quality).FontSize(11).TextColor(t.TextMuted).SingleLine()
-		message := s.Message
-		if s.analyzer != nil && !s.virtualRate && m.Scope.interval > 0 && m.Scope.interval != s.interval {
-			message = "示波器时间基准与频谱采样率不一致，无法分析示波器选区；" + message
-		}
-		components.Text(c, message).FontSize(11).TextColor(t.TextMuted).SingleLine()
-		source := "图表：最新原始帧"
-		if s.activeAverage > 1 {
-			source = fmt.Sprintf("图表：平均结果（指数平均，次数 %d）", s.activeAverage)
-		}
-		if s.Mode == "时频图" {
-			source = "时频图：各窗口平均结果；不应用峰值保持"
-		} else if s.activeHold {
-			source = "图表：逐频点历史最大值（峰值保持，可来自不同时刻）；测量仅适用于最新原始帧"
-		}
-		if s.Measurement != "" {
-			components.Text(c, s.Measurement).FontSize(11).TextColor(t.TextMuted).SingleLine()
-		}
-		unit := "输入单位"
-		if s.activeQuantity == "PSD" {
-			unit = "输入单位²/Hz"
-		} else if s.activeQuantity == "ASD" {
-			unit = "输入单位/√Hz"
-		}
-		components.Text(c, source+"；dB 参考值单位："+unit+"；暂停后可点击波形两点选区。").FontSize(11).TextColor(t.TextMuted).SingleLine()
 		ui.Row(c).Grow(1).Fill().Gap(8).Children(func() {
 			ui.Column(c).Grow(1).Fill().Gap(8).Children(func() {
-				ui.Column(c).Grow(3).Fill().Background(t.Surface).Border(1, t.Border).Padding(8).Children(func() {
+				ui.Column(c).Grow(1).Fill().Background(t.Surface).Border(1, t.Border).Padding(8).Gap(6).Children(func() {
 					if s.Mode == "时频图" {
 						s.plot.SetMode(uikit.SpectrumHeatmap)
 					} else {
 						s.plot.SetMode(uikit.SpectrumLine)
 					}
+					x, y := s.spectrumAxisLabels()
+					s.plot.SetAxisLabels(x, y)
 					s.plot.View(c).Grow(1).Fill()
+					// The reading stays with the curve it describes: inside the chart
+					// card it is read right after the trace, and the page header keeps
+					// only what explains the axes.
+					if s.Measurement != "" {
+						components.Text(c, s.Measurement).FontSize(11).TextColor(t.Text).SingleLine()
+					}
 				})
-				ui.Column(c).Grow(1).Fill().Background(t.Surface).Border(1, t.Border).Padding(8).Children(func() { s.waveform.View(c).Grow(1).Fill() })
 			})
 			if s.Advanced {
 				m.renderSpectrumSettings(c)
@@ -80,11 +86,80 @@ func (m *Model) renderSpectrumTab(c *ui.Context) {
 	})
 }
 
+// spectrumParamText is the one line of applied acquisition numbers above the
+// plot, one short token per setting. Everything else the chart states through
+// its axis labels and tick values.
+func (m *Model) spectrumParamText() string {
+	s := &m.spectrum
+	if s.analyzer == nil {
+		return "频谱未启动：点“启动频谱分析”，或连接虚拟设备自动启动"
+	}
+	rate := fmt.Sprintf("采样率 %.5g Hz", s.analyzer.sampleRate)
+	if source := s.source; source == "" || source == spectrumSourceForm || source == spectrumSourceArrival {
+		rate += "（假定）"
+	}
+	parts := []string{
+		fmt.Sprintf("CH%d", s.channel+1),
+		rate,
+		fmt.Sprintf("频点间隔 %.4g Hz", s.analyzer.sampleRate/float64(s.analyzer.size)),
+		s.activeWindow,
+	}
+	if s.overlap > 0 {
+		parts = append(parts, fmt.Sprintf("%g%% 重叠", 100*float64(s.overlap)/float64(s.size)))
+	}
+	if s.activeAverage > 1 {
+		parts = append(parts, fmt.Sprintf("平均 %d 次", s.activeAverage))
+	}
+	if s.activeHold {
+		parts = append(parts, "峰值保持")
+	}
+	if s.activeQuantity != "峰值" {
+		parts = append(parts, s.activeQuantity)
+	}
+	if s.lastPadded > 0 {
+		parts = append(parts, fmt.Sprintf("%d 点零填充", s.lastPadded))
+	}
+	if s.Mode == "时频图" {
+		parts = append(parts, fmt.Sprintf("%d 窗", len(s.history)))
+	}
+	return strings.Join(parts, " · ")
+}
+
+// spectrumNoticeText collects everything the page has to report on one line: a
+// time base the spectrum cannot analyse, the last status phrase and a display
+// setting the plot refused. Joining them keeps the chart from being pushed down
+// by a stack of near-empty rows; the caller only colours the line as a warning
+// when one of the parts asks for action.
+func (m *Model) spectrumNoticeText() (text string, warning bool) {
+	s := &m.spectrum
+	var parts []string
+	if m.selectionMsg != "" {
+		parts = append(parts, m.selectionMsg)
+	}
+	if s.Message != "" {
+		parts = append(parts, s.Message)
+	}
+	if s.DisplayError != "" {
+		parts = append(parts, s.DisplayError)
+		warning = true
+	}
+	return strings.Join(parts, "；"), warning
+}
+
 func (m *Model) renderSpectrumSettings(c *ui.Context) {
 	s := &m.spectrum
-	settingsRail(c, "频谱设置", "先设采集与分析，再选选区或测量；每组单独应用", &s.settingsScroll, func() {
+	settingsRail(c, "频谱设置", "采集与分析需应用；显示即时生效", &s.settingsScroll, func() {
 		if s.analyzer != nil {
-			settingsNote(c, fmt.Sprintf("采样率 %.6g Hz · Nyquist %.6g Hz · %d 点 · Δf %.6g Hz · %s 窗 · 窗长 %.6g s", s.analyzer.sampleRate, s.analyzer.sampleRate/2, s.analyzer.size, s.analyzer.sampleRate/float64(s.analyzer.size), s.activeWindow, float64(s.analyzer.size)/s.analyzer.sampleRate))
+			// The header keeps one short token per applied setting; the evidence
+			// behind the rate (source, cadence, gaps, aliasing caveat) lives here,
+			// where it can wrap and be re-read without costing the plot a row.
+			settingsNote(c, m.spectrumTimeBaseText())
+			settingsNote(c, fmt.Sprintf("%d 点 · Δf %.6g Hz · %s 窗 · 窗长 %.6g s", s.analyzer.size, s.analyzer.sampleRate/float64(s.analyzer.size), s.activeWindow, float64(s.analyzer.size)/s.analyzer.sampleRate))
+			// The caveat is stated once beside the rate it qualifies, not repeated
+			// on every frame's status line.
+			if source := s.source; source == "" || source == spectrumSourceForm || source == spectrumSourceArrival {
+				settingsNote(c, "采样率未由设备时间戳锁定：频率轴按此值绘制，无法排除混叠")
+			}
 		}
 		settingsSection(c, "采集与分析", "应用后重启分析", func() {
 			ui.Row(c).Gap(8).Children(func() {
@@ -93,7 +168,7 @@ func (m *Model) renderSpectrumSettings(c *ui.Context) {
 				settingsField(c, "重叠 %", "频谱重叠率百分比", &s.Overlap, 70)
 			})
 			ui.Row(c).Gap(8).Children(func() {
-				if !m.scopeVirtualConfigured() && !m.recording.replayDisplay {
+				if !m.virtualDeviceConfigured() && !m.recording.replayDisplay {
 					settingsField(c, "指定采样率 Hz（实测前回退）", "频谱采样率 Hz", &s.Rate, 110)
 				}
 				settingsField(c, "平均次数", "频谱平均次数", &s.Average, 82)
@@ -105,9 +180,9 @@ func (m *Model) renderSpectrumSettings(c *ui.Context) {
 				components.Checkbox(c, &s.Hold, "峰值保持")
 			})
 			settingsAction(c, "应用频谱设置", true, m.spectrumApply)
-			settingsNote(c, "应用会按新时间基准重新采集，并清除参考曲线")
+			settingsNote(c, "应用会重启采集并清除参考曲线")
 		})
-		settingsSection(c, "显示", "随应用生效", func() {
+		settingsSection(c, "显示", "即时生效", func() {
 			ui.Row(c).Gap(8).Children(func() {
 				settingsSelect(c, "幅度刻度", "幅度刻度", &s.Scale, []string{"线性", "dB"}, 120)
 				settingsSelect(c, "频率刻度", "频率刻度", &s.FrequencyScale, []string{"线性", "对数"}, 120)
@@ -116,32 +191,26 @@ func (m *Model) renderSpectrumSettings(c *ui.Context) {
 				settingsField(c, "频率下限 Hz", "频率下限", &s.FreqLow, 100)
 				settingsField(c, "频率上限 Hz", "频率上限", &s.FreqHigh, 100)
 			})
-			settingsNote(c, "频率范围 0–0 为自动；对数刻度不含 DC")
+			settingsNote(c, "频率范围 0–0 为自动；对数刻度不含 DC。图上的滚轮缩放、拖动平移和双击复位都会写回这两个值")
 			ui.Row(c).Gap(8).Children(func() {
 				settingsField(c, "dB 参考值", "dB 参考值", &s.DBReference, 76)
 				settingsField(c, "dB 下限", "dB 显示下限", &s.DBMin, 76)
 				settingsField(c, "dB 上限", "dB 显示上限", &s.DBMax, 76)
 			})
-			unit := "输入单位"
-			if s.activeQuantity == "PSD" {
-				unit = "输入单位²/Hz"
-			} else if s.activeQuantity == "ASD" {
-				unit = "输入单位/√Hz"
-			}
-			settingsNote(c, "dB 参考值单位："+unit+"；dB 上下限就是纵轴范围")
+			settingsNote(c, "dB 参考值须为正数；dB 上下限就是纵轴范围")
 		})
 		settingsSection(c, "选区", "需先暂停", func() {
-			selectionLabel := "暂无保留帧"
-			if m.Scope.count > 0 {
-				selectionLabel = fmt.Sprintf("保留帧 0–%d（含首尾）", m.Scope.count-1)
+			selectionLabel := "暂无保留样本：先启动频谱分析并暂停采样"
+			if m.selection.Count() > 0 {
+				selectionLabel = fmt.Sprintf("保留样本 0–%d（含首尾）", m.selection.Count()-1)
 			}
-			settingsNote(c, selectionLabel+"；也可在波形上点两点选区")
+			settingsNote(c, selectionLabel)
 			ui.Row(c).Gap(8).Children(func() {
 				settingsField(c, "起点", "选区起点", &s.Start, 100)
 				settingsField(c, "终点", "选区终点", &s.End, 100)
 			})
 			settingsSelect(c, "选区分析方式", "选区分析方式", &s.SelectionMode, []string{"分窗时频", "选区整体频谱"}, settingsControlWidth)
-			settingsNote(c, "整体频谱要求选区长度等于 FFT 点数；分窗时频忽略末尾不足一窗的样本")
+			settingsNote(c, "整体频谱使用选区全部样本并零填充到 2 的幂（4–16384 点）；分窗时频忽略末尾不足一窗的样本")
 			settingsAction(c, "分析选区", false, m.spectrumSelection)
 		})
 		settingsSection(c, "测量", "最新原始帧", func() {

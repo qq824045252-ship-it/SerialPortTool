@@ -44,7 +44,7 @@ func TestShutdownWaitsForWriter(t *testing.T) {
 	}
 }
 
-func TestRecordingSnapshotsPathAndReplayResetsScope(t *testing.T) {
+func TestRecordingSnapshotsPathAndReplayClearsSelection(t *testing.T) {
 	m, updates := recordingTestModel()
 	path := filepath.Join(t.TempDir(), "original")
 	other := filepath.Join(t.TempDir(), "changed")
@@ -58,17 +58,15 @@ func TestRecordingSnapshotsPathAndReplayResetsScope(t *testing.T) {
 	if _, err := os.Stat(other); !os.IsNotExist(err) {
 		t.Fatalf("changed path exists: %v", err)
 	}
-	if err := m.Scope.ArmMode(TriggerSingle, 0, RisingEdge, 100, 0, 0, 0); err != nil {
-		t.Fatal(err)
-	}
-	m.Scope.SetPaused(true)
-	m.ScopePaused = true
+	m.spectrum.Size, m.spectrum.Rate = "8", "100"
+	m.spectrumApply()
+	m.SpectrumTogglePause()
 	if err := m.ReplayRecording(path, m.recordingReplaySample); err != nil {
 		t.Fatal(err)
 	}
 	waitRecording(t, updates, func() bool { return m.recording.replay == nil })
-	if m.Scope.Armed() || m.Scope.Paused() || m.ScopePaused || len(m.Scope.Frames()) != 1 {
-		t.Fatalf("scope replay state: armed=%v paused=%v frames=%d message=%s", m.Scope.Armed(), m.Scope.Paused(), len(m.Scope.Frames()), m.RecordingMessage())
+	if m.spectrum.paused || len(m.selection.Frames()) != 1 {
+		t.Fatalf("replay state: paused=%v frames=%d message=%s", m.spectrum.paused, len(m.selection.Frames()), m.RecordingMessage())
 	}
 }
 

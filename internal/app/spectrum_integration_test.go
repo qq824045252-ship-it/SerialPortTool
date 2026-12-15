@@ -12,102 +12,6 @@ import (
 	"github.com/servi/SerialPortTool/internal/serial"
 )
 
-func TestSpectrumGraphSelectionClicks(t *testing.T) {
-	m := New(nil, nil)
-	s := &m.spectrum
-	s.Size, s.Rate, s.Window = "8", "64", "矩形"
-	m.ScopeTiming, m.ScopeRate = "固定采样率", s.Rate
-	m.ScopeApplyTiming()
-	m.spectrumApply()
-	for i := 0; i < 16; i++ {
-		m.scopeReceive(TelemetryPacket{Names: []string{"x"}, Values: []float64{math.Sin(2 * math.Pi * float64(i) / 8)}}, time.Now())
-	}
-	m.ScopeTogglePause()
-	tt := ui.NewTester(func(c *ui.Context) { m.renderSpectrumTab(c) }, 1120, 760)
-	tt.Frame()
-	r, ok := tt.Find("Oscilloscope plot")
-	if !ok {
-		t.Fatal("waveform plot missing")
-	}
-	click := func(fraction float32) {
-		t.Helper()
-		tt.ClickAt(r.X+r.W*fraction, r.Y+r.H/2)
-		tt.Frame()
-	}
-	// The displayed eight samples occupy the last 7/8 of the window.
-	click(.999)
-	click(.126)
-	if s.Start != "8" || s.End != "15" || !strings.HasPrefix(s.Message, "CH") {
-		t.Fatalf("reverse selection = %s–%s: %s", s.Start, s.End, s.Message)
-	}
-	click(.5)
-	click(.5)
-	if s.Start != s.End || !strings.Contains(s.Message, "至少包含") {
-		t.Fatalf("same point must produce a one-sample selection: %s–%s: %s", s.Start, s.End, s.Message)
-	}
-	click(0)
-	click(.999)
-	// The waveform window starts at capture index 7, which is retained even
-	// though only the latest eight samples are drawn.
-	if s.Start != "7" || s.End != "15" || !strings.HasPrefix(s.Message, "CH") {
-		t.Fatalf("boundary selection = %s–%s: %s", s.Start, s.End, s.Message)
-	}
-}
-
-func TestSpectrumGraphSelectionOutsideCapture(t *testing.T) {
-	m := New(nil, nil)
-	s := &m.spectrum
-	s.Size, s.Rate = "8", "64"
-	m.spectrumApply()
-	for i := 0; i < 8; i++ {
-		m.scopeReceive(TelemetryPacket{Names: []string{"x"}, Values: []float64{float64(i)}}, time.Now())
-	}
-	m.ScopeTogglePause()
-	tt := ui.NewTester(func(c *ui.Context) { m.renderSpectrumTab(c) }, 1120, 760)
-	tt.Frame()
-	r, ok := tt.Find("Oscilloscope plot")
-	if !ok {
-		t.Fatal("waveform plot missing")
-	}
-	for _, x := range []float32{0, .999} {
-		tt.ClickAt(r.X+r.W*x, r.Y+r.H/2)
-		tt.Frame()
-	}
-	if !strings.Contains(s.Message, "超出保留样本范围") {
-		t.Fatalf("out-of-range cursor accepted: %s", s.Message)
-	}
-}
-
-func TestSpectrumGraphSelectionDuplicateTimes(t *testing.T) {
-	m := New(nil, nil)
-	s := &m.spectrum
-	s.Size, s.Rate = "8", "64"
-	m.ScopeTiming, m.ScopeRate = "固定采样率", s.Rate
-	m.ScopeApplyTiming()
-	m.spectrumApply()
-	for i := 0; i < 8; i++ {
-		m.scopeReceive(TelemetryPacket{Names: []string{"x"}, Values: []float64{float64(i)}}, time.Now())
-	}
-	// Duplicate timestamps map to the earliest retained frame, as scope cursors do.
-	frames := m.Scope.frames
-	first := m.Scope.start
-	frames[(first+4)%len(frames)].Time = frames[(first+3)%len(frames)].Time
-	m.ScopeTogglePause()
-	tt := ui.NewTester(func(c *ui.Context) { m.renderSpectrumTab(c) }, 1120, 760)
-	tt.Frame()
-	r, ok := tt.Find("Oscilloscope plot")
-	if !ok {
-		t.Fatal("waveform plot missing")
-	}
-	for i := 0; i < 2; i++ {
-		tt.ClickAt(r.X+r.W*.5, r.Y+r.H/2)
-		tt.Frame()
-	}
-	if s.Start != "3" || s.End != "3" {
-		t.Fatalf("duplicate timestamp mapped to %s–%s, want 3–3", s.Start, s.End)
-	}
-}
-
 func TestSpectrumCaptureOverlapIntegration(t *testing.T) {
 	for _, tc := range []struct {
 		overlap string
@@ -117,16 +21,14 @@ func TestSpectrumCaptureOverlapIntegration(t *testing.T) {
 			m := New(nil, nil)
 			s := &m.spectrum
 			s.Size, s.Rate, s.Overlap, s.Window = "8", "64", tc.overlap, "矩形"
-			m.ScopeTiming, m.ScopeRate = "固定采样率", s.Rate
-			m.ScopeApplyTiming()
 			m.spectrumApply()
 			for i := 0; i < 8+2*tc.hop; i++ {
-				m.scopeReceive(TelemetryPacket{Names: []string{"x"}, Values: []float64{math.Sin(2 * math.Pi * float64(i) / 8)}}, time.Now())
+				m.receiveTelemetryPacket(TelemetryPacket{Names: []string{"x"}, Values: []float64{math.Sin(2 * math.Pi * float64(i) / 8)}}, time.Now())
 			}
 			if len(s.history) != 3 {
 				t.Fatalf("live windows = %d, want 3", len(s.history))
 			}
-			m.ScopeTogglePause()
+			m.SpectrumTogglePause()
 			s.Start, s.End = "0", strconv.Itoa(7+2*tc.hop)
 			m.spectrumSelection()
 			if s.Mode != "时频图" || len(s.history) != 3 {
@@ -145,17 +47,14 @@ func TestSpectrumSelectionRejectsTrailingDiscontinuity(t *testing.T) {
 	m := New(nil, nil)
 	s := &m.spectrum
 	s.Size, s.Rate, s.Overlap = "8", "64", "0"
-	m.ScopeTiming, m.ScopeRate = "固定采样率", s.Rate
-	m.ScopeApplyTiming()
 	m.spectrumApply()
 	for i := 0; i < 10; i++ {
-		m.scopeReceive(TelemetryPacket{Names: []string{"x"}, Values: []float64{float64(i)}}, time.Now())
+		m.receiveTelemetryPacket(TelemetryPacket{Names: []string{"x"}, Values: []float64{float64(i)}}, time.Now())
 	}
-	m.ScopeTogglePause()
-	s.Start, s.End = "0", "9"
-	index := (m.Scope.start + 9) % len(m.Scope.frames)
-	m.Scope.frames[index].Time = m.Scope.frames[index].Time.Add(time.Millisecond)
-	m.spectrumSelection()
+	m.SpectrumTogglePause()
+	frames := m.selection.Frames()
+	frames[len(frames)-1].Time = frames[len(frames)-1].Time.Add(time.Millisecond)
+	m.spectrumAnalyze(frames[len(frames)-8:], false)
 	if len(s.history) != 0 || !strings.Contains(s.Message, "时间不连续") {
 		t.Fatalf("invalid trailing sample accepted: %s", s.Message)
 	}
@@ -175,28 +74,6 @@ func TestSpectrumOverlapControlAndValidation(t *testing.T) {
 	}
 }
 
-func TestSpectrumTriggerWaitUsesRetainedContinuousWindow(t *testing.T) {
-	for _, pre := range []int{0, 2} {
-		t.Run(fmt.Sprintf("pre=%d", pre), func(t *testing.T) {
-			m := New(nil, nil)
-			m.spectrum.Size, m.spectrum.Rate = "8", "64"
-			m.spectrumApply()
-			m.ScopeChannel, m.ScopeLevel, m.ScopeEdge = "1", "100", "上升沿"
-			m.ScopePre, m.ScopePost = strconv.Itoa(pre), "2"
-			m.ScopeArm()
-			for i := 0; i < 12; i++ {
-				m.scopeReceive(TelemetryPacket{Names: []string{"x"}, Values: []float64{math.Sin(2 * math.Pi * float64(i) / 8)}}, time.Now())
-			}
-			if len(m.spectrum.history) != 2 || math.Abs(m.spectrum.history[0][1]-1) > 1e-9 {
-				t.Fatalf("continuous spectrum during trigger wait: %v", m.spectrum.history)
-			}
-			if m.Scope.count > pre+1 {
-				t.Fatalf("scope retained %d frames, pre=%d", m.Scope.count, pre)
-			}
-		})
-	}
-}
-
 func TestSpectrumStatusReadings(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -205,32 +82,37 @@ func TestSpectrumStatusReadings(t *testing.T) {
 	}{
 		{"highest peak", func(i int) float64 {
 			return 0.5*math.Sin(2*math.Pi*float64(i)/16) + 2*math.Sin(2*math.Pi*3*float64(i)/16)
-		}, "最高谱峰频点 12 Hz · 线性幅度 2"},
-		{"zero", func(int) float64 { return 0 }, "无有效谱峰"},
-		{"constant", func(int) float64 { return 0.1 }, "无有效谱峰"},
+		}, "频带峰值 12 Hz · 2 输入单位"},
+		{"zero", func(int) float64 { return 0 }, "频带内无可靠谱峰"},
+		{"constant", func(int) float64 { return 0.1 }, "频带内无可靠谱峰"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := New(nil, nil)
-			m.ScopeTiming, m.ScopeRate = "固定采样率", "64"
-			m.ScopeApplyTiming()
 			m.spectrum.Size, m.spectrum.Rate = "16", "64"
 			m.spectrumApply()
 			for i := 0; i < 16; i++ {
-				m.scopeReceive(TelemetryPacket{Names: []string{"x"}, Values: []float64{tc.sample(i)}}, time.Now())
+				m.receiveTelemetryPacket(TelemetryPacket{Names: []string{"x"}, Values: []float64{tc.sample(i)}}, time.Now())
 			}
 			check := func() {
 				t.Helper()
-				for _, text := range []string{tc.want, "频点间隔 4 Hz", "频率上限 32 Hz"} {
-					if !strings.Contains(m.spectrum.Message, text) {
-						t.Errorf("status %q does not contain %q", m.spectrum.Message, text)
+				// The reading is one line; the parameters are one line.
+				if !strings.Contains(m.spectrum.Measurement, tc.want) {
+					t.Errorf("measurement %q does not contain %q", m.spectrum.Measurement, tc.want)
+				}
+				for _, text := range []string{"CH1", "采样率 64 Hz", "频点间隔 4 Hz", "Hann"} {
+					if !strings.Contains(m.spectrumParamText(), text) {
+						t.Errorf("parameters %q do not contain %q", m.spectrumParamText(), text)
 					}
 				}
-				if strings.Contains(m.spectrum.Message, "基频") {
-					t.Errorf("peak mislabeled as fundamental: %s", m.spectrum.Message)
+				if strings.Contains(m.spectrum.Message, "频点间隔") {
+					t.Errorf("status line repeats parameters: %s", m.spectrum.Message)
+				}
+				if strings.Contains(m.spectrum.Measurement, "基频") {
+					t.Errorf("peak mislabeled as fundamental: %s", m.spectrum.Measurement)
 				}
 			}
 			check()
-			m.ScopeTogglePause()
+			m.SpectrumTogglePause()
 			m.spectrum.Start, m.spectrum.End = "0", "15"
 			m.spectrumSelection()
 			check()
@@ -245,40 +127,40 @@ func TestSpectrumStatusOffBinAndBoundary(t *testing.T) {
 		bin         string
 		interpolate bool
 	}{
-		{"off-bin", func(i int) float64 { return math.Sin(2 * math.Pi * 0.6 * float64(i) / 50) }, "最高谱峰频点 0.585938 Hz", true},
-		{"dc", func(int) float64 { return 1 }, "最高谱峰频点 0 Hz", false},
+		{"off-bin", func(i int) float64 { return math.Sin(2 * math.Pi * 0.6 * float64(i) / 50) }, "频带峰值 0.585938 Hz", true},
+		{"dc", func(int) float64 { return 1 }, "频带峰值 0 Hz", false},
 		{"nyquist", func(i int) float64 {
 			if i%2 == 0 {
 				return 1
 			}
 			return -1
-		}, "最高谱峰频点 25 Hz", false},
-		{"weak residual", func(i int) float64 { return 1 + 1e-14*math.Sin(2*math.Pi*0.6*float64(i)/50) }, "最高谱峰频点", false},
+		}, "频带峰值 25 Hz", false},
+		{"weak residual", func(i int) float64 { return 1 + 1e-14*math.Sin(2*math.Pi*0.6*float64(i)/50) }, "频带内无可靠谱峰", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := New(nil, nil)
-			m.spectrum.Size, m.spectrum.Rate = "256", "50"
+			m.spectrum.Size, m.spectrum.Rate, m.spectrum.Interpolate = "256", "50", tc.interpolate
 			if tc.name == "dc" {
 				m.spectrum.RemoveDC = false
 			}
 			m.spectrumApply()
-			frames := make([]ScopeFrame, 256)
+			frames := make([]selectionCaptureFrame, 256)
 			start := time.Now()
 			for i := range frames {
-				frames[i] = ScopeFrame{Time: start.Add(time.Duration(i) * 20 * time.Millisecond), Values: []float64{tc.sample(i)}}
+				frames[i] = selectionCaptureFrame{Time: start.Add(time.Duration(i) * 20 * time.Millisecond), Value: tc.sample(i)}
 			}
 			m.spectrumAnalyze(frames, false)
-			message := m.spectrum.Message
-			if !strings.Contains(message, tc.bin) {
-				t.Fatalf("missing bin: %s", message)
+			measurement := m.spectrum.Measurement
+			if !strings.Contains(measurement, tc.bin) {
+				t.Fatalf("missing bin: %s", measurement)
 			}
-			if strings.Contains(message, "三点插值频率估计") != tc.interpolate {
-				t.Fatalf("unexpected interpolation: %s", message)
+			if strings.Contains(measurement, "三点插值") != tc.interpolate {
+				t.Fatalf("unexpected interpolation: %s", measurement)
 			}
 			if tc.interpolate {
 				peak, estimate, err := m.spectrum.last.InterpolatedPeak(0, 25)
-				if err != nil || math.Abs(estimate-0.6) >= math.Abs(peak.Frequency-0.6) || !strings.Contains(message, fmt.Sprintf("三点插值频率估计 %.6g Hz", estimate)) {
-					t.Fatalf("estimate=%g peak=%+v err=%v message=%s", estimate, peak, err, message)
+				if err != nil || math.Abs(estimate-0.6) >= math.Abs(peak.Frequency-0.6) || !strings.Contains(measurement, fmt.Sprintf("三点插值 %.6g Hz", estimate)) {
+					t.Fatalf("estimate=%g peak=%+v err=%v measurement=%s", estimate, peak, err, measurement)
 				}
 			}
 		})
@@ -287,32 +169,30 @@ func TestSpectrumStatusOffBinAndBoundary(t *testing.T) {
 
 func TestSpectrumSharedCaptureAndSelection(t *testing.T) {
 	m := New(nil, nil)
-	m.ScopeTiming, m.ScopeRate = "固定采样率", "64"
-	m.ScopeApplyTiming()
 	m.spectrum.Size, m.spectrum.Rate = "8", "64"
 	m.spectrumApply()
 	for i := 0; i < 12; i++ {
-		m.scopeReceive(TelemetryPacket{Names: []string{"x"}, Values: []float64{math.Sin(2 * math.Pi * float64(i) / 8)}}, time.Now())
+		m.receiveTelemetryPacket(TelemetryPacket{Names: []string{"x"}, Values: []float64{math.Sin(2 * math.Pi * float64(i) / 8)}}, time.Now())
 	}
 	if got := len(m.spectrum.history); got != 2 {
 		t.Fatalf("50%% overlap: got %d windows", got)
 	}
-	frames := m.Scope.Frames()
+	frames := m.selection.Frames()
 	if len(frames) != 12 || math.Abs(m.spectrum.history[0][1]-1) > 1e-9 {
 		t.Fatalf("unexpected capture or spectrum: %d %v", len(frames), m.spectrum.history)
 	}
-	m.ScopeTogglePause()
+	m.SpectrumTogglePause()
 	m.spectrum.Start, m.spectrum.End = "0", "7"
 	m.spectrumSelection()
 	if len(m.spectrum.history) != 0 || m.spectrum.Mode != "频谱" {
 		t.Fatal("selection should replace live history")
 	}
-	if m.spectrum.Message == "请先暂停示波器捕获" {
+	if m.spectrum.Message == "请先暂停频谱采样再分析选区" {
 		t.Fatal(m.spectrum.Message)
 	}
-	m.ScopeTogglePause()
+	m.SpectrumTogglePause()
 	m.spectrumSelection()
-	if m.spectrum.Message != "请先暂停示波器捕获" {
+	if m.spectrum.Message != "请先暂停频谱采样再分析选区" {
 		t.Fatal(m.spectrum.Message)
 	}
 }
@@ -321,13 +201,11 @@ func TestSpectrumContinuityAcrossPauseAndReconnect(t *testing.T) {
 	updates := make(chan func(), 32)
 	backend := serial.NewMockBackend(serial.PortInfo{Name: "COM1"})
 	m := New(backend, func(fn func()) { updates <- fn })
-	m.ScopeTiming, m.ScopeRate = "固定采样率", "64"
-	m.ScopeApplyTiming()
 	m.spectrum.Size, m.spectrum.Rate = "8", "64"
 	m.spectrumApply()
 	feed := func(n int) {
 		for i := 0; i < n; i++ {
-			m.scopeReceive(TelemetryPacket{Names: []string{"x"}, Values: []float64{float64(i)}}, time.Now())
+			m.receiveTelemetryPacket(TelemetryPacket{Names: []string{"x"}, Values: []float64{float64(i)}}, time.Now())
 		}
 	}
 	checkFreshWindow := func() {
@@ -359,13 +237,13 @@ func TestSpectrumContinuityAcrossPauseAndReconnect(t *testing.T) {
 		}
 	}
 	feed(8)
-	m.ScopeTogglePause()
+	m.SpectrumTogglePause()
 	m.spectrum.Start, m.spectrum.End = "0", "7"
 	m.spectrumSelection()
-	if !strings.HasPrefix(m.spectrum.Message, "CH") {
-		t.Fatalf("frozen selection failed: %s", m.spectrum.Message)
+	if msg := m.spectrum.Message; strings.Contains(msg, "请先暂停") || strings.Contains(msg, "选区须") || strings.Contains(msg, "时间不连续") {
+		t.Fatalf("frozen selection failed: %s", msg)
 	}
-	m.ScopeTogglePause()
+	m.SpectrumTogglePause()
 	checkFreshWindow()
 	if err := m.Open(); err != nil {
 		t.Fatal(err)
@@ -397,31 +275,27 @@ func TestSpectrumRejectsMissingAndTimingChange(t *testing.T) {
 	if m.spectrum.analyzer != nil {
 		t.Fatal("reception timing accepted")
 	}
-	m.ScopeTiming, m.ScopeRate = "固定采样率", "100"
-	m.ScopeApplyTiming()
 	m.spectrum.Rate = "100"
 	m.spectrumApply()
 	for i := 0; i < 4; i++ {
-		m.scopeReceive(TelemetryPacket{Names: []string{"x"}, Values: []float64{float64(i)}}, time.Now())
+		m.receiveTelemetryPacket(TelemetryPacket{Names: []string{"x"}, Values: []float64{float64(i)}}, time.Now())
 	}
 	if len(m.spectrum.history) != 1 {
 		t.Fatal("missing first spectrum")
 	}
-	m.scopeReceive(TelemetryPacket{Names: []string{"other"}, Values: []float64{1}}, time.Now())
-	m.scopeReceive(TelemetryPacket{Names: []string{"x"}, Values: []float64{1}}, time.Now())
+	m.receiveTelemetryPacket(TelemetryPacket{Names: []string{"other"}, Values: []float64{1}}, time.Now())
+	m.receiveTelemetryPacket(TelemetryPacket{Names: []string{"x"}, Values: []float64{1}}, time.Now())
 	if len(m.spectrum.history) != 0 {
 		t.Fatal("missing value retained history")
 	}
-	m.ScopeTiming = "接收时间"
-	m.ScopeApplyTiming()
 	if m.spectrum.analyzer == nil || m.spectrum.interval != 10*time.Millisecond {
-		t.Fatal("scope timing change invalidated independent spectrum")
+		t.Fatal("spectrum timing change invalidated the independent analyzer")
 	}
 	for i := 0; i < 4; i++ {
-		m.scopeReceive(TelemetryPacket{Names: []string{"x"}, Values: []float64{float64(i)}}, time.Now())
+		m.receiveTelemetryPacket(TelemetryPacket{Names: []string{"x"}, Values: []float64{float64(i)}}, time.Now())
 	}
 	if len(m.spectrum.history) == 0 {
-		t.Fatal("spectrum did not continue after scope timing change")
+		t.Fatal("spectrum did not continue after the time base reset")
 	}
 }
 
@@ -450,7 +324,7 @@ func TestSpectrumVirtualRateChangesStartFreshCapture(t *testing.T) {
 	}
 	feed := func(n int) {
 		for i := 0; i < n; i++ {
-			m.scopeReceive(TelemetryPacket{Names: []string{"x"}, Values: []float64{float64(i)}}, time.Now())
+			m.receiveTelemetryPacket(TelemetryPacket{Names: []string{"x"}, Values: []float64{float64(i)}}, time.Now())
 		}
 	}
 	feed(8)
@@ -458,7 +332,7 @@ func TestSpectrumVirtualRateChangesStartFreshCapture(t *testing.T) {
 		t.Fatal("no initial spectrum")
 	}
 	m.SetStreamingRate("100 Hz (10 ms - 快速)")
-	if m.spectrum.interval != 10*time.Millisecond || m.Scope.count != 0 || len(m.spectrum.history) != 0 {
+	if m.spectrum.interval != 10*time.Millisecond || m.selection.Count() != 0 || len(m.spectrum.history) != 0 {
 		t.Fatal("rate change did not reset capture")
 	}
 	feed(7)
@@ -503,7 +377,7 @@ func TestSpectrumVirtualRatePendingInvalidFormDoesNotStopAnalyzer(t *testing.T) 
 			m.spectrumApply()
 			feed := func(n int) {
 				for i := 0; i < n; i++ {
-					m.scopeReceive(TelemetryPacket{Names: []string{"x"}, Values: []float64{float64(i)}}, time.Now())
+					m.receiveTelemetryPacket(TelemetryPacket{Names: []string{"x"}, Values: []float64{float64(i)}}, time.Now())
 				}
 			}
 			feed(8)
@@ -512,14 +386,14 @@ func TestSpectrumVirtualRatePendingInvalidFormDoesNotStopAnalyzer(t *testing.T) 
 			}
 			tc.invalidate(&m.spectrum)
 			m.SetStreamingRate("100 Hz")
-			if m.spectrum.analyzer == nil || m.spectrum.interval != 10*time.Millisecond || m.Scope.interval != 10*time.Millisecond || m.Scope.count != 0 || len(m.spectrum.history) != 0 {
-				t.Fatalf("rate change: analyzer=%v interval=%v count=%d history=%d message=%q", m.spectrum.analyzer != nil, m.Scope.interval, m.Scope.count, len(m.spectrum.history), m.spectrum.Message)
+			if m.spectrum.analyzer == nil || m.spectrum.interval != 10*time.Millisecond || m.selection.Count() != 0 || len(m.spectrum.history) != 0 {
+				t.Fatalf("rate change: analyzer=%v interval=%v count=%d history=%d message=%q", m.spectrum.analyzer != nil, m.spectrum.interval, m.selection.Count(), len(m.spectrum.history), m.spectrum.Message)
 			}
 			feed(8)
 			if len(m.spectrum.history) != 1 || m.spectrum.size != 8 {
 				t.Fatal("applied analyzer did not process new samples")
 			}
-			frames := m.Scope.Frames()
+			frames := m.selection.Frames()
 			if len(frames) != 8 || frames[1].Time.Sub(frames[0].Time) != 10*time.Millisecond {
 				t.Fatal("capture retained old timing")
 			}
@@ -549,7 +423,7 @@ func TestSpectrumRateAppliedDirectly(t *testing.T) {
 		t.Fatal("spectrum rate not applied independently")
 	}
 	for i := 0; i < 8; i++ {
-		m.scopeReceive(TelemetryPacket{Names: []string{"x"}, Values: []float64{float64(i)}}, time.Now())
+		m.receiveTelemetryPacket(TelemetryPacket{Names: []string{"x"}, Values: []float64{float64(i)}}, time.Now())
 	}
 	if len(m.spectrum.history) != 1 {
 		t.Fatal("spectrum missing")
@@ -565,7 +439,7 @@ func TestSpectrumOptionsMeasurementAndAveraging(t *testing.T) {
 	m.spectrumApply()
 	for i := 0; i < 64; i++ {
 		v := math.Sin(2*math.Pi*4*float64(i)/64) + 0.1*math.Sin(2*math.Pi*8*float64(i)/64)
-		m.scopeReceive(TelemetryPacket{Names: []string{"x"}, Values: []float64{v}}, time.Now())
+		m.receiveTelemetryPacket(TelemetryPacket{Names: []string{"x"}, Values: []float64{v}}, time.Now())
 	}
 	if !strings.Contains(s.Measurement, "THD 10%") || !strings.Contains(s.Measurement, "均方 0.505") {
 		t.Fatalf("measurement: %s", s.Measurement)
@@ -575,7 +449,7 @@ func TestSpectrumOptionsMeasurementAndAveraging(t *testing.T) {
 	}
 	s.Quantity = "RMS" // pending settings must not alter an active capture
 	for i := 0; i < 32; i++ {
-		m.scopeReceive(TelemetryPacket{Names: []string{"x"}, Values: []float64{0}}, time.Now())
+		m.receiveTelemetryPacket(TelemetryPacket{Names: []string{"x"}, Values: []float64{0}}, time.Now())
 	}
 	if s.activeQuantity != "PSD" || len(s.history) != 2 {
 		t.Fatalf("pending settings changed capture: %s", s.activeQuantity)
@@ -596,7 +470,6 @@ func TestSpectrumInvalidApplyPreservesCapture(t *testing.T) {
 	}{
 		{"rate", func(s *spectrumState) { s.Rate = "bad" }},
 		{"size", func(s *spectrumState) { s.Size = "7" }},
-		{"nyquist", func(s *spectrumState) { s.FreqLow, s.FreqHigh = "1", "40" }},
 	} {
 		t.Run(invalid.name, func(t *testing.T) {
 			m := New(nil, nil)
@@ -604,13 +477,13 @@ func TestSpectrumInvalidApplyPreservesCapture(t *testing.T) {
 			s.Size, s.Rate, s.Window = "8", "64", "矩形"
 			m.spectrumApply()
 			for i := 0; i < 8; i++ {
-				m.scopeReceive(TelemetryPacket{Names: []string{"x"}, Values: []float64{float64(i)}}, time.Now())
+				m.receiveTelemetryPacket(TelemetryPacket{Names: []string{"x"}, Values: []float64{float64(i)}}, time.Now())
 			}
-			analyzer, count, interval := s.analyzer, m.Scope.count, m.Scope.interval
+			analyzer, count, interval := s.analyzer, m.selection.Count(), m.spectrum.interval
 			before := append([]float64(nil), s.history[0]...)
 			invalid.set(s)
 			m.spectrumApply()
-			if s.analyzer != analyzer || m.Scope.count != count || m.Scope.interval != interval || len(s.history) != 1 {
+			if s.analyzer != analyzer || m.selection.Count() != count || m.spectrum.interval != interval || len(s.history) != 1 {
 				t.Fatal("invalid settings changed active capture")
 			}
 			for i, v := range before {
@@ -622,11 +495,136 @@ func TestSpectrumInvalidApplyPreservesCapture(t *testing.T) {
 	}
 }
 
+func TestSpectrumDisplayClampsToNyquistWithoutRestart(t *testing.T) {
+	m := New(nil, nil)
+	s := &m.spectrum
+	s.Size, s.Rate, s.Window = "8", "64", "矩形"
+	s.FreqLow, s.FreqHigh = "1", "40"
+	m.spectrumApply()
+	analyzer := s.analyzer
+	if analyzer == nil {
+		t.Fatal(s.Message)
+	}
+	// A frequency limit above Nyquist is a drawing limit, not an acquisition
+	// error: the axis is clamped and the analyzer keeps running.
+	m.spectrumDisplay()
+	if _, high := s.plot.FrequencyLimits(); s.analyzer != analyzer || !strings.Contains(s.DisplayError, "奈奎斯特") || high != 32 {
+		t.Fatalf("display clamp: analyzer=%v error=%q high=%g", s.analyzer == analyzer, s.DisplayError, high)
+	}
+}
+
+// TestSpectrumFrequencyRangeDrawsTypedAxis pins the promise behind 显示: a typed
+// frequency window is the axis that gets drawn, live, without restarting the
+// analyzer or dropping the history already collected.
+func TestSpectrumFrequencyRangeDrawsTypedAxis(t *testing.T) {
+	m := New(nil, nil)
+	s := &m.spectrum
+	s.Size, s.Rate, s.Window = "8", "64", "矩形"
+	m.spectrumApply()
+	for i := 0; i < 16; i++ {
+		m.receiveTelemetryPacket(TelemetryPacket{Names: []string{"x"}, Values: []float64{math.Sin(2 * math.Pi * float64(i) / 8)}}, time.Now())
+	}
+	analyzer, windows := s.analyzer, len(s.history)
+	if analyzer == nil || windows == 0 {
+		t.Fatalf("setup produced no history: %s", s.Message)
+	}
+	s.FreqLow, s.FreqHigh = "8", "16"
+	tt := ui.NewTester(func(c *ui.Context) { m.renderSpectrumTab(c) }, 1120, 760)
+	tt.Frame()
+	exact := func(want string) bool {
+		for _, text := range tt.Texts() {
+			if text == want {
+				return true
+			}
+		}
+		return false
+	}
+	// Ticks carry the unit their magnitude calls for, so a zoomed window reads
+	// like a dial instead of five bare decimal numbers.
+	for _, want := range []string{"10 Hz", "12 Hz", "14 Hz"} {
+		if !exact(want) {
+			t.Fatalf("tick %q missing from drawn axis: %v", want, tt.Texts())
+		}
+	}
+	if exact("32 Hz") || !exact("16 Hz") {
+		t.Fatalf("axis does not match the typed 8–16 Hz window: %v", tt.Texts())
+	}
+	if !tt.HasText("频率（Hz，线性）") {
+		t.Fatalf("frequency axis label missing: %v", tt.Texts())
+	}
+	if s.analyzer != analyzer || len(s.history) != windows || s.DisplayError != "" {
+		t.Fatalf("display range disturbed capture: error=%q", s.DisplayError)
+	}
+	// A lower limit that leaves nothing to draw falls back to the automatic
+	// range and says so, instead of silently ignoring the typed number.
+	s.FreqLow, s.FreqHigh = "40", "0"
+	tt.Frame()
+	if !strings.Contains(s.DisplayError, "奈奎斯特") || s.analyzer != analyzer {
+		t.Fatalf("lower clamp missing: error=%q", s.DisplayError)
+	}
+	// The clamp is stated above the plot, not only inside the settings rail, so a
+	// typed limit is never silently ignored.
+	if !tt.HasText("奈奎斯特") {
+		t.Fatalf("clamp note not drawn: %v", tt.Texts())
+	}
+}
+
+// TestSpectrumAxisGesturesWriteDisplayFields pins the two-way link between the
+// plot and 显示: a wheel zoom is an axis edit, so the text fields must show the
+// window the plot draws, the next frame must keep it instead of undoing it, and
+// 全带宽 must restore both the automatic axis and the fields.
+func TestSpectrumAxisGesturesWriteDisplayFields(t *testing.T) {
+	m := New(nil, nil)
+	s := &m.spectrum
+	s.Size, s.Rate, s.Window = "8", "64", "矩形"
+	m.spectrumApply()
+	for i := 0; i < 16; i++ {
+		m.receiveTelemetryPacket(TelemetryPacket{Names: []string{"x"}, Values: []float64{math.Sin(2 * math.Pi * float64(i) / 8)}}, time.Now())
+	}
+	tt := ui.NewTester(func(c *ui.Context) { m.renderSpectrumTab(c) }, 1120, 760)
+	tt.Frame()
+	area, ok := tt.Find("One-sided spectrum")
+	if !ok || area.W <= 0 || area.H <= 0 {
+		t.Fatalf("plot area missing: %+v found=%v", area, ok)
+	}
+
+	tt.Scroll(area.X+area.W*0.5, area.Y+area.H*0.5, 0, -2)
+	tt.Frame()
+	lo, hi := s.plot.VisibleFrequencyBounds()
+	if !(hi > lo) || !s.plot.Zoomed() {
+		t.Fatalf("wheel did not zoom: %g, %g", lo, hi)
+	}
+	if s.FreqLow != spectrumFrequencyText(lo) || s.FreqHigh != spectrumFrequencyText(hi) {
+		t.Fatalf("display fields %q/%q do not match the drawn window %g/%g", s.FreqLow, s.FreqHigh, lo, hi)
+	}
+	if !tt.HasText("显示 ") || !tt.HasText("双击恢复全带宽") {
+		t.Fatalf("zoom readout missing: %v", tt.Texts())
+	}
+
+	// The form is now the source of truth: a rebuild applies the same window
+	// rather than undoing the gesture on the next frame.
+	tt.Frame()
+	if nextLo, nextHi := s.plot.VisibleFrequencyBounds(); math.Abs(nextLo-lo) > 1e-6 || math.Abs(nextHi-hi) > 1e-6 {
+		t.Fatalf("rebuild moved the window: %g, %g from %g, %g", nextLo, nextHi, lo, hi)
+	}
+
+	if err := tt.Click("全带宽"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if s.plot.Zoomed() || s.FreqLow != "0" || s.FreqHigh != "0" {
+		t.Fatalf("全带宽 left %q/%q zoomed=%v", s.FreqLow, s.FreqHigh, s.plot.Zoomed())
+	}
+	if _, high := s.plot.VisibleFrequencyBounds(); high != 32 {
+		t.Fatalf("full band high = %g, want the 32 Hz Nyquist limit", high)
+	}
+}
+
 func TestSpectrumDBSettingsApplyAndValidation(t *testing.T) {
-	for _, tc := range []struct{ quantity, unit, cursor, legend string }{
-		{"峰值", "输入单位", "-6.021 dB", "Amplitude (dB): -40 → 10"},
-		{"PSD", "输入单位²/Hz", "-3.01 dB", "Power (dB): -40 → 10"},
-		{"ASD", "输入单位/√Hz", "-6.021 dB", "Amplitude (dB): -40 → 10"},
+	for _, tc := range []struct{ quantity, axis, cursor, legend string }{
+		{"峰值", "幅度（dB）", "-6.021 dB", "幅度 -40 → 10 dB"},
+		{"PSD", "PSD（dB）", "-3.01 dB", "功率 -40 → 10 dB"},
+		{"ASD", "ASD（dB）", "-6.021 dB", "幅度 -40 → 10 dB"},
 	} {
 		t.Run(tc.quantity, func(t *testing.T) {
 			m := New(nil, nil)
@@ -640,8 +638,10 @@ func TestSpectrumDBSettingsApplyAndValidation(t *testing.T) {
 			s.plot.SetSpectrum([]float64{0, 1, 0, 0, 0}, 32)
 			tt := ui.NewTester(func(c *ui.Context) { m.renderSpectrumTab(c) }, 1120, 760)
 			tt.Frame()
-			if !tt.HasText("dB 参考值单位：" + tc.unit + "；暂停后可点击波形两点选区。") {
-				t.Fatalf("unit missing: %v", tt.Texts())
+			// The displayed quantity, its unit and its scale are the axis label, so
+			// the chart states what it draws without a prose line repeating it.
+			if !tt.HasText(tc.axis) {
+				t.Fatalf("axis label missing: %v", tt.Texts())
 			}
 			r, ok := tt.Find("One-sided spectrum")
 			if !ok {
@@ -658,17 +658,27 @@ func TestSpectrumDBSettingsApplyAndValidation(t *testing.T) {
 			if !strings.Contains(strings.Join(tt.Texts(), " "), tc.legend) {
 				t.Fatalf("legend: %v", tt.Texts())
 			}
-			previous := s.analyzer
+			// Display fields are axis configuration: an invalid edit must leave the
+			// drawn axis alone, and a valid edit must show without re-applying the
+			// acquisition settings.
 			for _, values := range [][3]string{{"0", "-40", "10"}, {"NaN", "-40", "10"}, {"1", "Inf", "10"}, {"1", "10", "10"}, {"1", "11", "10"}, {"1", "-40", "bad"}} {
 				s.DBReference, s.DBMin, s.DBMax = values[0], values[1], values[2]
-				m.spectrumApply()
-				if s.analyzer != previous || !strings.Contains(s.Message, "dB") {
-					t.Fatalf("accepted %v: %s", values, s.Message)
-				}
 				tt.Frame()
+				if !strings.Contains(s.DisplayError, "dB") {
+					t.Fatalf("accepted %v: %q", values, s.DisplayError)
+				}
 				if !strings.Contains(strings.Join(tt.Texts(), " "), tc.legend) {
 					t.Fatal("invalid settings changed plot")
 				}
+			}
+			s.DBReference, s.DBMin, s.DBMax = "1", "-20", "0"
+			tt.Frame()
+			if s.DisplayError != "" {
+				t.Fatal(s.DisplayError)
+			}
+			legend := strings.Replace(tc.legend, "-40 → 10", "-20 → 0", 1)
+			if !strings.Contains(strings.Join(tt.Texts(), " "), legend) {
+				t.Fatalf("live display edit ignored: %v", tt.Texts())
 			}
 		})
 	}
@@ -680,9 +690,9 @@ func TestSpectrumConstantDCWithoutRemoval(t *testing.T) {
 	s.Size, s.Rate, s.Window, s.RemoveDC = "16", "64", "矩形", false
 	m.spectrumApply()
 	for i := 0; i < 16; i++ {
-		m.scopeReceive(TelemetryPacket{Names: []string{"x"}, Values: []float64{2}}, time.Now())
+		m.receiveTelemetryPacket(TelemetryPacket{Names: []string{"x"}, Values: []float64{2}}, time.Now())
 	}
-	if !strings.Contains(s.Message, "最高谱峰频点 0 Hz · 线性幅度 2") {
+	if !strings.Contains(s.Measurement, "频带峰值 0 Hz · 2 输入单位") {
 		t.Fatalf("DC peak missing: %s", s.Message)
 	}
 }

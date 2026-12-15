@@ -131,7 +131,7 @@ func TestChartUIAppliesOnlyTheSelectedGroup(t *testing.T) {
 
 func TestFileTransferShowsWriteFailureAndProgress(t *testing.T) {
 	m, port, queue := connectedTestTerminal(t)
-	m.Tab = 2
+	m.Tab = 3
 	m.FilePath = filepath.Join(t.TempDir(), "payload.bin")
 	if err := os.WriteFile(m.FilePath, []byte("payload"), 0600); err != nil {
 		t.Fatal(err)
@@ -266,7 +266,7 @@ func TestConfigButtonsSaveAndImportJSON(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.ConfigFileDialog = func(bool) (string, error) { return path, nil }
-	m.Tab = 3
+	m.Tab = 4
 	m.SelectedBaud, m.CustomBaud, m.SendNewline = "自定义", "250000", "LF"
 	tt := ui.NewTester(m.View, 1120, 760)
 	tt.Frame()

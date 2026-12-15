@@ -34,7 +34,7 @@ func TestSpectrumVirtualReconfigureWithoutAppliedSettings(t *testing.T) {
 	}
 }
 
-func TestSpectrumVirtualReconfigureRejectsIncompatibleAppliedSettingsAndRecovers(t *testing.T) {
+func TestSpectrumVirtualReconfigureClampsDisplayAndRecovers(t *testing.T) {
 	m := New(nil, nil)
 	s := &m.spectrum
 	s.Size, s.Rate, s.FreqHigh = "8", "100", "40"
@@ -43,13 +43,11 @@ func TestSpectrumVirtualReconfigureRejectsIncompatibleAppliedSettingsAndRecovers
 		t.Fatal(s.Message)
 	}
 	s.FreqHigh = "0"
+	// A frequency limit above the new Nyquist is a drawing limit, not a reason to
+	// refuse the analyzer: the applied display axis is clamped instead.
 	m.spectrumReconfigureVirtualRate(20 * time.Millisecond)
-	if s.analyzer != nil || !strings.Contains(s.Message, "奈奎斯特") {
-		t.Fatalf("missing warning: %s", s.Message)
-	}
-	m.spectrumReconfigureVirtualRate(10 * time.Millisecond)
-	if s.analyzer == nil || s.activeFreqHigh != 40 || s.FreqHigh != "0" {
-		t.Fatalf("failed to recover: %s", s.Message)
+	if s.analyzer == nil || s.analyzer.sampleRate != 50 || s.FreqHigh != "0" {
+		t.Fatalf("reconfigure failed: %s", s.Message)
 	}
 	m.spectrumReconfigureVirtualRate(time.Millisecond)
 	if s.analyzer != nil || !strings.Contains(s.Message, "处理上限") {

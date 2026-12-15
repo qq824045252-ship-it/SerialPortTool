@@ -28,6 +28,9 @@ func (m *Model) RecordingControls(c *ui.Context) {
 					m.recording.Message = err.Error()
 				}
 			}
+			if ui.Button(c, "检查 DuckDB").Clicked() {
+				m.CheckDuckDB()
+			}
 			if m.recording.replayDisplay {
 				if ui.Button(c, "返回实时采集").Clicked() {
 					m.ReplayStop()
@@ -77,6 +80,13 @@ func (m *Model) RecordingControls(c *ui.Context) {
 				}
 			})
 		}
+		if m.recording.duckdbCheck != "" {
+			color := c.Theme().TextMuted
+			if !m.recording.duckdbCheckOK {
+				color = c.Theme().Danger
+			}
+			ui.Text(c, m.recording.duckdbCheck).FontSize(11).TextColor(color).SingleLine()
+		}
 		if m.recording.duckdbWarning != "" {
 			ui.Text(c, m.recording.duckdbWarning).FontSize(11).TextColor(c.Theme().Danger).SingleLine()
 		}
@@ -85,8 +95,8 @@ func (m *Model) RecordingControls(c *ui.Context) {
 
 // A discontinuity starts a fresh analysis segment so measurements never cross it.
 func (m *Model) recordingReplaySample(meta recording.Metadata, sample recording.Sample) {
-	if sample.Gap != "" || (m.Scope.LastFrame(&m.scopeLast) && sample.Time.Before(m.scopeLast.Time)) {
-		m.ScopeReset()
+	if sample.Gap != "" {
+		m.selection.Clear()
 		m.Chart.Clear()
 	}
 	values := make([]float64, uikit.DefaultChannels)
@@ -97,20 +107,16 @@ func (m *Model) recordingReplaySample(meta recording.Metadata, sample recording.
 		if i >= len(values) {
 			break
 		}
-		m.ScopePlot.Channel(i).SetName(ch.Name)
 		if i < m.Chart.ChannelCount() {
 			m.Chart.Channel(i).SetName(ch.Name)
 		}
-		m.scopeNames[ch.Name] = i
+		m.captureNames[ch.Name] = i
 		if i < len(sample.Values) && sample.Values[i] != nil {
 			values[i] = *sample.Values[i]
 		}
 	}
-	if m.Scope.AddFrame(ScopeFrame{Time: sample.Time, Values: values}) {
-		m.spectrumReceive(values, sample.Time)
-		m.ScopePlot.PushFrame(uikit.ScopeFrame{Time: sample.Time, Values: values})
-		if !m.ChartPaused {
-			m.Chart.Push(values...)
-		}
+	m.spectrumReceive(values, sample.Time)
+	if !m.ChartPaused {
+		m.Chart.Push(values...)
 	}
 }

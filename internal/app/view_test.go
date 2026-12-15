@@ -75,15 +75,15 @@ func TestAppViewHeadlessRender(t *testing.T) {
 		t.Error("expected '设置' button in Chart tab toolbar")
 	}
 
-	// Switch to Tab 2 (File Transfer)
-	m.Tab = 2
+	// Switch to Tab 3 (File Transfer)
+	m.Tab = 3
 	tt.Frame()
 	if !tt.HasText("文件分包发送 (File Transfer)") {
 		t.Error("expected '文件分包发送 (File Transfer)' in File tab")
 	}
 
-	// Switch to Tab 3 (Configuration)
-	m.Tab = 3
+	// Switch to Tab 4 (Configuration)
+	m.Tab = 4
 	tt.Frame()
 	if !tt.HasText("配置管理与诊断信息 (Configuration)") {
 		t.Error("expected '配置管理与诊断信息 (Configuration)' in Config tab")
@@ -185,23 +185,25 @@ func TestAppViewInteractions(t *testing.T) {
 }
 
 func TestTabsReachableAtMinimumWindowSize(t *testing.T) {
-	const spectrum = "频谱仪 (Spectrum)"
+	const spectrum = "频谱 (Spectrum)"
 	m, _ := newTestModel(t)
 	tt := ui.NewTester(m.View, 880, 600)
 	tt.Frame()
 
 	tt.Scroll(500, 70, 800, 0)
 	tt.Frame()
+	// The tab keeps its full fit-content width: a clipped label was the bug this
+	// pins, and the label's own width shrinks with the shorter 频谱 wording.
 	r, ok := tt.Find(spectrum)
-	if !ok || r.W < 100 || r.X < 0 || r.X+r.W > 880 {
+	if !ok || r.W < 80 || r.X < 0 || r.X+r.W > 880 {
 		t.Fatalf("expected the full spectrum tab to be inside the window after scrolling, got %+v (found %v)", r, ok)
 	}
 	if err := tt.Click(spectrum); err != nil {
 		t.Fatalf("click the spectrum tab: %v", err)
 	}
 	tt.Frame()
-	if m.Tab != 5 {
-		t.Errorf("expected tab 5 after clicking the spectrum tab, got %d", m.Tab)
+	if m.Tab != 2 {
+		t.Errorf("expected tab 2 after clicking the spectrum tab, got %d", m.Tab)
 	}
 }
 

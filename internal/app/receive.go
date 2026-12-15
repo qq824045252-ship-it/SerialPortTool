@@ -3,7 +3,6 @@ package app
 import (
 	"bytes"
 	"errors"
-	"fmt"
 	"strconv"
 	"time"
 
@@ -41,13 +40,13 @@ func (m *Model) handleRXAt(data []byte, received time.Time) {
 		m.recordingFail(m.recording.active, errors.New("telemetry line discarded or decoder buffer overflow"))
 	}
 	// One read can carry many telemetry lines. Giving them all the same
-	// timestamp makes a burst look like a single instant: the scope stacks the
+	// timestamp makes a burst look like a single instant: the instruments stack the
 	// samples and the spectrum cannot measure anything. Split the interval since
 	// the previous read instead, and measure the cadence from the result.
 	times := m.packetTimes(len(packets), received)
 	for i, pkt := range packets {
 		m.recordingReceive(pkt, times[i])
-		m.scopeReceive(pkt, times[i])
+		m.receiveTelemetryPacket(pkt, times[i])
 		if m.ChartPaused {
 			continue
 		}
@@ -68,7 +67,7 @@ func (m *Model) handleRXAt(data []byte, received time.Time) {
 
 func (m *Model) appendTerminalRX(data []byte, received time.Time) {
 	if m.HexMode {
-		var text []byte
+		text := m.terminalText[:0]
 		if m.terminalLineOpen {
 			text = append(text, '\n')
 		}
@@ -76,7 +75,9 @@ func (m *Model) appendTerminalRX(data []byte, received time.Time) {
 			text = received.AppendFormat(text, "15:04:05.000 ")
 		}
 		text = append(text, serial.FormatHex(data)...)
-		m.Term.Append(append(text, '\n'))
+		text = append(text, '\n')
+		m.terminalText = text
+		m.Term.Append(text)
 		m.terminalLineOpen = false
 		return
 	}
@@ -85,7 +86,7 @@ func (m *Model) appendTerminalRX(data []byte, received time.Time) {
 		m.terminalLineOpen = data[len(data)-1] != '\n'
 		return
 	}
-	var text []byte
+	text := m.terminalText[:0]
 	for len(data) > 0 {
 		if !m.terminalLineOpen {
 			text = received.AppendFormat(text, "15:04:05.000 ")
@@ -98,6 +99,7 @@ func (m *Model) appendTerminalRX(data []byte, received time.Time) {
 		text = append(text, data[:end]...)
 		data = data[end:]
 	}
+	m.terminalText = text
 	m.Term.Append(text)
 }
 
@@ -106,12 +108,40 @@ func (m *Model) appendTerminalRX(data []byte, received time.Time) {
 // divided evenly between them and the last line keeps the read's own timestamp.
 // A burst that follows a long pause is compressed to the observed cadence, so a
 // five-second stall is not spread into five seconds of invented samples.
+//
+// The result is the model's own buffer, reused by the next call: handleRXAt
+// consumes every element before the next read, and reusing it keeps one
+// allocation per read off the receive path.
 func (m *Model) packetTimes(count int, received time.Time) []time.Time {
 	if count <= 0 {
 		return nil
 	}
-	times := make([]time.Time, count)
+	if cap(m.rxTimes) < count {
+		m.rxTimes = make([]time.Time, count)
+	}
+	times := m.rxTimes[:count]
 	if received.IsZero() {
+		// The buffer is reused, so entries above the previous call's length
+		// can still hold times from an older read. A zero timestamp means
+		// "unknown", which is a zero time.Time, as it was when this allocated
+		// a fresh slice.
+		clear(times)
+		return times
+	}
+	if m.virtualGridSampling() {
+		// The virtual device emits on its configured grid and the driver
+		// batches several due lines into one read. Splitting the read span
+		// would invent jitter between the lines of a batch and a gap between
+		// batches; advance the configured grid instead.
+		last := m.rxLast
+		if last.IsZero() {
+			last = received.Add(-time.Duration(count) * m.spectrum.interval)
+		}
+		for i := range times {
+			last = last.Add(m.spectrum.interval)
+			times[i] = last
+		}
+		m.rxLast = times[count-1]
 		return times
 	}
 	previous := m.rxLast
@@ -150,29 +180,11 @@ func (m *Model) lockCadence() {
 		return
 	}
 	measured := m.arrival.median()
-	if m.Scope != nil && m.arrival.worthLocking(m.Scope.interval) && m.Scope.RescaleSampleInterval(measured) {
-		// The capture restarted on the measured time base; the plotted copy of the
-		// old grid has to go with it.
-		m.ScopePlot.Clear()
-		m.scopeInvalidateCursor()
-		m.ScopeMessage = fmt.Sprintf("采样率已按实测 %.6g Hz 锁定，采集按新时间基准重新开始", 1/measured.Seconds())
-	}
-	if m.spectrum.analyzer != nil && m.arrival.worthLocking(m.spectrum.interval) {
+	// Device timestamps define their own clock, and a virtual device's configured
+	// rate is authoritative: a host arrival estimate must not relabel either grid.
+	if s := &m.spectrum; s.analyzer != nil && s.source != spectrumSourceDevice && !s.virtualRate && m.arrival.worthLocking(s.interval) {
 		m.spectrumLockRate(measured)
 	}
-}
-
-// cadenceText quotes the measured cadence for the instrument headers.
-func (m *Model) cadenceText() string {
-	median := m.arrival.median()
-	if median <= 0 || m.arrival.samples() < 2 {
-		return "实测节奏未知（样本不足）"
-	}
-	state := "实测"
-	if !m.arrival.steady() {
-		state = "实测（节奏不稳）"
-	}
-	return fmt.Sprintf("%s %.6g Hz · 中位间隔 %.6g ms · 抖动 %.4g%%", state, m.arrival.rate(), float64(median)/float64(time.Millisecond), 100*m.arrival.jitter())
 }
 
 func (m *Model) initModemLines(generation uint64) {

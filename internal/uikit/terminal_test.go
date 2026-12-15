@@ -4,6 +4,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui"
@@ -142,8 +143,8 @@ func TestTerminalSplitRuneIsHeldAcrossAppends(t *testing.T) {
 	if got := term.Text(); got != "�A" {
 		t.Errorf("a partial rune completed by ASCII: %q, want %q", got, "�A")
 	}
-	if len(term.pending) > utf8.UTFMax-1 {
-		t.Errorf("pending holds %d bytes; it must never exceed %d", len(term.pending), utf8.UTFMax-1)
+	if len(term.pendingRune) > utf8.UTFMax-1 {
+		t.Errorf("pending holds %d bytes; it must never exceed %d", len(term.pendingRune), utf8.UTFMax-1)
 	}
 }
 
@@ -248,8 +249,11 @@ func TestTerminalClear(t *testing.T) {
 	if term.Autoscroll() {
 		t.Error("Clear turned autoscroll back on")
 	}
-	if len(term.pending) != 0 {
+	if len(term.pendingRune) != 0 {
 		t.Error("Clear kept a partial rune from before")
+	}
+	if len(term.pendingText) != 0 {
+		t.Error("Clear kept pending text from before")
 	}
 
 	// And the terminal still works afterwards.
@@ -427,8 +431,125 @@ func TestTerminalFrameBudget(t *testing.T) {
 	}
 }
 
-// BenchmarkTerminalAppend measures what a steady serial stream costs:
-// one small read turned into one rope edit.
+func TestTerminalAppendsAreBatched(t *testing.T) {
+	// A serial stream arrives as many small reads. Every rope write copies the
+	// leaf it lands in, so appends inside one frame's window are collected and
+	// written once; only the very first append writes immediately, because it
+	// has no earlier flush to wait for.
+	term := NewTerminal(1_000)
+	term.Append([]byte("first\n"))
+	if term.flushes != 1 {
+		t.Fatalf("the first append cost %d rope writes, want 1", term.flushes)
+	}
+
+	// Ten more reads inside the interval must not become ten writes.
+	term.lastFlush = time.Now()
+	for i := range 10 {
+		term.Append([]byte("line" + strconv.Itoa(i) + "\n"))
+	}
+	if term.flushes != 1 {
+		t.Errorf("ten appends inside the flush interval cost %d rope writes, want 1", term.flushes)
+	}
+	if len(term.pendingText) == 0 {
+		t.Error("the ten appends were not collected into the batch")
+	}
+
+	// The accessors write the batch first, so no caller ever sees stale text.
+	if got := term.Text(); !strings.HasPrefix(got, "first\n") || !strings.HasSuffix(got, "line9\n") {
+		t.Errorf("Text() = %q, want the whole stream in order", got)
+	}
+	if term.flushes != 2 {
+		t.Errorf("reading the text cost %d rope writes in total, want 2", term.flushes)
+	}
+	if len(term.pendingText) != 0 {
+		t.Error("the batch survived the flush")
+	}
+}
+
+func TestTerminalLargeAppendFlushesOnce(t *testing.T) {
+	// Size, not only time, bounds the batch: a burst larger than
+	// terminalFlushBytes is written as one rope edit instead of being held.
+	term := NewTerminal(1_000)
+	term.Append([]byte("warm\n")) // the first append flushes, so the window is armed
+	chunk := strings.Repeat("x", terminalFlushBytes)
+	term.Append([]byte(chunk))
+
+	if len(term.pendingText) != 0 {
+		t.Errorf("%d pending bytes survived an append of %d bytes", len(term.pendingText), terminalFlushBytes)
+	}
+	if term.flushes != 2 {
+		t.Errorf("the burst cost %d rope writes in total, want 2", term.flushes)
+	}
+	if got, want := len(term.Text()), len("warm\n")+terminalFlushBytes; got != want {
+		t.Errorf("Text() holds %d bytes, want %d", got, want)
+	}
+}
+
+func TestTerminalViewWritesThePendingBatch(t *testing.T) {
+	// A frame is the moment the batch must be in the rope: the text area lays
+	// the document out during that build, so text held back would arrive one
+	// frame late.
+	term := NewTerminal(1_000)
+	term.Append([]byte("first frame\n"))
+	tt := tester(term, 400, 200)
+	tt.Frame()
+
+	term.lastFlush = time.Now() // keep the batch window open for this append
+	term.Append([]byte("second frame\n"))
+	if len(term.pendingText) == 0 {
+		t.Fatal("the append was not held back, so the frame below would prove nothing")
+	}
+	tt.Frame()
+	if len(term.pendingText) != 0 {
+		t.Errorf("the frame left %d bytes in the batch", len(term.pendingText))
+	}
+	if got := term.buf.String(); !strings.HasSuffix(got, "second frame\n") {
+		t.Errorf("the frame rendered %q, without the newest text", got)
+	}
+}
+
+func TestTerminalBatchingPreservesTheStream(t *testing.T) {
+	// Batching must be a pure optimization: the rope ends up holding exactly
+	// the concatenation of what Append received, in order, whatever the mix of
+	// pieces and wherever a batch boundary falls.
+	term := NewTerminal(1_000)
+	chunks := []string{"HEAD ", "温度:", "24.50", " OK", "\r\n", "x", "\r\n"}
+	var want strings.Builder
+	for round := range 100 {
+		for _, c := range chunks {
+			if round%7 == 0 {
+				term.lastFlush = time.Now() // force a boundary now and then
+			}
+			term.Append([]byte(c))
+			want.WriteString(c)
+		}
+	}
+	if got := term.Text(); got != want.String() {
+		t.Fatalf("batched text differs: %d bytes, want %d", len(got), want.Len())
+	}
+	if term.flushes > 200 {
+		t.Errorf("%d rope writes for 700 appends; the stream was not batched", term.flushes)
+	}
+}
+
+func TestTerminalSanitizesOnlyInvalidBytes(t *testing.T) {
+	// The valid-UTF-8 fast path in Append must not change the policy for the
+	// rest: a chunk with one bad byte is replaced and its neighbours kept, and
+	// the next chunk in the same batch is copied verbatim.
+	term := NewTerminal(100)
+	term.Append([]byte("ok \xff ok\n"))
+	term.lastFlush = time.Now()
+	term.Append([]byte("tail\n"))
+	if got, want := term.Text(), "ok \ufffd ok\ntail\n"; got != want {
+		t.Errorf("Text() = %q, want %q", got, want)
+	}
+	if !utf8.ValidString(term.Text()) {
+		t.Error("the buffer is not valid UTF-8")
+	}
+}
+
+// BenchmarkTerminalAppend measures what a steady serial stream costs: one small
+// read turned into a batch that is written as one rope edit.
 func BenchmarkTerminalAppend(b *testing.B) {
 	for _, lines := range []int{1, 100, 10_000} {
 		b.Run("capacity"+strconv.Itoa(lines), func(b *testing.B) {
@@ -438,6 +559,25 @@ func BenchmarkTerminalAppend(b *testing.B) {
 			b.SetBytes(int64(len(chunk)))
 			for b.Loop() {
 				term.Append(chunk)
+			}
+		})
+	}
+}
+
+// BenchmarkTerminalAppendFlushEach is the same stream without batching: one
+// rope write per read, which is what the terminal did before Append collected a
+// batch. It is the before number for BenchmarkTerminalAppend, and a guard that
+// batching stays the cheaper of the two.
+func BenchmarkTerminalAppendFlushEach(b *testing.B) {
+	for _, lines := range []int{1, 100, 10_000} {
+		b.Run("capacity"+strconv.Itoa(lines), func(b *testing.B) {
+			term := NewTerminal(lines)
+			chunk := []byte(strings.Repeat("x", 79) + "\r\n")
+			b.ReportAllocs()
+			b.SetBytes(int64(len(chunk)))
+			for b.Loop() {
+				term.Append(chunk)
+				term.flush()
 			}
 		})
 	}

@@ -2,7 +2,7 @@ package app
 
 import (
 	"math"
-	"sort"
+	"slices"
 	"time"
 )
 
@@ -28,6 +28,13 @@ type cadence struct {
 	n, head  int
 	total    int
 	gapCount int
+
+	// sortScratch and deviationScratch keep median and jitter allocation-free.
+	// Both are called several times per read (observe, packetTimes, lockCadence)
+	// and once per frame by the instrument headers; a fresh 1 KiB slice per call
+	// made these the largest allocator in the receive path.
+	sortScratch      [cadenceRing]int64
+	deviationScratch [cadenceRing]int64
 }
 
 // reset forgets every observation, e.g. after a reconnect or a new capture.
@@ -65,9 +72,9 @@ func (c *cadence) median() time.Duration {
 	if c.n == 0 {
 		return 0
 	}
-	values := make([]int64, c.n)
+	values := c.sortScratch[:c.n]
 	copy(values, c.ring[:c.n])
-	sort.Slice(values, func(i, j int) bool { return values[i] < values[j] })
+	slices.Sort(values)
 	return time.Duration(values[len(values)/2])
 }
 
@@ -78,7 +85,7 @@ func (c *cadence) jitter() float64 {
 	if median <= 0 || c.n < 2 {
 		return math.Inf(1)
 	}
-	deviation := make([]int64, c.n)
+	deviation := c.deviationScratch[:c.n]
 	for i := 0; i < c.n; i++ {
 		d := time.Duration(c.ring[i]) - median
 		if d < 0 {
@@ -86,7 +93,7 @@ func (c *cadence) jitter() float64 {
 		}
 		deviation[i] = int64(d)
 	}
-	sort.Slice(deviation, func(i, j int) bool { return deviation[i] < deviation[j] })
+	slices.Sort(deviation)
 	return float64(deviation[c.n/2]) / float64(median)
 }
 

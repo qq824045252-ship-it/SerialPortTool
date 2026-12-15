@@ -12,9 +12,9 @@ func TestSpectrumHistoryWindowCentersAndRetention(t *testing.T) {
 	m.spectrumApply()
 	base := time.Date(2025, 1, 2, 3, 4, 5, 0, time.UTC)
 	for i := 0; i < 70; i++ {
-		frames := make([]ScopeFrame, 4)
+		frames := make([]selectionCaptureFrame, 4)
 		for j := range frames {
-			frames[j] = ScopeFrame{Time: base.Add(time.Duration(2*i+j) * 250 * time.Millisecond), Values: []float64{float64(j)}}
+			frames[j] = selectionCaptureFrame{Time: base.Add(time.Duration(2*i+j) * 250 * time.Millisecond), Value: float64(j)}
 		}
 		m.spectrumAnalyze(frames, true)
 	}
@@ -25,9 +25,9 @@ func TestSpectrumHistoryWindowCentersAndRetention(t *testing.T) {
 	if !s.historyTimes[0].Equal(want) {
 		t.Fatalf("first retained center = %v, want %v", s.historyTimes[0], want)
 	}
-	gapFrames := make([]ScopeFrame, 4)
+	gapFrames := make([]selectionCaptureFrame, 4)
 	for j := range gapFrames {
-		gapFrames[j] = ScopeFrame{Time: base.Add(100*time.Second + time.Duration(j)*250*time.Millisecond), Values: []float64{float64(j)}}
+		gapFrames[j] = selectionCaptureFrame{Time: base.Add(100*time.Second + time.Duration(j)*250*time.Millisecond), Value: float64(j)}
 	}
 	m.spectrumAnalyze(gapFrames, true)
 	if len(s.history) != 1 || len(s.historyTimes) != 1 || !s.historyTimes[0].Equal(base.Add(100*time.Second+375*time.Millisecond)) {
