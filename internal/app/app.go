@@ -27,10 +27,11 @@ var (
 		"20 Hz (50 ms)",
 		"10 Hz (100 ms)",
 	}
-	DataBitsOptions = []string{"8", "7", "6", "5"}
-	ParityOptions   = []string{"None", "Odd", "Even"}
-	StopBitsOptions = []string{"1", "2"}
-	FlowOptions     = []string{"None", "RTS/CTS", "XON/XOFF"}
+	DataBitsOptions    = []string{"8", "7", "6", "5"}
+	ParityOptions      = []string{"None", "Odd", "Even"}
+	StopBitsOptions    = []string{"1", "2"}
+	FlowOptions        = []string{"None", "RTS/CTS", "XON/XOFF"}
+	InitialLineOptions = []string{"保持", "低", "高"}
 
 	SendFormatOptions  = []string{"ASCII", "HEX"}
 	SendNewlineOptions = []string{"CRLF", "LF", "CR", "None"}
@@ -77,6 +78,10 @@ type Model struct {
 	SelectedParity      string
 	SelectedStopBits    string
 	SelectedFlow        string
+	SelectedInitialDTR  string
+	SelectedInitialRTS  string
+	// ShowAllPorts reveals onboard ttyS* ports that are not bound to a driver.
+	ShowAllPorts bool
 
 	// Model mutex
 	mu        sync.RWMutex
@@ -175,6 +180,9 @@ type Model struct {
 	// RecordingExportDialog asks for an export destination; kind is "csv" or
 	// "bin".
 	RecordingExportDialog func(kind string) (string, error)
+	// TerminalExportDialog asks where to save the terminal log; kind is "text"
+	// or "hex".
+	TerminalExportDialog func(kind string) (string, error)
 }
 
 // New creates a new application model with initialized controllers.
@@ -207,6 +215,8 @@ func New(backend serial.Backend, updater func(func())) *Model {
 		SelectedParity:      "None",
 		SelectedStopBits:    "1",
 		SelectedFlow:        "None",
+		SelectedInitialDTR:  "保持",
+		SelectedInitialRTS:  "保持",
 		HexMode:             false,
 		ShowTimestamp:       true,
 		Autoscroll:          true,
@@ -251,9 +261,19 @@ func New(backend serial.Backend, updater func(func())) *Model {
 				m.initModemLines(generation)
 			}
 			m.mu.Unlock()
-			if st == serial.StateDisconnected || st == serial.StateError {
+			if st == serial.StateDisconnected || st == serial.StateError || st == serial.StateReconnecting {
 				m.cancelSends()
 				m.Chart.SetLive(false)
+			}
+			if st == serial.StateError {
+				if err := m.Session.LastError(); err != nil {
+					m.StatusMessage = friendlySerialError(err).Error()
+					m.StatusIsError = true
+				}
+			}
+			if st == serial.StateReconnecting {
+				m.StatusMessage = "连接中断，正在重连..."
+				m.StatusIsError = true
 			}
 			if changed {
 				m.endTerminalLine()
@@ -261,7 +281,7 @@ func New(backend serial.Backend, updater func(func())) *Model {
 				if m.recording.active != nil && m.Decoder.Buffered() > 0 {
 					m.recordingFail(m.recording.active, fmt.Errorf("connection changed with partial telemetry"))
 				}
-				if st == serial.StateDisconnected || st == serial.StateError {
+				if st == serial.StateDisconnected || st == serial.StateError || st == serial.StateReconnecting {
 					m.RecordingStop()
 				}
 				m.resetCapture()

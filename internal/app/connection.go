@@ -1,10 +1,15 @@
 package app
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/qq824045252-ship-it/SerialPortTool/internal/serial"
@@ -36,6 +41,16 @@ func (m *Model) applyPorts(ports []serial.PortInfo, err error, preserveSelection
 			return
 		}
 	}
+	if !m.ShowAllPorts {
+		filtered := make([]serial.PortInfo, 0, len(ports))
+		for _, port := range ports {
+			if port.StableID == "" && strings.HasPrefix(filepath.Base(port.Name), "ttyS") {
+				continue
+			}
+			filtered = append(filtered, port)
+		}
+		ports = filtered
+	}
 	m.Ports = ports
 	m.PortNames = make([]string, 0, len(ports))
 	for _, port := range ports {
@@ -61,7 +76,7 @@ func (m *Model) applyPorts(ports []serial.PortInfo, err error, preserveSelection
 
 func (m *Model) connectionFormLocked() bool {
 	switch m.Session.State() {
-	case serial.StateConnected, serial.StateOpening, serial.StateClosing:
+	case serial.StateConnected, serial.StateOpening, serial.StateClosing, serial.StateReconnecting:
 		return true
 	default:
 		return false
@@ -104,15 +119,29 @@ func (m *Model) BuildSettings() (serial.Settings, error) {
 		return serial.Settings{}, serial.ErrFlowControlUnsupported
 	}
 	s := serial.Settings{
-		Port:        m.SelectedPort,
-		BaudRate:    baud,
-		DataBits:    serial.DataBits(dataBits),
-		Parity:      parity,
-		StopBits:    serial.StopBits(stopBits),
-		FlowControl: flowControl(m.SelectedFlow),
+		Port:          m.SelectedPort,
+		BaudRate:      baud,
+		DataBits:      serial.DataBits(dataBits),
+		Parity:        parity,
+		StopBits:      serial.StopBits(stopBits),
+		FlowControl:   flowControl(m.SelectedFlow),
+		InitialDTR:    modemLineInitial(m.SelectedInitialDTR),
+		InitialRTS:    modemLineInitial(m.SelectedInitialRTS),
+		AutoReconnect: true,
 	}
 
 	return s, s.Validate()
+}
+
+func modemLineInitial(v string) serial.ModemLineInitial {
+	switch v {
+	case "低":
+		return serial.ModemLow
+	case "高":
+		return serial.ModemHigh
+	default:
+		return serial.ModemKeep
+	}
 }
 
 func flowControl(value string) serial.FlowControl {
@@ -263,9 +292,73 @@ func (m *Model) Open() error {
 		err = m.Session.Open(s)
 	}
 	if err != nil {
-		m.setActionResult("打开串口", err)
+		m.setActionResult("打开串口", friendlySerialError(err))
 	}
 	return err
+}
+
+// friendlySerialError adds actionable Linux guidance for the two failures users
+// hit first: missing group permission and a port held by another program.
+func friendlySerialError(err error) error {
+	if err == nil {
+		return nil
+	}
+	msg := strings.ToLower(err.Error())
+	if errors.Is(err, os.ErrPermission) || strings.Contains(msg, "permission denied") || strings.Contains(msg, "access is denied") {
+		return fmt.Errorf("%w — 串口权限不足：请将当前用户加入 dialout（Debian/Ubuntu）或 uucp（Arch/Omarchy）组并重新登录", err)
+	}
+	if errors.Is(err, syscall.EBUSY) || strings.Contains(msg, "busy") || strings.Contains(msg, "resource temporarily unavailable") {
+		return fmt.Errorf("%w — 串口可能已被其他进程占用（如 minicom、screen 或烧录工具）", err)
+	}
+	return err
+}
+
+// StartPortWatcher polls the backend while disconnected so a newly plugged USB
+// adapter appears without pressing refresh. Production starts it from main;
+// tests drive RefreshPorts directly.
+func (m *Model) StartPortWatcher(ctx context.Context) {
+	if m.Backend == nil {
+		return
+	}
+	go func() {
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if m.Session.State() != serial.StateDisconnected {
+					continue
+				}
+				ports, err := m.Backend.Ports()
+				if err != nil {
+					continue
+				}
+				m.Updater(func() {
+					if m.Session.State() != serial.StateDisconnected || m.refreshingPorts {
+						return
+					}
+					if samePortList(m.Ports, ports) {
+						return
+					}
+					m.applyPorts(ports, nil, true)
+				})
+			}
+		}
+	}()
+}
+
+func samePortList(a, b []serial.PortInfo) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].Name != b[i].Name || a[i].Describe() != b[i].Describe() || a[i].StableID != b[i].StableID {
+			return false
+		}
+	}
+	return true
 }
 
 // Close closes the active serial session and cancels timed tasks.
@@ -283,7 +376,7 @@ func (m *Model) cancelSends() {
 // ToggleConnection opens or closes the port depending on current state.
 func (m *Model) ToggleConnection() {
 	st := m.Session.State()
-	if st == serial.StateConnected || st == serial.StateOpening {
+	if st == serial.StateConnected || st == serial.StateOpening || st == serial.StateClosing || st == serial.StateReconnecting {
 		if err := m.Close(); err != nil {
 			m.setActionResult("断开串口", err)
 		}

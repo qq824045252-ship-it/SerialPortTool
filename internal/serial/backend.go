@@ -128,7 +128,7 @@ func (b *RealBackend) Open(s Settings) (Port, error) {
 
 	sp, err := b.openPort()(s.Port, toDriverMode(s))
 	if err != nil {
-		return nil, fmt.Errorf("serial: open %s: %w", s.Port, err)
+		return nil, fmt.Errorf("serial: open %s at %d baud: %w", s.Port, s.EffectiveBaudRate(), err)
 	}
 
 	if err := sp.SetReadTimeout(driverReadTimeout(s)); err != nil {
@@ -143,7 +143,23 @@ func (b *RealBackend) Open(s Settings) (Port, error) {
 		return nil, fmt.Errorf("serial: open %s: %w", s.Port, err)
 	}
 
-	return &realPort{settings: s, port: sp, flow: applier}, nil
+	initialDTR, initialRTS := runtime.GOOS == "windows", runtime.GOOS == "windows"
+	if s.InitialDTR != ModemKeep {
+		initialDTR = s.InitialDTR == ModemHigh
+		if err := sp.SetDTR(initialDTR); err != nil {
+			_ = sp.Close()
+			return nil, fmt.Errorf("serial: set initial DTR on %s: %w", s.Port, driverError(err))
+		}
+	}
+	if s.InitialRTS != ModemKeep {
+		initialRTS = s.InitialRTS == ModemHigh
+		if err := sp.SetRTS(initialRTS); err != nil {
+			_ = sp.Close()
+			return nil, fmt.Errorf("serial: set initial RTS on %s: %w", s.Port, driverError(err))
+		}
+	}
+
+	return &realPort{settings: s, port: sp, flow: applier, initialDTR: initialDTR, initialRTS: initialRTS}, nil
 }
 
 // String names the backend in a log line.
@@ -380,6 +396,7 @@ func portInfos(details []*enumerator.PortDetails) []PortInfo {
 			Manufacturer: d.Manufacturer,
 			Product:      d.Product,
 			SerialNumber: d.SerialNumber,
+			StableID:     stableIDForPort(d.Name),
 		})
 	}
 	sortPortInfos(out)
@@ -397,11 +414,33 @@ func portInfos(details []*enumerator.PortDetails) []PortInfo {
 // stays total and the result does not depend on the driver's order.
 func sortPortInfos(infos []PortInfo) {
 	slices.SortFunc(infos, func(a, b PortInfo) int {
+		if c := portRank(a) - portRank(b); c != 0 {
+			return c
+		}
 		if c := comparePortNames(a.Name, b.Name); c != 0 {
 			return c
 		}
 		return strings.Compare(a.Name, b.Name)
 	})
+}
+
+// portRank puts likely physical USB/Bluetooth adapters and by-id devices ahead
+// of the onboard ttyS* range, so a Linux dropdown opens on the port a user
+// actually plugged in. Ties keep numeric name order.
+func portRank(p PortInfo) int {
+	if strings.HasPrefix(p.StableID, "/dev/serial/by-id/") {
+		return 0
+	}
+	base := p.Name
+	if i := strings.LastIndexAny(base, "/\\"); i >= 0 {
+		base = base[i+1:]
+	}
+	for _, prefix := range []string{"ttyUSB", "ttyACM", "rfcomm"} {
+		if strings.HasPrefix(base, prefix) {
+			return 0
+		}
+	}
+	return 1
 }
 
 // comparePortNames returns -1, 0 or 1 for port name a versus b.
@@ -482,9 +521,11 @@ func compareASCIIFolded(a, b byte) int {
 // its mode changes internally, and the only state this struct adds is the
 // close latch.
 type realPort struct {
-	settings Settings
-	port     driver.Port
-	flow     flowControlApplier
+	settings   Settings
+	port       driver.Port
+	flow       flowControlApplier
+	initialDTR bool
+	initialRTS bool
 
 	closed   atomic.Bool
 	closeOne sync.Once
@@ -496,9 +537,9 @@ type realPort struct {
 // the hardware was actually set to.
 func (p *realPort) Settings() Settings { return p.settings }
 
-// InitialModemLines reports the startup line state configured by the Windows driver.
+// InitialModemLines reports the startup line state this port was opened with.
 func (p *realPort) InitialModemLines() (bool, bool) {
-	return runtime.GOOS == "windows", runtime.GOOS == "windows"
+	return p.initialDTR, p.initialRTS
 }
 
 // Read fills p with received bytes, returning (0, nil) when the read bound

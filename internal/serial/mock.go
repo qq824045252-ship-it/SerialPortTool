@@ -75,11 +75,20 @@ func (b *MockBackend) Open(s Settings) (Port, error) {
 	if b.failErr != nil {
 		return nil, b.failErr
 	}
+	dtr, rts := false, false
+	if s.InitialDTR == ModemHigh {
+		dtr = true
+	}
+	if s.InitialRTS == ModemHigh {
+		rts = true
+	}
 	p := &MockPort{
 		settings: s,
 		incoming: make(chan []byte, 256),
 		closed:   make(chan struct{}),
 		reads:    s.Timeout(),
+		dtr:      dtr,
+		rts:      rts,
 		isOpen:   true, // a port handed out is live; Disconnect ends it
 	}
 	b.opens = append(b.opens, p)
@@ -236,6 +245,14 @@ func (p *MockPort) SetRTS(on bool) (bool, error) {
 
 // Lines reports the modem lines, so a test can check a backend drives them.
 func (p *MockPort) Lines() (dtr, rts bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.dtr, p.rts
+}
+
+// InitialModemLines reports the startup line state, as the app's connect
+// callback reads it.
+func (p *MockPort) InitialModemLines() (bool, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.dtr, p.rts

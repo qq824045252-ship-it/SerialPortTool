@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"strconv"
+	"strings"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/oneo-me/onevra/source/components"
@@ -123,10 +124,12 @@ func (m *Model) renderHeader(c *ui.Context) {
 		case serial.StateClosing:
 			statusText = "正在断开..."
 			tone = components.BadgeWarning
+		case serial.StateReconnecting:
+			statusText = fmt.Sprintf("重连中 (%s)...", m.Session.Settings().Port)
+			tone = components.BadgeWarning
 		case serial.StateError:
-			errStr := m.Session.LastErrorString()
-			if errStr != "" {
-				statusText = fmt.Sprintf("错误: %s", errStr)
+			if err := m.Session.LastError(); err != nil {
+				statusText = fmt.Sprintf("错误: %s", friendlySerialError(err))
 			} else {
 				statusText = "连接出错"
 			}
@@ -145,7 +148,7 @@ func (m *Model) renderSidebar(c *ui.Context) {
 	st := m.Session.State()
 	stats := m.Session.Stats()
 	isConnected := st == serial.StateConnected
-	isBusy := st == serial.StateOpening || st == serial.StateClosing
+	isBusy := st == serial.StateOpening || st == serial.StateClosing || st == serial.StateReconnecting
 	formLocked := isConnected || isBusy
 
 	// A connected line keeps moving even when it is silent: the session
@@ -161,7 +164,7 @@ func (m *Model) renderSidebar(c *ui.Context) {
 		BorderWidth(0, 1, 0, 0).BorderColor(t.Border).Children(func() {
 		// Keep a narrow scrollbar gutter inside the sidebar.
 		components.ScrollView(c, components.ScrollViewOptions{}).Grow(1).Fill().Shrink(0).Children(func() {
-			ui.Column(c).Width(232).Shrink(0).Padding(8).Gap(8).Children(func() {
+			ui.Column(c).Width(232).Shrink(0).Padding(6).Gap(6).Children(func() {
 				// Card 1: 串口配置 (Settings) - Clean, consolidated, never off-screen
 				renderSectionCard(c, "串口配置 (Settings)", func() {
 					// Port Selector with refresh button
@@ -176,13 +179,20 @@ func (m *Model) renderSidebar(c *ui.Context) {
 
 					// Port details label
 					components.Text(c, m.SelectedPortDetails()).FontSize(10).TextColor(t.TextMuted).SingleLine()
+					components.Checkbox(c, &m.ShowAllPorts, "显示全部端口（含 ttyS*）")
 
-					// Baud Rate
+					// Baud Rate: dropdown plus a custom field shown only when the
+					// custom entry is selected, so the sidebar keeps its layout
+					// budget at 1120x760 without hiding the control.
 					components.Text(c, "波特率 (Baud Rate)").FontSize(10).TextColor(t.TextMuted).SingleLine()
 					selectField(c, &m.SelectedBaud, BaudRateOptions, "波特率").Width(200).Disabled(formLocked)
 					if m.SelectedBaud == "自定义" {
+						oldCustomBaud := m.CustomBaud
 						components.TextBox(c, &m.CustomBaud, components.TextBoxOptions{}).
-							Placeholder("输入波特率 (如 2000000)").Width(200).Label("自定义波特率").Disabled(formLocked)
+							Placeholder("自定义波特率 (50–12000000)").Width(200).Label("自定义波特率").Disabled(formLocked)
+						if m.CustomBaud != oldCustomBaud && strings.TrimSpace(m.CustomBaud) != "" && m.CustomBaud != m.SelectedBaud {
+							m.SelectedBaud = "自定义"
+						}
 					}
 
 					// The sampling rate is a property of the simulated device,
@@ -192,14 +202,16 @@ func (m *Model) renderSidebar(c *ui.Context) {
 					// could never take effect. It is listed only while the
 					// virtual device is the selected port.
 					if m.SelectedPort == serial.VirtualIOTPortName {
-						components.Text(c, "虚拟设备采样率").FontSize(10).TextColor(t.TextMuted).SingleLine()
-						oldRate := m.SelectedRate
-						selectField(c, &m.SelectedRate, optionsWithCurrent(StreamingRateOptions, m.SelectedRate), "虚拟设备采样率").Width(200)
-						if m.SelectedRate != oldRate {
-							m.SetStreamingRate(m.SelectedRate)
-						}
+						ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+							components.Text(c, "虚拟设备采样率").FontSize(10).TextColor(t.TextMuted).SingleLine().Shrink(0)
+							oldRate := m.SelectedRate
+							selectField(c, &m.SelectedRate, optionsWithCurrent(StreamingRateOptions, m.SelectedRate), "虚拟设备采样率").Width(124)
+							if m.SelectedRate != oldRate {
+								m.SetStreamingRate(m.SelectedRate)
+							}
+						})
 						ui.Row(c).Gap(4).Children(func() {
-							components.TextBox(c, &m.CustomStreamingRate, components.TextBoxOptions{}).Width(125).Placeholder("1–1000 Hz").Label("自定义虚拟采样率 Hz")
+							components.TextBox(c, &m.CustomStreamingRate, components.TextBoxOptions{}).Width(140).Placeholder("自定义 1–1000 Hz").Label("自定义虚拟采样率 Hz")
 							if components.Button(c, "设置", components.ButtonSecondary).Clicked() {
 								rate, err := strconv.ParseFloat(m.CustomStreamingRate, 64)
 								if err != nil || math.IsNaN(rate) || math.IsInf(rate, 0) || rate < 1 || rate > 1000 {
@@ -221,7 +233,7 @@ func (m *Model) renderSidebar(c *ui.Context) {
 						if isConnected && m.Session.Settings().Port == serial.VirtualIOTPortName {
 							rateLabel = "当前生效"
 						}
-						components.Text(c, fmt.Sprintf("%s：%.6g Hz", rateLabel, 1/streamingInterval(m.SelectedRate).Seconds())).FontSize(10).Bold().TextColor(t.TextMuted).SingleLine()
+						components.Text(c, fmt.Sprintf("%s：%.6g Hz", rateLabel, 1/streamingInterval(m.SelectedRate).Seconds())).FontSize(9).Bold().TextColor(t.TextMuted).SingleLine()
 					}
 
 					// The card holds two kinds of settings, and they used to run
@@ -235,17 +247,17 @@ func (m *Model) renderSidebar(c *ui.Context) {
 					// compact rows: four full-width fields would push the
 					// statistics card below the fold on a 760-point window.
 					compact := func(label string, value *string, options []string) {
-						ui.Column(c).Width(96).Gap(2).Children(func() {
+						ui.Column(c).Width(64).Gap(1).Children(func() {
 							components.Text(c, label).FontSize(10).TextColor(t.TextMuted).SingleLine()
-							selectField(c, value, options, label).Width(96).Disabled(formLocked)
+							selectField(c, value, options, label).Width(64).Disabled(formLocked)
 						})
 					}
-					ui.Row(c).Gap(8).Children(func() {
+					ui.Row(c).Gap(4).Children(func() {
 						compact("数据位", &m.SelectedDataBits, DataBitsOptions)
 						compact("校验位", &m.SelectedParity, ParityOptions)
-					})
-					ui.Row(c).Gap(8).Children(func() {
 						compact("停止位", &m.SelectedStopBits, StopBitsOptions)
+					})
+					ui.Row(c).Gap(4).Children(func() {
 						flowOptions := make([]string, 0, len(FlowOptions))
 						for _, option := range FlowOptions {
 							if m.supportsFlowControl(m.SelectedPort, option) {
@@ -253,13 +265,20 @@ func (m *Model) renderSidebar(c *ui.Context) {
 							}
 						}
 						compact("流控", &m.SelectedFlow, flowOptions)
+						compact("初始 DTR", &m.SelectedInitialDTR, InitialLineOptions)
+						compact("初始 RTS", &m.SelectedInitialRTS, InitialLineOptions)
 					})
+					components.Text(c, "Keep 保持驱动默认；部分 USB 串口打开瞬间仍可能有硬件毛刺").FontSize(9).TextColor(t.TextMuted).SingleLine()
 
 					// Connect / Disconnect Action Button (Full width, bold, never truncated)
 					switch {
 					case isConnected:
 						if components.Button(c, "断开连接 (Close)", components.ButtonSecondary).
 							Width(200).Background(t.Danger).TextColor(t.AccentText).Clicked() {
+							m.ToggleConnection()
+						}
+					case st == serial.StateReconnecting:
+						if components.Button(c, "取消重连 (Close)", components.ButtonSecondary).Width(200).Clicked() {
 							m.ToggleConnection()
 						}
 					case isBusy:
@@ -304,7 +323,7 @@ func (m *Model) renderSidebar(c *ui.Context) {
 					// this stays a Box composition in the theme's own colors.
 					txRate, rxRate := m.TrafficRates()
 					ui.Column(c).Background(t.Background).Border(1, t.Border).
-						Radius(6).Padding(5, 7).Gap(3).Children(func() {
+						Radius(6).Padding(4, 6).Gap(2).Children(func() {
 						ui.Row(c).Gap(6).Children(func() {
 							components.Text(c, "实时流量").FontSize(10).TextColor(t.TextMuted).SingleLine().Shrink(0)
 							ui.Spacer(c)

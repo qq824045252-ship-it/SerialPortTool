@@ -26,8 +26,9 @@ type State int
 //	Disconnected --Open--> Opening --(open ok)--> Connected
 //	Opening      --(open failed)--> Error
 //	Error        --Open--> Opening            (a retry after a failure)
-//	Connected    --(read failed)--> Error     (a cable pulled out)
-//	any of Connected, Opening, Error --Close--> Disconnected
+//	Connected    --(read failed, AutoReconnect)--> Reconnecting --(found)--> Connected
+//	Connected    --(read failed, no AutoReconnect)--> Error
+//	any of Connected, Opening, Error, Reconnecting --Close--> Disconnected
 //
 // Closing is a real, observable state rather than a flag: Close waits for the
 // reader to leave, so a UI that closes during Opening sees the attempt end
@@ -42,6 +43,9 @@ const (
 	// StateError means the last attempt or the running connection failed;
 	// LastError says why.
 	StateError
+	// StateReconnecting means a read error dropped the connection and the
+	// session is polling for the same physical port to come back.
+	StateReconnecting
 	// StateClosing means a close is in progress.
 	StateClosing
 )
@@ -57,6 +61,8 @@ func (s State) String() string {
 		return "Connected"
 	case StateError:
 		return "Error"
+	case StateReconnecting:
+		return "Reconnecting"
 	case StateClosing:
 		return "Closing"
 	default:
@@ -102,6 +108,9 @@ type connection struct {
 	cancel     context.CancelFunc
 	done       chan struct{} // closed by the reader as it exits
 	writeSlot  chan struct{}
+	// stableID is the physical port identifier captured when this connection
+	// opened, used to find the device again after a renumbering reconnect.
+	stableID string
 }
 
 // Stats is the counter snapshot a view reads once per frame. Every field is
@@ -163,6 +172,10 @@ type Session struct {
 	openDone   chan struct{}
 	closeDone  chan struct{}
 	closeErr   error
+	// Reconnect attempt fields, non-nil only in StateReconnecting.
+	reconnectCtx    context.Context
+	reconnectCancel context.CancelFunc
+	reconnectDone   chan struct{}
 
 	// Counters are read by the UI without the lock.
 	counterEpoch   uint64 // guarded by mu
@@ -395,12 +408,31 @@ func (s *Session) Open(settings Settings) error {
 	s.conn = nil
 	s.openCtx, s.openCancel, s.openDone = ctx, cancel, done
 	s.closeDone, s.closeErr = nil, nil
+	s.reconnectCtx, s.reconnectCancel, s.reconnectDone = nil, nil, nil
 	s.mu.Unlock()
 	s.notifyState(StateOpening, generation)
 
 	s.resetRateBaseline()
 	go s.runOpen(ctx, settings, done, generation)
 	return nil
+}
+
+// lookupStableID returns the stable physical identifier for a port name when
+// the backend reports one. It runs off the lock on the open goroutine.
+func (s *Session) lookupStableID(portName string) string {
+	if s.backend == nil {
+		return ""
+	}
+	ports, err := s.backend.Ports()
+	if err != nil {
+		return ""
+	}
+	for _, p := range ports {
+		if p.Name == portName {
+			return p.StableID
+		}
+	}
+	return ""
 }
 
 // runOpen performs the open attempt off the caller's goroutine. It settles
@@ -410,6 +442,10 @@ func (s *Session) runOpen(ctx context.Context, settings Settings, done chan stru
 	defer close(done)
 
 	port, err := s.backend.Open(settings)
+	stableID := ""
+	if err == nil {
+		stableID = s.lookupStableID(settings.Port)
+	}
 
 	s.mu.Lock()
 	switch {
@@ -433,7 +469,7 @@ func (s *Session) runOpen(ctx context.Context, settings Settings, done chan stru
 		_ = port.Close()
 	default:
 		connCtx, cancel := context.WithCancel(ctx)
-		conn := &connection{generation: generation, port: port, ctx: connCtx, cancel: cancel, done: make(chan struct{}), writeSlot: make(chan struct{}, 1)}
+		conn := &connection{generation: generation, port: port, ctx: connCtx, cancel: cancel, done: make(chan struct{}), writeSlot: make(chan struct{}, 1), stableID: stableID}
 		s.pauseMu.Lock()
 		s.pausedRead, s.pausedLastByte = false, 0
 		s.pauseMu.Unlock()
@@ -540,20 +576,135 @@ func (s *Session) onReadError(conn *connection, err error) {
 		s.mu.Unlock()
 		return
 	}
+	name := s.settings.Port
+	var readErr error
+	if errors.Is(err, ErrClosed) || errors.Is(err, io.EOF) {
+		readErr = fmt.Errorf("serial: %s disconnected: %w", name, err)
+	} else {
+		readErr = fmt.Errorf("serial: read %s: %w", name, err)
+	}
+	if s.settings.AutoReconnect {
+		// conn stays recorded on purpose: Close arriving from Reconnecting
+		// waits on its done channel, so the old reader is joined too.
+		s.state = StateReconnecting
+		s.lastErr = readErr
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		s.reconnectCtx, s.reconnectCancel, s.reconnectDone = ctx, cancel, done
+		s.mu.Unlock()
+		s.notifyState(StateReconnecting, conn.generation)
+		conn.cancel()
+		_ = conn.port.Close()
+		go s.reconnectLoop(ctx, done, conn)
+		return
+	}
 	// conn stays recorded on purpose: a Close arriving from StateError waits
 	// on its done channel, so the reader is joined even on a failure.
 	s.state = StateError
-	name := s.settings.Port
-	if errors.Is(err, ErrClosed) || errors.Is(err, io.EOF) {
-		s.lastErr = fmt.Errorf("serial: %s disconnected: %w", name, err)
-	} else {
-		s.lastErr = fmt.Errorf("serial: read %s: %w", name, err)
-	}
+	s.lastErr = readErr
 	s.mu.Unlock()
 	s.notifyState(StateError, conn.generation)
 
 	conn.cancel()
 	_ = conn.port.Close()
+}
+
+// reconnectLoop polls the backend with 500 ms -> 1 s -> 2 s backoff until the
+// physical device (matched by StableID, or by name when no stable ID was
+// reported) comes back. It stops at once when Close cancels its context.
+func (s *Session) reconnectLoop(ctx context.Context, done chan struct{}, old *connection) {
+	defer close(done)
+	backoff := []time.Duration{500 * time.Millisecond, time.Second, 2 * time.Second}
+	for attempt := 0; ; attempt++ {
+		delay := backoff[len(backoff)-1]
+		if attempt < len(backoff) {
+			delay = backoff[attempt]
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+
+		s.mu.Lock()
+		if s.state != StateReconnecting || s.reconnectCtx != ctx {
+			s.mu.Unlock()
+			return
+		}
+		settings := s.settings
+		stableID := old.stableID
+		s.mu.Unlock()
+
+		info, ok := s.findReconnectPort(stableID, settings.Port)
+		if !ok {
+			continue
+		}
+		next := settings
+		next.Port = info.Name
+		port, err := s.backend.Open(next)
+		if err != nil {
+			s.mu.Lock()
+			if s.state == StateReconnecting && s.reconnectCtx == ctx {
+				s.lastErr = fmt.Errorf("serial: reconnect %s: %w", next.Port, err)
+			}
+			s.mu.Unlock()
+			continue
+		}
+
+		s.mu.Lock()
+		if s.state != StateReconnecting || s.reconnectCtx != ctx || ctx.Err() != nil {
+			s.mu.Unlock()
+			_ = port.Close()
+			return
+		}
+		s.generation++
+		generation := s.generation
+		connCtx, cancel := context.WithCancel(context.Background())
+		conn := &connection{generation: generation, port: port, ctx: connCtx, cancel: cancel, done: make(chan struct{}), writeSlot: make(chan struct{}, 1), stableID: stableID}
+		s.pauseMu.Lock()
+		s.pausedRead, s.pausedLastByte = false, 0
+		s.pauseMu.Unlock()
+		s.conn = conn
+		s.settings = next
+		s.state = StateConnected
+		s.lastErr = nil
+		s.reconnectCtx, s.reconnectCancel, s.reconnectDone = nil, nil, nil
+		s.clearOpen()
+		s.mu.Unlock()
+		s.resetRateBaseline()
+		s.notifyState(StateConnected, generation)
+		go s.readLoop(conn)
+		return
+	}
+}
+
+// findReconnectPort locates the port to reopen. A stable ID must match exactly
+// when one was known: falling back to the old name could open a different
+// device that inherited ttyUSB0.
+func (s *Session) findReconnectPort(stableID, name string) (PortInfo, bool) {
+	if s.backend == nil {
+		return PortInfo{}, false
+	}
+	ports, err := s.backend.Ports()
+	if err != nil {
+		return PortInfo{}, false
+	}
+	if stableID != "" {
+		for _, p := range ports {
+			if p.StableID == stableID {
+				return p, true
+			}
+		}
+		return PortInfo{}, false
+	}
+	for _, p := range ports {
+		if p.Name == name {
+			return p, true
+		}
+	}
+	return PortInfo{}, false
 }
 
 // Close ends the connection and returns once nothing of it is left running:
@@ -589,12 +740,17 @@ func (s *Session) Close() error {
 	conn := s.conn
 	openCancel, openDone := s.openCancel, s.openDone
 	s.openCancel, s.openDone = nil, nil
+	reconnectCancel, reconnectDone := s.reconnectCancel, s.reconnectDone
+	s.reconnectCancel, s.reconnectDone = nil, nil
 	done := make(chan struct{})
 	s.closeDone = done
 	s.mu.Unlock()
 	s.notifyState(StateClosing, generation)
 
 	var err error
+	if reconnectCancel != nil {
+		reconnectCancel()
+	}
 	if conn != nil {
 		conn.cancel() // the reader stops after the read in flight
 		if cerr := conn.port.Close(); cerr != nil {
@@ -611,6 +767,9 @@ func (s *Session) Close() error {
 			<-openDone
 		}
 	}
+	if reconnectDone != nil {
+		<-reconnectDone
+	}
 
 	s.mu.Lock()
 	s.state = StateDisconnected
@@ -619,6 +778,7 @@ func (s *Session) Close() error {
 	}
 	s.closeErr = err
 	s.closeDone = nil
+	s.reconnectCtx = nil
 	s.mu.Unlock()
 	s.notifyState(StateDisconnected, generation)
 	close(done)

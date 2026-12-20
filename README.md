@@ -80,6 +80,21 @@ On Linux, `go tool mygo build` produces the native app and packages:
 go tool mygo build
 ```
 
+### Command-line flags
+
+The desktop entry point accepts the same lightweight flags for scripts and
+Hyprland/terminal aliases:
+
+```sh
+./build/linux-amd64/serialassistant \
+  --port /dev/ttyUSB0 --baud 115200 --config profile.json --connect
+```
+
+- `--port` selects a port (also accepts `VIRTUAL_IOT` / `VIRTUAL_IOT_BIN`).
+- `--baud` accepts 50..12000000; a non-listed rate selects `自定义`.
+- `--config` imports a JSON profile first; explicit `--port`/`--baud` win.
+- `--connect` opens the selected port once the window is ready.
+
 Output lands in `build/linux-amd64/`:
 - `serialassistant` (~16.7 MB standalone executable, SQLite driver included)
 - `serialassistant_0.1.0_amd64.deb` (~6.6 MB)
@@ -154,6 +169,12 @@ which compiles SQLite to Go assembly and builds with `CGO_ENABLED=0`.
 | Area | State |
 |---|---|
 | Port contract (`Settings`, `Validate`, `PortInfo`, `Port`, `Backend`) | done, hardware-free tests green |
+| Stable device identity (`PortInfo.StableID` — Linux `/dev/serial/by-id` then `/sys/class/tty/<name>/device`) | done; rename/reconnect tested with `MockBackend` |
+| Session auto-reconnect (`StateReconnecting`, 500 ms → 1 s → 2 s backoff, StableID match, cancellable) | done; race-tested, no name fallback when a StableID is known |
+| Initial DTR/RTS levels (`Keep` / `Low` / `High`) | done; backend/PTY/mock tests green |
+| Non-standard baud rates 50..12,000,000 | done; editable custom baud field; driver rejection names port and baud |
+| Linux ghost-port filter + show-all toggle, permission (`dialout`/`uucp`) and busy hints, 1 s port watcher | done |
+| CLI flags `--port --baud --config --connect` | done (`app.ParseCLI` / `Model.ApplyCLI`) |
 | Real backend over `go.bug.st/serial` — enumerate, open, read, write, DTR/RTS, close | done; Linux PTY loopback exercises the driver/termios path, **never run against physical hardware** |
 | Linux PTY loopback (`/dev/ptmx`) through `RealBackend` + `Session` | done (`TestRealBackendLoopbackOverPTY`, `TestSessionWithRealBackendOverPTY`) |
 | Virtual 20-channel IoT simulator (`VIRTUAL_IOT`) for testing without hardware | done |

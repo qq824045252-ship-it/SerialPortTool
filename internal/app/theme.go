@@ -21,7 +21,7 @@ import (
 // renderSectionHeader renders the section title with the iconic accent left bar.
 func renderSectionHeader(c *ui.Context, title string) {
 	t := c.Theme()
-	ui.Row(c).AlignItems(ui.Center).Gap(8).Padding(0, 0, 4, 0).Children(func() {
+	ui.Row(c).AlignItems(ui.Center).Gap(8).Padding(0, 0, 2, 0).Children(func() {
 		ui.Box(c).Size(3, 14).Radius(2).Background(t.Accent)
 		components.Text(c, title).FontSize(11).Bold().TextColor(t.TextMuted).SingleLine()
 	})
@@ -37,8 +37,8 @@ func renderSectionCard(c *ui.Context, title string, children func()) {
 		Background(t.Surface).
 		Border(1, t.Border).
 		Radius(t.Radius).
-		Padding(10, 8).
-		Gap(7).
+		Padding(7, 8).
+		Gap(4).
 		Children(func() {
 			renderSectionHeader(c, title)
 			children()
@@ -56,9 +56,9 @@ func renderStatItem(c *ui.Context, label string, val string, valCol ui.Color) {
 		Background(t.Background).
 		Border(1, t.Border).
 		Radius(6).
-		Padding(6, 8).
+		Padding(4, 8).
 		AlignItems(ui.Center).
-		Gap(2).
+		Gap(1).
 		Children(func() {
 			components.Text(c, label).FontSize(10).Bold().TextColor(t.TextMuted)
 			components.Text(c, val).FontSize(14).Bold().TextColor(valCol)

@@ -69,6 +69,27 @@ type DataBits int
 // StopBits is the number of stop bits per frame: 1 or 2.
 type StopBits int
 
+// ModemLineInitial selects the level a backend drives DTR or RTS to when it
+// opens a port. ModemKeep leaves the driver's own startup behaviour alone.
+type ModemLineInitial int
+
+const (
+	ModemKeep ModemLineInitial = iota
+	ModemLow
+	ModemHigh
+)
+
+func (m ModemLineInitial) String() string {
+	switch m {
+	case ModemLow:
+		return "Low"
+	case ModemHigh:
+		return "High"
+	default:
+		return "Keep"
+	}
+}
+
 // Settings are the connection parameters a user chooses before opening a
 // port. The zero value is not a valid connection; Validate reports why.
 type Settings struct {
@@ -78,6 +99,14 @@ type Settings struct {
 	Parity      Parity
 	StopBits    StopBits
 	FlowControl FlowControl
+	// InitialDTR and InitialRTS set the modem lines right after open. Keep
+	// leaves the driver's default (asserted on Windows, unchanged elsewhere),
+	// which may glitch some USB adapters on the open edge.
+	InitialDTR ModemLineInitial
+	InitialRTS ModemLineInitial
+	// AutoReconnect lets a session enter StateReconnecting after an unexpected
+	// read error and reopen the same physical port (matched by StableID).
+	AutoReconnect bool
 	// ReadTimeout bounds a single blocking Read, so a read loop can notice a
 	// close or a cancelled context. Zero means DefaultReadTimeout.
 	ReadTimeout time.Duration
@@ -122,8 +151,8 @@ func (s Settings) Validate() error {
 	case -1:
 		return nil // -1 asks the driver for its default rate.
 	default:
-		if s.BaudRate < 50 || s.BaudRate > 4000000 {
-			return fmt.Errorf("serial: baud rate %d is out of range 50..4000000", s.BaudRate)
+		if s.BaudRate < 50 || s.BaudRate > 12000000 {
+			return fmt.Errorf("serial: baud rate %d is out of range 50..12000000", s.BaudRate)
 		}
 	}
 	switch s.DataBits {
@@ -140,6 +169,16 @@ func (s Settings) Validate() error {
 	case FlowNone, FlowRTSCTS, FlowXonXoff:
 	default:
 		return fmt.Errorf("serial: unknown flow control %d", int(s.FlowControl))
+	}
+	switch s.InitialDTR {
+	case ModemKeep, ModemLow, ModemHigh:
+	default:
+		return fmt.Errorf("serial: unknown initial DTR level %d", int(s.InitialDTR))
+	}
+	switch s.InitialRTS {
+	case ModemKeep, ModemLow, ModemHigh:
+	default:
+		return fmt.Errorf("serial: unknown initial RTS level %d", int(s.InitialRTS))
 	}
 	return nil
 }
@@ -175,6 +214,11 @@ type PortInfo struct {
 	Product      string
 	// SerialNumber is the adapter's own serial, empty when not reported.
 	SerialNumber string
+	// StableID identifies the physical device across renumbering. On Linux it
+	// is the /dev/serial/by-id link when one exists, else the resolved
+	// /sys/class/tty/<name>/device path; other platforms leave it empty and
+	// callers fall back to Name.
+	StableID string
 }
 
 // Describe returns the label a port list shows: the USB description when

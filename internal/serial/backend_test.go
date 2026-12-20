@@ -46,6 +46,8 @@ type fakeDriverPort struct {
 	dtrErr   error
 	rtsErr   error
 
+	dtrCalls, rtsCalls int
+
 	closeErr error
 }
 
@@ -94,6 +96,7 @@ func (f *fakeDriverPort) SetDTR(on bool) error {
 		return f.dtrErr
 	}
 	f.dtr = on
+	f.dtrCalls++
 	return nil
 }
 
@@ -104,6 +107,7 @@ func (f *fakeDriverPort) SetRTS(on bool) error {
 		return f.rtsErr
 	}
 	f.rts = on
+	f.rtsCalls++
 	return nil
 }
 
@@ -406,7 +410,7 @@ func TestSortPortInfosHandlesRealisticPortNames(t *testing.T) {
 		{
 			name:  "linux usb adapters",
 			input: []string{"/dev/ttyUSB10", "/dev/ttyUSB2", "/dev/ttyACM0", "/dev/ttyS0"},
-			want:  []string{"/dev/ttyACM0", "/dev/ttyS0", "/dev/ttyUSB2", "/dev/ttyUSB10"},
+			want:  []string{"/dev/ttyACM0", "/dev/ttyUSB2", "/dev/ttyUSB10", "/dev/ttyS0"},
 		},
 		{
 			name:  "leading zeros are the same number",

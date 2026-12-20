@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"log"
+	"os"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -10,6 +12,11 @@ import (
 )
 
 func main() {
+	opts, err := app.ParseCLI(os.Args[1:], os.Stderr)
+	if err != nil {
+		log.Fatal(err)
+	}
+
 	backend := serial.NewAppBackend(nil)
 	var win *mygo.Window
 
@@ -20,6 +27,13 @@ func main() {
 			fn()
 		}
 	})
+
+	if err := model.ApplyCLI(opts); err != nil {
+		log.Fatal(err)
+	}
+
+	watchCtx, watchCancel := context.WithCancel(context.Background())
+	model.StartPortWatcher(watchCtx)
 
 	mygo.App.WhenReady(func() {
 		win = mygo.NewWindow(mygo.WindowOptions{
@@ -79,11 +93,30 @@ func main() {
 			})
 		}
 
+		model.TerminalExportDialog = func(kind string) (string, error) {
+			ext := "log"
+			title := "导出终端日志"
+			if kind == "hex" {
+				ext, title = "txt", "导出终端 HEX 转储"
+			}
+			return mygo.Dialog.Save(mygo.SaveDialogOptions{
+				Parent: win, Title: title, DefaultPath: "terminal." + ext,
+				Filters: []mygo.FileFilter{{Name: "终端日志", Extensions: []string{ext, "txt", "log"}}},
+			})
+		}
+
 		win.OnClosed(func() {
+			watchCancel()
 			if err := model.Shutdown(); err != nil {
 				log.Printf("shutdown: %v", err)
 			}
 		})
+
+		if opts.Connect {
+			if err := model.Open(); err != nil {
+				log.Printf("connect: %v", err)
+			}
+		}
 	})
 
 	if err := mygo.App.Run(); err != nil {
