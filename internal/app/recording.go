@@ -47,6 +47,10 @@ var freeBytes = recording.FreeBytes
 // long recording can fill the disk (20 channels at 1 kHz is ~640 MB/hour).
 const minFreeRecordingBytes = 256 << 20
 
+// recordingQueueSize buffers several seconds of telemetry (about 8 s at
+// 1 kHz) so a short disk stall does not overflow the in-memory queue.
+const recordingQueueSize = 8192
+
 type recordingRun struct {
 	queue           chan recording.Sample
 	path            string
@@ -63,10 +67,31 @@ type recordingRun struct {
 	sequence        *SequenceTracker
 	lastTimestamp   float64
 	hasTimestamp    bool
-	// seen marks channels already handled in the current packet without a
-	// per-sample map allocation; seenGen increments for each packet.
-	seen    []uint32
-	seenGen uint32
+	// pendingGap carries decoder loss to the next recorded sample, or becomes
+	// the truncation reason if the recording stops before another sample.
+	pendingGap string
+	// schemaMu guards schema, the latest channel list the writer may read
+	// while the UI thread extends the schema.
+	schemaMu sync.Mutex
+	schema   []recording.Channel
+}
+
+func (r *recordingRun) setSchema(channels []recording.Channel) {
+	r.schemaMu.Lock()
+	r.schema = append([]recording.Channel(nil), channels...)
+	r.schemaMu.Unlock()
+}
+
+func (r *recordingRun) schemaSnapshot() []recording.Channel {
+	r.schemaMu.Lock()
+	defer r.schemaMu.Unlock()
+	return append([]recording.Channel(nil), r.schema...)
+}
+
+func (r *recordingRun) currentMetadata() recording.Metadata {
+	meta := r.metadata
+	meta.Channels = r.schemaSnapshot()
+	return meta
 }
 
 type rawChunk struct {
@@ -158,7 +183,7 @@ func (m *Model) RecordingStart(path string) error {
 		return errors.New("无效的同步模式（FULL/NORMAL/OFF）")
 	}
 	opts := recording.Options{
-		QueueSize:     1024,
+		QueueSize:     recordingQueueSize,
 		MaxBytes:      m.recordingMaxBytes(),
 		BatchRows:     m.recordingBatchRows(),
 		BatchInterval: m.recordingBatchInterval(),
@@ -171,7 +196,9 @@ func (m *Model) RecordingStart(path string) error {
 	m.recording.currentPath = path
 	m.recording.failure = nil
 	if m.RecordingRaw {
-		r := &rawRun{path: path, queue: make(chan rawChunk, 1024), done: make(chan struct{}), options: opts, retention: retention}
+		rawOpts := opts
+		rawOpts.QueueSize = 1024
+		r := &rawRun{path: path, queue: make(chan rawChunk, 1024), done: make(chan struct{}), options: rawOpts, retention: retention}
 		m.recording.rawActive = r
 		m.rawRecording.Store(r)
 		m.recording.Message = "录制原始字节中"
@@ -182,7 +209,7 @@ func (m *Model) RecordingStart(path string) error {
 	device, _ := json.Marshal(struct {
 		Port string `json:"port"`
 	}{m.SelectedPort})
-	r := &recordingRun{path: path, done: make(chan struct{}), queue: make(chan recording.Sample, 1024), names: map[string]int{}, options: opts, retention: retention, metadata: recording.Metadata{TimeBase: "host receive time; batched packet times are estimated between reads when available", Settings: settings, Device: device}}
+	r := &recordingRun{path: path, done: make(chan struct{}), queue: make(chan recording.Sample, recordingQueueSize), names: map[string]int{}, options: opts, retention: retention, metadata: recording.Metadata{TimeBase: "host receive time; batched packet times are estimated between reads when available", Settings: settings, Device: device}}
 	if config := m.Decoder.metadata; config != nil && config.SequenceField != "" {
 		r.sequence, _ = NewSequenceTracker(config.SequenceBits)
 	}
@@ -273,37 +300,64 @@ func (m *Model) recordingReceive(pkt TelemetryPacket, at time.Time) {
 		}
 		for _, name := range pkt.Names {
 			if name == "" {
-				m.recordingFail(r, errors.New("empty channel name"))
-				return
+				continue
 			}
 			if _, ok := r.names[name]; ok {
-				m.recordingFail(r, errors.New("duplicate channel name"))
-				return
+				continue
 			}
 			r.names[name] = len(r.channels)
 			r.channels = append(r.channels, recording.Channel{Name: name})
 		}
+		if len(r.channels) == 0 {
+			m.recordingFail(r, errors.New("invalid channel schema"))
+			return
+		}
 		r.metadata.Channels = append([]recording.Channel(nil), r.channels...)
+		r.setSchema(r.channels)
 		go m.recordingWriter(r)
 		m.recording.Message = "录制中"
 	}
-	values := make([]*float64, len(r.channels))
-	backing := make([]float64, len(r.channels))
-	if len(r.seen) != len(r.channels) {
-		r.seen = make([]uint32, len(r.channels))
+	n := len(pkt.Names)
+	if len(pkt.Values) < n {
+		n = len(pkt.Values)
 	}
-	r.seenGen++
-	for i, name := range pkt.Names {
-		index, ok := r.names[name]
-		if !ok || index >= len(r.seen) || r.seen[index] == r.seenGen || i >= len(pkt.Values) {
-			m.recordingFail(r, fmt.Errorf("channel schema changed: %s", name))
+	grew := false
+	for i := 0; i < n; i++ {
+		name := pkt.Names[i]
+		if name == "" {
+			continue
+		}
+		if _, ok := r.names[name]; ok {
+			continue
+		}
+		if len(r.channels) >= recording.MaxChannels {
+			m.recordingFail(r, errors.New("too many recording channels"))
 			return
 		}
-		r.seen[index] = r.seenGen
+		r.names[name] = len(r.channels)
+		r.channels = append(r.channels, recording.Channel{Name: name})
+		grew = true
+	}
+	if grew {
+		r.setSchema(r.channels)
+	}
+	if len(pkt.Names) != len(pkt.Values) {
+		m.recordingDiscard(r, "channel/value count mismatch")
+	}
+	values := make([]*float64, len(r.channels))
+	backing := make([]float64, len(r.channels))
+	for i := 0; i < n; i++ {
+		name := pkt.Names[i]
+		if name == "" {
+			continue
+		}
+		index := r.names[name]
 		v := pkt.Values[i]
 		if !math.IsNaN(v) && !math.IsInf(v, 0) {
 			backing[index] = v
 			values[index] = &backing[index]
+		} else {
+			values[index] = nil
 		}
 	}
 	var device json.RawMessage
@@ -311,10 +365,17 @@ func (m *Model) recordingReceive(pkt TelemetryPacket, at time.Time) {
 		device, _ = json.Marshal(pkt.Metadata)
 	}
 	sample := recording.Sample{Time: at, Values: values, Device: device}
+	if r.pendingGap != "" {
+		sample.Gap = r.pendingGap
+		r.pendingGap = ""
+	}
 	config := m.Decoder.metadata
 	invalid := pkt.Metadata.Invalid || (config != nil && ((config.SequenceField != "" && !pkt.Metadata.HasSequence) || (config.TimestampField != "" && !pkt.Metadata.HasTimestamp))) || (pkt.Metadata.HasTimestamp && (math.IsNaN(pkt.Metadata.TimestampSeconds) || math.IsInf(pkt.Metadata.TimestampSeconds, 0)))
 	if invalid {
-		sample.Gap = "invalid or missing device metadata"
+		if sample.Gap != "" {
+			sample.Gap += "; "
+		}
+		sample.Gap += "invalid or missing device metadata"
 		r.hasTimestamp = false
 		if r.sequence != nil {
 			r.sequence.Reset()
@@ -323,7 +384,10 @@ func (m *Model) recordingReceive(pkt TelemetryPacket, at time.Time) {
 		if r.sequence != nil && pkt.Metadata.HasSequence {
 			event, err := r.sequence.Observe(pkt.Metadata.Sequence, false, false)
 			if err != nil || event.Discontinuity {
-				sample.Gap = fmt.Sprintf("device sequence discontinuity; missing=%d", event.Missing)
+				if sample.Gap != "" {
+					sample.Gap += "; "
+				}
+				sample.Gap += fmt.Sprintf("device sequence discontinuity; missing=%d", event.Missing)
 			}
 			if err != nil || event.Duplicate || event.OutOfOrder {
 				r.sequence.Reset()
@@ -345,6 +409,22 @@ func (m *Model) recordingReceive(pkt TelemetryPacket, at time.Time) {
 		m.recordingFail(r, recording.ErrOverflow)
 	}
 }
+
+// recordingDiscard notes that the decoder dropped data (an invalid line or a
+// buffer overflow) without failing the recording. The loss is attached as a
+// gap to the next sample, or becomes the truncation reason if the recording
+// stops first.
+func (m *Model) recordingDiscard(r *recordingRun, reason string) {
+	if r == nil || m.recording.active != r || reason == "" {
+		return
+	}
+	if r.pendingGap == "" {
+		r.pendingGap = reason
+	} else if !strings.Contains(r.pendingGap, reason) {
+		r.pendingGap += "; " + reason
+	}
+}
+
 func (m *Model) recordingFail(r *recordingRun, err error) {
 	if m.recording.active != r {
 		return
@@ -392,6 +472,13 @@ func (m *Model) RecordingStop() {
 		if partial > 0 {
 			m.Decoder.discardPartialLine()
 		}
+	}
+	if r.pendingGap != "" {
+		if r.truncatedReason != "" {
+			r.truncatedReason += "; "
+		}
+		r.truncatedReason += r.pendingGap
+		r.pendingGap = ""
 	}
 	m.recording.active = nil
 	m.Session.UnblockPause()
@@ -510,11 +597,13 @@ func (m *Model) exportRecordingFile(kind, src, dest string) error {
 }
 
 func (m *Model) recordingWriter(r *recordingRun) {
-	w, err := recording.StartWithOptions(r.path, r.metadata, r.options)
+	meta := r.currentMetadata()
+	w, err := recording.StartWithOptions(r.path, meta, r.options)
 	created := err == nil
 	segments := []string{r.path}
 	segment := 1
 	currentOpen := created
+	startedChannels := len(meta.Channels)
 	rotate := func() error {
 		if currentOpen {
 			if closeErr := w.Close(); closeErr != nil {
@@ -526,11 +615,13 @@ func (m *Model) recordingWriter(r *recordingRun) {
 		segment++
 		seg := segment
 		next := segmentPath(r.path, seg)
-		nw, startErr := recording.StartWithOptions(next, r.metadata, r.options)
+		meta := r.currentMetadata()
+		nw, startErr := recording.StartWithOptions(next, meta, r.options)
 		if startErr != nil {
 			return startErr
 		}
 		w, currentOpen = nw, true
+		startedChannels = len(meta.Channels)
 		segments = append(segments, next)
 		if r.retention > 0 && len(segments) > r.retention {
 			drop := segments[0]
@@ -563,6 +654,29 @@ func (m *Model) recordingWriter(r *recordingRun) {
 					}
 					atLimit = false
 					limitCh = w.LimitReached()
+				}
+				if len(s.Values) > startedChannels {
+					snapshot := r.schemaSnapshot()
+					if len(snapshot) < len(s.Values) || len(snapshot) <= startedChannels {
+						err = errors.New("channel schema snapshot is behind the sample")
+						reading = false
+						continue
+					}
+					if addErr := w.AddChannels(snapshot[startedChannels:]); addErr != nil {
+						if errors.Is(addErr, recording.ErrSizeLimit) {
+							if err = rotate(); err != nil {
+								reading = false
+								continue
+							}
+							limitCh = w.LimitReached()
+						} else {
+							err = addErr
+							reading = false
+							continue
+						}
+					} else {
+						startedChannels = len(snapshot)
+					}
 				}
 				if err = w.Append(s); err != nil {
 					if errors.Is(err, recording.ErrSizeLimit) {

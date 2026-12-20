@@ -1,6 +1,6 @@
 # 串口助手界面与行为验收
 
-范围是主界面中已经确认的界面与行为错位，覆盖终端、实时曲线、频谱、文件传输、配置、连接侧栏，以及回放结束后的操作。历史验收报告 [`acceptance-full.md`](acceptance-full.md) 的 138 个测试是 2026-10-19 对应版本的记录。当前源码（2026-12-20，录制改为 SQLite 直写、无 JSONL/DuckDB）包含 363 个顶层测试函数。
+范围是主界面中已经确认的界面与行为错位，覆盖终端、实时曲线、频谱、文件传输、配置、连接侧栏，以及回放结束后的操作。历史验收报告 [`acceptance-full.md`](acceptance-full.md) 的 138 个测试是 2026-10-19 对应版本的记录。当前源码（2026-12-20，录制改为 SQLite 直写、无 JSONL/DuckDB）包含 366 个顶层测试函数。
 
 ## 缺陷与代码债
 
@@ -13,7 +13,7 @@
 | 频谱坐标轴 | 频谱紧跟曲线之后。滚轮以指针为锚缩放频率轴，拖动平移，双击回全带宽；缩小/放大/全带宽按钮与“显示”输入框写同一个窗口。刻度按 Hz/kHz/MHz 标注，dB 上下限就是纵轴，时频图的拖动沿纵向频率轴。 | `TestSpectrumWheelZoomAnchorsDragPansAndDoubleClickResets`、`TestSpectrumAxisGesturesWriteDisplayFields`、`TestSpectrumFrequencyTicksUseUnits`、`TestSpectrumFrequencyRangeDrawsTypedAxis` |
 | 配置预设 | 原生选择器导入或保存 JSON。预设保留自定义波特率、分隔符、换行选项和已应用的曲线点数。非法选项校验失败时不修改现有设置。 | `TestConfigButtonsSaveAndImportJSON`、`TestInvalidConfigDoesNotChangeActiveSettings`、`TestModelConfigExportImport` |
 | 回放 | 回放完成或读取失败后提供“返回实时采集”。返回时恢复实时采样时间基准，遥测在完整行边界重新同步。 | `TestRecordingReplayAnalysisAndIsolation` 点击“返回实时采集”并核对恢复后的样本。 |
-| 录制导出、分卷/保留、大小上限与回放 | 录制面板提供“导出 CSV / 导出 Parquet / 导出原始字节 (.bin)”及原生保存对话框；不完整录制导出已提交部分；可选“文件大小上限 (MB)”达到后自动分卷（首卷为所选路径，后续 `stem-002.db`…），“保留卷数”只删除本次录制创建的旧卷；批量行数/间隔与同步模式（FULL/NORMAL/OFF）可调；遥测与原始回放都可按记录时间节奏回放（间隔超 2 秒按 2 秒），序号提示区分“块序号”与“样本序号”。 | `TestRecordingExportWritesCSVAndBin`、`TestExportTelemetryCSV`、`TestExportParquet`、`TestExportRawBin`、`TestRecordingRotatesSegmentsAndRetainsNewest`、`TestRawRecordingRotatesSegmentsAndRetainsNewest`、`TestRecordingSettingsConfigRoundTrip`、`TestRecordingStopsAtSizeLimit`、`TestRawRecordingStopsAtSizeLimit`、`TestRecorderStopsAtSizeLimit`、`TestRawRecorderStopsAtSizeLimit`、`TestRecorderLimitCompleteLeavesCleanSegment`、`TestTelemetryReplayPacingFollowsRecordedTimestamps`、`TestRawReplayPacingFollowsRecordedTimestamps`、`TestRawReplayPacingCanBeDisabledMidWait`、`TestRecordingReplayLabelsDistinguishChunksAndSamples`。 |
+| 录制导出、分卷/保留、大小上限与回放 | 录制面板提供“导出 CSV / 导出 Parquet / 导出原始字节 (.bin)”及原生保存对话框；不完整录制导出已提交部分；可选“文件大小上限 (MB)”达到后自动分卷（首卷为所选路径，后续 `stem-002.db`…），“保留卷数”只删除本次录制创建的旧卷；批量行数/间隔与同步模式（FULL/NORMAL/OFF）可调；通道动态增减会扩展 schema 而不失败，重复名取最后值、缺失通道为 NULL；解码丢弃行/溢出记为下一采样 gap（无后续采样则标记 truncated）；遥测与原始回放都可按记录时间节奏回放（间隔超 2 秒按 2 秒），序号提示区分“块序号”与“样本序号”。 | `TestRecordingExportWritesCSVAndBin`、`TestExportTelemetryCSV`、`TestExportParquet`、`TestExportRawBin`、`TestRecordingRotatesSegmentsAndRetainsNewest`、`TestRawRecordingRotatesSegmentsAndRetainsNewest`、`TestRecordingSettingsConfigRoundTrip`、`TestRecordingStopsAtSizeLimit`、`TestRawRecordingStopsAtSizeLimit`、`TestRecorderStopsAtSizeLimit`、`TestRawRecorderStopsAtSizeLimit`、`TestRecorderLimitCompleteLeavesCleanSegment`、`TestRecordingSchemaChangeExtendsChannels`、`TestRecorderAddChannelsExtendsSchema`、`TestRecorderAddChannelsValidates`、`TestRecordingDiscardedTelemetryBecomesGap`、`TestRecordingPendingDiscardMarksTruncatedAtStop`、`TestTelemetryReplayPacingFollowsRecordedTimestamps`、`TestRawReplayPacingFollowsRecordedTimestamps`、`TestRawReplayPacingCanBeDisabledMidWait`、`TestRecordingReplayLabelsDistinguishChunksAndSamples`。 |
 
 ## 架构使然差异
 

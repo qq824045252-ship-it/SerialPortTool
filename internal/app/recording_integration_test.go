@@ -71,16 +71,22 @@ func TestRecordingDecodedSamplesAndReplay(t *testing.T) {
 		t.Fatalf("%#v %s", got, m.RecordingMessage())
 	}
 }
-func TestRecordingSchemaChangeFails(t *testing.T) {
+func TestRecordingSchemaChangeExtendsChannels(t *testing.T) {
 	m, updates := recordingTestModel()
 	path := filepath.Join(t.TempDir(), "data.db")
 	if err := m.RecordingStart(path); err != nil {
 		t.Fatal(err)
 	}
-	m.recordingReceive(TelemetryPacket{Names: []string{"a"}, Values: []float64{1}}, time.Now())
-	m.recordingReceive(TelemetryPacket{Names: []string{"new"}, Values: []float64{2}}, time.Now())
+	// Channels appear, disappear and repeat across packets: the recording
+	// grows its schema instead of failing, keeps missing channels NULL and
+	// lets the last duplicate name in a packet win.
+	m.HandleRX([]byte("a:1\n"))
+	m.HandleRX([]byte("a:2,b:3\n"))
+	m.HandleRX([]byte("b:4\n"))
+	m.HandleRX([]byte("a:5,a:6\n"))
+	m.RecordingStop()
 	waitRecording(t, updates, func() bool { return m.recording.closing == nil })
-	if !strings.Contains(m.RecordingMessage(), "channel schema changed") {
+	if m.RecordingMessage() != "录制已保存" {
 		t.Fatal(m.RecordingMessage())
 	}
 	reader, err := recording.Open(path)
@@ -88,10 +94,33 @@ func TestRecordingSchemaChangeFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer reader.Close()
-	for err == nil {
-		_, err = reader.Next()
+	if len(reader.Metadata.Channels) != 2 || reader.Metadata.Channels[0].Name != "a" || reader.Metadata.Channels[1].Name != "b" {
+		t.Fatalf("channels: %+v", reader.Metadata.Channels)
 	}
-	if !errors.Is(err, recording.ErrIncomplete) || !strings.Contains(m.RecordingMessage(), path) {
-		t.Fatalf("incomplete recording: %v, %s", err, m.RecordingMessage())
+	want := [][2]float64{{1, math.NaN()}, {2, 3}, {math.NaN(), 4}, {6, math.NaN()}}
+	for i, w := range want {
+		s, err := reader.Next()
+		if err != nil {
+			t.Fatalf("sample %d: %v", i, err)
+		}
+		if len(s.Values) != 2 {
+			t.Fatalf("sample %d values: %+v", i, s.Values)
+		}
+		for ch, expected := range w {
+			v := s.Values[ch]
+			if math.IsNaN(expected) {
+				if v != nil {
+					t.Fatalf("sample %d channel %d = %v, want NULL", i, ch, *v)
+				}
+			} else if v == nil || *v != expected {
+				t.Fatalf("sample %d channel %d = %v, want %v", i, ch, v, expected)
+			}
+		}
+	}
+	if _, err := reader.Next(); !errors.Is(err, io.EOF) {
+		t.Fatalf("end: %v", err)
+	}
+	if reader.Truncated {
+		t.Fatalf("clean schema growth marked truncated: %q", reader.TruncationReason)
 	}
 }

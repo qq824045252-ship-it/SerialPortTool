@@ -5,7 +5,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -70,27 +69,31 @@ func TestRecordingSnapshotsPathAndReplayClearsSelection(t *testing.T) {
 	}
 }
 
-func TestShutdownPreservesFailedRecording(t *testing.T) {
+func TestShutdownFlushesSchemaGrowth(t *testing.T) {
 	m, _ := recordingTestModel()
-	path := filepath.Join(t.TempDir(), "incomplete")
+	path := filepath.Join(t.TempDir(), "growth")
 	if err := m.RecordingStart(path); err != nil {
 		t.Fatal(err)
 	}
 	m.recordingReceive(TelemetryPacket{Names: []string{"a"}, Values: []float64{1}}, time.Now())
-	m.recordingReceive(TelemetryPacket{Names: []string{"b"}, Values: []float64{2}}, time.Now())
-	err := m.Shutdown()
-	if err == nil || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "schema changed") {
-		t.Fatalf("shutdown error: %v", err)
+	m.recordingReceive(TelemetryPacket{Names: []string{"a", "b"}, Values: []float64{2, 3}}, time.Now())
+	if err := m.Shutdown(); err != nil {
+		t.Fatalf("shutdown: %v", err)
 	}
 	r, err := recording.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer r.Close()
-	for err == nil {
-		_, err = r.Next()
+	if len(r.Metadata.Channels) != 2 {
+		t.Fatalf("channels: %+v", r.Metadata.Channels)
 	}
-	if !errors.Is(err, recording.ErrIncomplete) || errors.Is(err, io.EOF) {
-		t.Fatalf("expected incomplete: %v", err)
+	for i := 0; i < 2; i++ {
+		if _, err := r.Next(); err != nil {
+			t.Fatalf("sample %d: %v", i, err)
+		}
+	}
+	if _, err := r.Next(); !errors.Is(err, io.EOF) {
+		t.Fatalf("end: %v", err)
 	}
 }

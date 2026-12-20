@@ -121,6 +121,11 @@ which compiles SQLite to Go assembly and builds with `CGO_ENABLED=0`.
 - Raw-byte mode (`录制原始字节`) stores exact read chunks in `raw_chunks`
   (receive time, gap flag, bytes) and replays them into the terminal and
   decoder; pause/seek/select use chunk indexes.
+- Channels may appear, disappear or repeat after the first packet: new names
+  extend the SQLite schema (earlier rows read NULL for them), missing channels
+  are NULL, and duplicate names in one packet keep the last value. Decoder
+  discards (invalid line or overflow) become a `gap` on the next sample (or a
+  `truncated` tail if none arrives) instead of failing the recording.
 - Both telemetry and raw replay can follow the recorded timestamps
   (`按记录时间回放`; intervals over 2 s are capped at 2 s). Pause, seek,
   selection, turning pacing off or stopping replay interrupts the wait
@@ -158,7 +163,7 @@ which compiles SQLite to Go assembly and builds with `CGO_ENABLED=0`.
 | Native UI Chart (`uikit.Chart`) — 20-channel GPU polyline, MinMax downsampling, channel toggles | done |
 | Native UI Spectrum (`uikit.SpectrumPlot`) — FFT 4–2048, windows, averaging/peak hold, dB/linear, labeled Hz/kHz/MHz axis with wheel zoom, drag pan and double-click reset, spectrogram, selection analysis, CSV export | done |
 | Telemetry decoder (`app.TelemetryDecoder`) — CSV numbers, key:value, JSON format parsing | done |
-| Recording / replay — SQLite database (WAL, FULL/NORMAL/OFF, configurable batch rows/ms), decoded telemetry or raw byte chunks, pause/seek/selection, return to live, CSV / Parquet / raw `.bin` export, size-cap rotation and retention, recorded-time pacing for telemetry and raw replay | done |
+| Recording / replay — SQLite database (WAL, FULL/NORMAL/OFF, configurable batch rows/ms), dynamic channel growth, gap-marked decoder loss, decoded telemetry or raw byte chunks, pause/seek/selection, return to live, CSV / Parquet / raw `.bin` export, size-cap rotation and retention, recorded-time pacing for telemetry and raw replay | done |
 | App Shell & Layout (`app.Model`, `view.go`) — header, sidebar, 5 tabs (Terminal, Chart, Spectrum, File, Config); the spectrum follows the chart so both instrument views read as one group | done |
 | Headless UI testing with `ui.NewTester` | done |
 | Standalone Windows AMD64 build + NSIS installer packaging | done |

@@ -2,7 +2,6 @@ package app
 
 import (
 	"bytes"
-	"errors"
 	"strconv"
 	"time"
 
@@ -43,7 +42,7 @@ func (m *Model) handleRXAt(data []byte, received time.Time) {
 func (m *Model) decodeAndPlot(data []byte, received time.Time) {
 	packets, discarded := m.Decoder.feedChecked(string(data))
 	if discarded && m.recording.active != nil {
-		m.recordingFail(m.recording.active, errors.New("telemetry line discarded or decoder buffer overflow"))
+		m.recordingDiscard(m.recording.active, "telemetry line discarded or decoder buffer overflow")
 	}
 	// One read can carry many telemetry lines. Giving them all the same
 	// timestamp makes a burst look like a single instant: the instruments stack the

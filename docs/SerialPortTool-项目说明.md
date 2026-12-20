@@ -25,7 +25,7 @@
 | 频谱 | FFT 4–2048（2 的幂）、重叠率、矩形/Hann/Blackman-Harris/Flat-top 窗；峰值/RMS/PSD/ASD；平均与峰值保持；线性/dB、频率上下限；带单位的 Hz/kHz/MHz 刻度；滚轮以指针为锚缩放、拖动平移、双击回全带宽；缩小/放大/全带宽按钮；时频图；两点选区、峰值插值、谐波；CSV 导出 | `internal/app/spectrum_*.go`，`internal/uikit/spectrum.go` |
 | 文件传输 | 按分包大小与包间隔发送文件；进度按实际写入字节更新；可取消；读写失败与短写有反馈 | `internal/app/file_send.go` |
 | 配置 | JSON 导入/导出（原生文件对话框），保存串口、终端、发送、曲线点数与遥测解析预设；导入前校验 | `internal/app/config_actions.go`，`view.go:893` |
-| 录制/回放 | v2 NDJSON 录制（版本头 + 样本 + 结束记录，CRC-32 覆盖头与样本）；有界队列，溢出报错而不是静默丢样；回放支持暂停、按样本序号跳转、选区分析、返回实时采集 | `internal/recording/recording.go`，`internal/app/recording.go`、`recording_view.go` |
+| 录制/回放 | SQLite 直写录制（WAL、批量提交、分卷/保留、CSV/Parquet/.bin 导出）；原始字节块；通道动态增减会扩展 schema（重复名取最后值、缺失为 NULL），解码丢弃行/溢出记为下一采样 gap（无后续采样则 truncated）；回放支持暂停、按样本/块序号跳转、选区分析、返回实时采集、按记录时间回放 | `internal/recording/recording.go`，`internal/app/recording.go`、`recording_view.go` |
 
 录制入口在实时曲线设置侧栏的「记录」分组（`view.go` 调用 `RecordingControls`）。
 
@@ -106,7 +106,7 @@ internal/recording             v2 录制格式与回放读取
 | 单元测试 | `go test -count=1 ./...` | 4 个有测试的包全 `ok`（app / recording / serial / uikit；perf 仅 `-tags perf`） |
 | 竞态 | `go test -race -count=1 ./...` | 全部 `ok`（Linux + GCC 16.2.1） |
 | 无 cgo | `CGO_ENABLED=0 go test -count=1 ./...` | 全部 `ok` |
-| 测试规模 | `grep '^func Test'` | 363 个顶层测试函数：app 154、serial 108、uikit 62、recording 28、perf 11 |
+| 测试规模 | `grep '^func Test'` | 366 个顶层测试函数：app 155、serial 108、uikit 62、recording 30、perf 11 |
 
 交付状态：
 
@@ -139,12 +139,12 @@ internal/recording             v2 录制格式与回放读取
 |---|---|---|
 | `DESIGN.md` | 已删除（2026-12-20）。原内容是一套 Claude 官网设计系统分析（奶油底、珊瑚色、Copernicus 字体等 token） | 与本工具的功能、架构无关，代码也没有引用这些 token；界面颜色来自 Onevra 主题（`theme.Apply`） |
 | `AGENT-BRIEF.md` | 已在 2026-12-20 顶部补充 SQLite 录制、分卷/保留、Parquet、回放节奏与单行上限说明；S0–S7 仍作为历史计划保留 | 当前实现见顶部更新与 `docs/recording-integration.md` |
-| `docs/acceptance-full.md` | 138 个测试函数 | 当前 363 个；`docs/ui-logic-verification.md` 已把数字更正为 363 |
+| `docs/acceptance-full.md` | 138 个测试函数 | 当前 366 个；`docs/ui-logic-verification.md` 已把数字更正为 366 |
 | `internal/serial/port.go` 注释 | 「a backend applies these itself; see the flowcontrol package」 | 仓库里没有 `flowcontrol` 包；实际实现是 `backend.go` 的 `unavailableFlowControl`，只支持 `FlowNone` |
 | `docs/bug-report-2026-11-10*.md` | 列了 16 项问题（15 项功能缺陷 + 1 项测试函数数量过期），如发送失败不可见、配置不落盘、自定义分隔符被覆盖 | 发送、配置、分隔符、文件进度这几项在工作树已有修复与回归测试（`TestTerminalSendShowsRejectedHex`、`TestConfigButtonsSaveAndImportJSON`、`TestChartCustomDelimiterDecodesLiveSamples`、`TestFileTransferShowsWriteFailureAndProgress`）；报告本身未标注「已修复」，容易误读为现状 |
 | `README.md` 验证段 | 「`go test -race` clean」 | 2026-12-20 在 Linux + GCC 16.2.1 上实跑 `go test -race -count=1 ./...` 通过；此前缺 GCC 的结论已过期 |
 
-`docs/ui-logic-verification.md` 是与当前源码最贴合的一份文档：它记录的测试函数数量、界面修复项和「返回实时采集」行为都与代码一致（测试数已在 2026-12-20 复跑后更正为 363）。
+`docs/ui-logic-verification.md` 是与当前源码最贴合的一份文档：它记录的测试函数数量、界面修复项和「返回实时采集」行为都与代码一致（测试数已在 2026-12-20 复跑后更正为 366）。
 
 ## 九、想继续往下做，先看这几处
 

@@ -7,7 +7,7 @@
 > current-session retention, and both telemetry and raw replay can follow the
 > recorded timestamps (2 s cap). The terminal bounds a single newline-free line
 > at 2048 runes by default (configurable in the UI/config; MyGo caret layout is
-> quadratic in line length). Current tree has 363 top-level tests; see
+> quadratic in line length). Current tree has 366 top-level tests; see
 > `README.md` and `docs/recording-integration.md`. The S0–S7 plan below is
 > historical.
 

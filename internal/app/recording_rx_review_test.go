@@ -10,8 +10,11 @@ import (
 	"github.com/servi/SerialPortTool/internal/recording"
 )
 
-func TestRecordingDiscardedTelemetryIsIncomplete(t *testing.T) {
-	for _, tc := range []struct{ name, bad string }{{"invalid", "not telemetry\n"}, {"overflow", strings.Repeat("x", 32769)}} {
+func TestRecordingDiscardedTelemetryBecomesGap(t *testing.T) {
+	for _, tc := range []struct{ name, bad, flush string }{
+		{"invalid", "not telemetry\n", ""},
+		{"overflow", strings.Repeat("x", 32769), "\n"},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m, updates := recordingTestModel()
 			path := filepath.Join(t.TempDir(), "capture")
@@ -20,8 +23,16 @@ func TestRecordingDiscardedTelemetryIsIncomplete(t *testing.T) {
 			}
 			m.HandleRX([]byte("1\n"))
 			m.HandleRX([]byte(tc.bad))
+			if tc.flush != "" {
+				m.HandleRX([]byte(tc.flush))
+			}
+			if m.recording.active == nil {
+				t.Fatal("discarded telemetry failed the recording")
+			}
+			m.HandleRX([]byte("2\n"))
+			m.RecordingStop()
 			waitRecording(t, updates, func() bool { return m.recording.closing == nil })
-			if !strings.Contains(m.RecordingMessage(), "discarded") {
+			if m.RecordingMessage() != "录制已保存" {
 				t.Fatal(m.RecordingMessage())
 			}
 			r, err := recording.Open(path)
@@ -29,13 +40,47 @@ func TestRecordingDiscardedTelemetryIsIncomplete(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer r.Close()
-			for err == nil {
-				_, err = r.Next()
+			first, err := r.Next()
+			if err != nil || first.Gap != "" {
+				t.Fatalf("first: %+v %v", first, err)
 			}
-			if !errors.Is(err, recording.ErrIncomplete) || errors.Is(err, io.EOF) {
-				t.Fatalf("expected incomplete: %v", err)
+			second, err := r.Next()
+			if err != nil || !strings.Contains(second.Gap, "discarded") {
+				t.Fatalf("second: %+v %v", second, err)
+			}
+			if _, err := r.Next(); !errors.Is(err, io.EOF) {
+				t.Fatalf("end: %v", err)
+			}
+			if r.Truncated {
+				t.Fatalf("gap consumed by a sample but marked truncated: %q", r.TruncationReason)
 			}
 		})
+	}
+}
+
+func TestRecordingPendingDiscardMarksTruncatedAtStop(t *testing.T) {
+	m, updates := recordingTestModel()
+	path := filepath.Join(t.TempDir(), "capture")
+	if err := m.RecordingStart(path); err != nil {
+		t.Fatal(err)
+	}
+	m.HandleRX([]byte("1\n"))
+	m.HandleRX([]byte("not telemetry\n"))
+	m.RecordingStop()
+	waitRecording(t, updates, func() bool { return m.recording.closing == nil })
+	r, err := recording.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if !r.Truncated || !strings.Contains(r.TruncationReason, "discarded") {
+		t.Fatalf("truncated=%v reason=%q", r.Truncated, r.TruncationReason)
+	}
+	if _, err := r.Next(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Next(); !errors.Is(err, io.EOF) {
+		t.Fatalf("end: %v", err)
 	}
 }
 

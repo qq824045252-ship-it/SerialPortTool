@@ -53,7 +53,20 @@ PRAGMA user_version = 2;
 - `Start` / `StartWithOptions` create the file exclusively (`O_EXCL`), open it
   in WAL mode, write the session and channel metadata, and start one writer
   goroutine. `Append` copies the sample and enqueues it without blocking on
-  disk; a full queue is a fatal `ErrOverflow` (never a silent drop).
+  disk; a full queue is a fatal `ErrOverflow` (never a silent drop). The app
+  queues 8192 samples and gives the recorder the same `QueueSize` (about 8 s at
+  1 kHz); raw capture keeps a 1024-chunk queue.
+- The schema starts from the first decoded packet and can grow later. When a
+  packet names a channel that has not been seen, the app calls
+  `Recorder.AddChannels`; the writer commits pending rows, runs
+  `ALTER TABLE samples ADD COLUMN chN REAL`, inserts the new `channels` rows and
+  updates `sessions.channel_count` in one transaction. Earlier rows read back
+  with NULL for the new channels. Duplicate names in one packet keep the last
+  value, and missing channels are NULL; neither fails the recording.
+- Decoder discards (an invalid nonempty line or a buffer overflow over 32 KiB)
+  do not fail the recording. The loss is attached as a `gap` to the next
+  sample; if the recording stops before another sample arrives it becomes the
+  session's `truncation_reason` and the session closes as `truncated`.
 - `Options{QueueSize, MaxBytes, BatchRows, BatchInterval, Synchronous,
   LimitBehavior}` configures a recorder. Zero batch values use the defaults
   **100 rows or 100 ms, whichever comes first**; `Synchronous` accepts `FULL`
@@ -83,6 +96,11 @@ PRAGMA user_version = 2;
   reports the write failure while committed rows stay readable.
   `TestWALStaysBoundedAndCheckpointsOnClose` verifies SQLite's auto-checkpoint
   bounds the WAL while recording and `Close` checkpoints/truncates it.
+- Schema-growth and lenient-recording regressions:
+  `TestRecordingSchemaChangeExtendsChannels`,
+  `TestRecorderAddChannelsExtendsSchema`, `TestRecorderAddChannelsValidates`,
+  `TestRecordingDiscardedTelemetryBecomesGap`,
+  `TestRecordingPendingDiscardMarksTruncatedAtStop`.
 
 ## Segments, rotation and retention (app layer)
 

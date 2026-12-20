@@ -35,7 +35,10 @@ const (
 )
 
 const (
-	maxChannels = 1024
+	// MaxChannels is the largest number of telemetry channels a recording can
+	// hold, including channels discovered after the first sample.
+	MaxChannels = 1024
+	maxChannels = MaxChannels
 
 	// defaultBatchRows and defaultBatchInterval bound how many samples are left
 	// uncommitted before a commit. At 1 kHz the 100 ms timer wins and a crash
@@ -108,13 +111,21 @@ type queuedSample struct {
 	device []byte
 }
 
+// queuedItem is one entry in the writer queue: either a sample or a schema
+// extension. Both share one queue so a schema change is applied before the
+// samples that reference the new channels.
+type queuedItem struct {
+	sample   queuedSample
+	channels []Channel // non-nil means append these channels to the schema
+}
+
 // Recorder writes on a worker. Append never blocks on disk; queue overflow is
 // fatal and leaves a recognizable incomplete database. Close waits for the
 // writer, commits the last batch, checkpoints the WAL and reports every
 // asynchronous write error.
 type Recorder struct {
 	mu               sync.Mutex
-	queue            chan queuedSample
+	queue            chan queuedItem
 	done             chan struct{}
 	err              error
 	abortErr         error
@@ -290,7 +301,7 @@ func StartWithOptions(path string, meta Metadata, opts Options) (*Recorder, erro
 		return nil, err
 	}
 	r := &Recorder{
-		queue:         make(chan queuedSample, opts.QueueSize),
+		queue:         make(chan queuedItem, opts.QueueSize),
 		done:          make(chan struct{}),
 		path:          path,
 		maxBytes:      opts.MaxBytes,
@@ -299,7 +310,7 @@ func StartWithOptions(path string, meta Metadata, opts Options) (*Recorder, erro
 		limitBehavior: opts.LimitBehavior,
 		limit:         make(chan struct{}),
 	}
-	go r.write(db, len(meta.Channels))
+	go r.write(db, meta.Channels)
 	return r, nil
 }
 
@@ -365,6 +376,44 @@ func (r *Recorder) Append(s Sample) error {
 	}
 	item := queuedSample{time: s.Time, values: values, gap: s.Gap, device: device}
 
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.err != nil {
+		return r.err
+	}
+	if r.closed {
+		return errors.New("recording closed")
+	}
+	if r.limitReached.Load() {
+		return ErrSizeLimit
+	}
+	select {
+	case r.queue <- queuedItem{sample: item}:
+		return nil
+	default:
+		r.err = ErrOverflow
+		close(r.queue)
+		r.closed = true
+		return r.err
+	}
+}
+
+// AddChannels extends the recording schema with channels discovered after the
+// first sample. It queues the change ahead of later samples; existing rows read
+// back with NULL for the new channels. It never blocks on disk.
+func (r *Recorder) AddChannels(channels []Channel) error {
+	if len(channels) == 0 {
+		return nil
+	}
+	if len(channels) > maxChannels {
+		return errors.New("invalid channel schema")
+	}
+	for _, channel := range channels {
+		if channel.Name == "" || strings.ContainsRune(channel.Name, 0) || strings.ContainsRune(channel.Unit, 0) {
+			return errors.New("invalid channel schema")
+		}
+	}
+	item := queuedItem{channels: append([]Channel(nil), channels...)}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.err != nil {
@@ -452,12 +501,17 @@ func (r *Recorder) Close() error {
 	return r.err
 }
 
-func (r *Recorder) write(db *sql.DB, channels int) {
+func (r *Recorder) write(db *sql.DB, channels []Channel) {
 	defer close(r.done)
 	defer func() { _ = db.Close() }()
 	batchRows, batchInterval := r.batchRows, r.batchInterval
 
-	insertSQL := insertStatement(channels)
+	channelList := append([]Channel(nil), channels...)
+	channelNames := make(map[string]bool, len(channelList))
+	for _, ch := range channelList {
+		channelNames[ch.Name] = true
+	}
+	insertSQL := insertStatement(len(channelList))
 	var tx *sql.Tx
 	var stmt *sql.Stmt
 	var pending, committed int64
@@ -509,6 +563,55 @@ func (r *Recorder) write(db *sql.DB, channels int) {
 		return err
 	}
 
+	addChannels := func(newChannels []Channel) error {
+		if len(channelList)+len(newChannels) > maxChannels {
+			return errors.New("invalid channel schema: too many channels")
+		}
+		added := make(map[string]bool, len(newChannels))
+		for _, ch := range newChannels {
+			if ch.Name == "" || strings.ContainsRune(ch.Name, 0) || strings.ContainsRune(ch.Unit, 0) {
+				return errors.New("invalid channel schema")
+			}
+			if channelNames[ch.Name] || added[ch.Name] {
+				return errors.New("invalid channel schema: duplicate channel " + ch.Name)
+			}
+			added[ch.Name] = true
+		}
+		if tx != nil {
+			if err := commit(); err != nil {
+				return err
+			}
+		}
+		base := len(channelList)
+		t, err := db.Begin()
+		if err != nil {
+			return err
+		}
+		for i, ch := range newChannels {
+			if _, err := t.Exec(fmt.Sprintf("ALTER TABLE samples ADD COLUMN ch%d REAL", base+i+1)); err != nil {
+				_ = t.Rollback()
+				return err
+			}
+			if _, err := t.Exec(`INSERT INTO channels (channel_index, name, unit) VALUES (?, ?, ?)`, base+i, ch.Name, ch.Unit); err != nil {
+				_ = t.Rollback()
+				return err
+			}
+		}
+		if _, err := t.Exec(`UPDATE sessions SET channel_count = ? WHERE session_id = 1`, base+len(newChannels)); err != nil {
+			_ = t.Rollback()
+			return err
+		}
+		if err := t.Commit(); err != nil {
+			return err
+		}
+		for _, ch := range newChannels {
+			channelNames[ch.Name] = true
+		}
+		channelList = append(channelList, newChannels...)
+		insertSQL = insertStatement(len(channelList))
+		return nil
+	}
+
 	ticker := time.NewTicker(batchInterval)
 	defer ticker.Stop()
 
@@ -522,6 +625,13 @@ loop:
 			if failErr != nil || r.limitReached.Load() {
 				continue
 			}
+			if item.channels != nil {
+				if err := addChannels(item.channels); err != nil {
+					failErr = err
+					r.fail(err)
+				}
+				continue
+			}
 			if tx == nil {
 				if err := begin(); err != nil {
 					failErr = err
@@ -529,7 +639,7 @@ loop:
 					continue
 				}
 			}
-			if _, err := stmt.Exec(insertArgs(index, item, channels)...); err != nil {
+			if _, err := stmt.Exec(insertArgs(index, item.sample, len(channelList))...); err != nil {
 				failErr = err
 				r.fail(err)
 				rollback()
@@ -586,8 +696,8 @@ loop:
 	if truncated {
 		truncatedArg = 1
 	}
-	if _, err := db.Exec(`UPDATE sessions SET finished_at = ?, sample_count = ?, status = ?, truncated = ?, truncation_reason = ? WHERE session_id = 1`,
-		time.Now().UTC().UnixNano(), committed, status, truncatedArg, reasonArg); err != nil {
+	if _, err := db.Exec(`UPDATE sessions SET finished_at = ?, sample_count = ?, channel_count = ?, status = ?, truncated = ?, truncation_reason = ? WHERE session_id = 1`,
+		time.Now().UTC().UnixNano(), committed, len(channelList), status, truncatedArg, reasonArg); err != nil {
 		r.fail(err)
 	}
 	if _, err := db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {

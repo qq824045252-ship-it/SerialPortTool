@@ -140,6 +140,104 @@ func TestRoundTripReplayAndSelection(t *testing.T) {
 	}
 }
 
+func TestRecorderAddChannelsExtendsSchema(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "growth.db")
+	w, err := Start(path, Metadata{Channels: []Channel{{Name: "a"}}, TimeBase: "host"}, 16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Unix(100, 0)
+	one := 1.0
+	if err := w.Append(Sample{Time: at, Values: []*float64{&one}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.AddChannels([]Channel{{Name: "b", Unit: "V"}}); err != nil {
+		t.Fatal(err)
+	}
+	two, three := 2.0, 3.0
+	if err := w.Append(Sample{Time: at.Add(time.Second), Values: []*float64{&two, &three}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.AddChannels([]Channel{{Name: "c"}}); err != nil {
+		t.Fatal(err)
+	}
+	four := 4.0
+	if err := w.Append(Sample{Time: at.Add(2 * time.Second), Values: []*float64{&four, nil, nil}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	r, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	wantChannels := []Channel{{Name: "a"}, {Name: "b", Unit: "V"}, {Name: "c"}}
+	if len(r.Metadata.Channels) != len(wantChannels) {
+		t.Fatalf("channels: %+v", r.Metadata.Channels)
+	}
+	for i, want := range wantChannels {
+		if r.Metadata.Channels[i] != want {
+			t.Fatalf("channel %d = %+v, want %+v", i, r.Metadata.Channels[i], want)
+		}
+	}
+	want := [][]*float64{
+		{&one, nil, nil},
+		{&two, &three, nil},
+		{&four, nil, nil},
+	}
+	for i, row := range want {
+		s, err := r.Next()
+		if err != nil {
+			t.Fatalf("sample %d: %v", i, err)
+		}
+		if len(s.Values) != len(row) {
+			t.Fatalf("sample %d values: %+v", i, s.Values)
+		}
+		for ch, expected := range row {
+			got := s.Values[ch]
+			if expected == nil {
+				if got != nil {
+					t.Fatalf("sample %d channel %d = %v, want nil", i, ch, *got)
+				}
+			} else if got == nil || *got != *expected {
+				t.Fatalf("sample %d channel %d = %v, want %v", i, ch, got, *expected)
+			}
+		}
+	}
+	if _, err := r.Next(); !errors.Is(err, io.EOF) {
+		t.Fatalf("end: %v", err)
+	}
+	if r.Truncated {
+		t.Fatalf("unexpected truncation: %q", r.TruncationReason)
+	}
+}
+
+func TestRecorderAddChannelsValidates(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "bad-schema.db")
+	w, err := Start(path, Metadata{Channels: []Channel{{Name: "a"}}, TimeBase: "host"}, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.AddChannels([]Channel{{Name: ""}}); err == nil {
+		t.Fatal("empty channel accepted")
+	}
+	tooMany := make([]Channel, MaxChannels+1)
+	for i := range tooMany {
+		tooMany[i].Name = "x"
+	}
+	if err := w.AddChannels(tooMany); err == nil {
+		t.Fatal("too many channels accepted")
+	}
+	if err := w.AddChannels([]Channel{{Name: "a"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err == nil || !strings.Contains(err.Error(), "duplicate channel") {
+		t.Fatalf("duplicate channel error: %v", err)
+	}
+}
+
 func TestRoundTripTruncatedRecording(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "capture.db")
 	w, err := Start(p, Metadata{Channels: []Channel{{Name: "x"}}, TimeBase: "host"}, 1)
