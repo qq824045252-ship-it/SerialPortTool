@@ -8,11 +8,44 @@ import (
 	"github.com/servi/SerialPortTool/internal/serial"
 )
 
+func queuedModel(mb serial.Backend) (*Model, chan func()) {
+	updates := make(chan func(), 256)
+	return New(mb, func(fn func()) { updates <- fn }), updates
+}
+
+// drainUpdates runs every pending UI update on the test goroutine, which is
+// the thread that builds the view; the synchronous updater used elsewhere in
+// these tests runs the callback on the session goroutine instead and races
+// with Frame.
+func drainUpdates(updates chan func()) {
+	for {
+		select {
+		case fn := <-updates:
+			fn()
+		default:
+			return
+		}
+	}
+}
+
+func waitForState(t *testing.T, m *Model, updates chan func(), want serial.State) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		drainUpdates(updates)
+		if m.CurrentState() == want {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatalf("state = %v, want %v", m.CurrentState(), want)
+}
+
 func TestAppViewHeadlessRender(t *testing.T) {
 	mb := serial.NewMockBackend(
 		serial.PortInfo{Name: "COM1", Description: "Test Port 1"},
 	)
-	m := New(mb, func(fn func()) { fn() })
+	m, updates := queuedModel(mb)
 
 	tt := ui.NewTester(func(c *ui.Context) {
 		m.View(c)
@@ -50,10 +83,7 @@ func TestAppViewHeadlessRender(t *testing.T) {
 	}
 
 	// Advance time to allow open goroutine to complete
-	deadline := time.Now().Add(500 * time.Millisecond)
-	for time.Now().Before(deadline) && m.CurrentState() != serial.StateConnected {
-		time.Sleep(5 * time.Millisecond)
-	}
+	waitForState(t, m, updates, serial.StateConnected)
 
 	tt.Frame()
 
@@ -91,6 +121,7 @@ func TestAppViewHeadlessRender(t *testing.T) {
 
 	// Close connection
 	_ = m.Close()
+	waitForState(t, m, updates, serial.StateDisconnected)
 	tt.Frame()
 }
 
@@ -98,7 +129,7 @@ func TestAppViewInteractions(t *testing.T) {
 	mb := serial.NewMockBackend(
 		serial.PortInfo{Name: "COM1", Description: "Test Port 1"},
 	)
-	m := New(mb, func(fn func()) { fn() })
+	m, updates := queuedModel(mb)
 
 	tt := ui.NewTester(func(c *ui.Context) {
 		m.View(c)
@@ -109,12 +140,7 @@ func TestAppViewInteractions(t *testing.T) {
 		t.Fatalf("click '打开串口 (Open)': %v", err)
 	}
 	tt.Frame()
-
-	deadline := time.Now().Add(500 * time.Millisecond)
-	for time.Now().Before(deadline) && m.CurrentState() != serial.StateConnected {
-		time.Sleep(5 * time.Millisecond)
-	}
-
+	waitForState(t, m, updates, serial.StateConnected)
 	tt.Frame()
 	if !tt.HasText("已连接") {
 		t.Errorf("expected '已连接' after clicking Open, texts=%v", tt.Texts())
@@ -178,6 +204,7 @@ func TestAppViewInteractions(t *testing.T) {
 	if err := tt.Click("断开连接 (Close)"); err != nil {
 		t.Fatalf("click '断开连接 (Close)': %v", err)
 	}
+	waitForState(t, m, updates, serial.StateDisconnected)
 	tt.Frame()
 	if m.CurrentState() != serial.StateDisconnected {
 		t.Errorf("expected StateDisconnected after clicking Close, got %v", m.CurrentState())

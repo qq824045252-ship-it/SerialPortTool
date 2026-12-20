@@ -1,6 +1,6 @@
 # 串口助手界面与行为验收
 
-范围是主界面中已经确认的界面与行为错位，覆盖终端、实时曲线、频谱、文件传输、配置、连接侧栏，以及回放结束后的操作。历史验收报告 [`acceptance-full.md`](acceptance-full.md) 的 138 个测试是 2026-10-19 对应版本的记录。当前源码（2026-12-14，移除示波器、频谱前移并加坐标轴缩放后）包含 350 个顶层测试函数。
+范围是主界面中已经确认的界面与行为错位，覆盖终端、实时曲线、频谱、文件传输、配置、连接侧栏，以及回放结束后的操作。历史验收报告 [`acceptance-full.md`](acceptance-full.md) 的 138 个测试是 2026-10-19 对应版本的记录。当前源码（2026-12-20，录制改为 SQLite 直写、无 JSONL/DuckDB）包含 363 个顶层测试函数。
 
 ## 缺陷与代码债
 
@@ -13,10 +13,12 @@
 | 频谱坐标轴 | 频谱紧跟曲线之后。滚轮以指针为锚缩放频率轴，拖动平移，双击回全带宽；缩小/放大/全带宽按钮与“显示”输入框写同一个窗口。刻度按 Hz/kHz/MHz 标注，dB 上下限就是纵轴，时频图的拖动沿纵向频率轴。 | `TestSpectrumWheelZoomAnchorsDragPansAndDoubleClickResets`、`TestSpectrumAxisGesturesWriteDisplayFields`、`TestSpectrumFrequencyTicksUseUnits`、`TestSpectrumFrequencyRangeDrawsTypedAxis` |
 | 配置预设 | 原生选择器导入或保存 JSON。预设保留自定义波特率、分隔符、换行选项和已应用的曲线点数。非法选项校验失败时不修改现有设置。 | `TestConfigButtonsSaveAndImportJSON`、`TestInvalidConfigDoesNotChangeActiveSettings`、`TestModelConfigExportImport` |
 | 回放 | 回放完成或读取失败后提供“返回实时采集”。返回时恢复实时采样时间基准，遥测在完整行边界重新同步。 | `TestRecordingReplayAnalysisAndIsolation` 点击“返回实时采集”并核对恢复后的样本。 |
+| 录制导出、分卷/保留、大小上限与回放 | 录制面板提供“导出 CSV / 导出 Parquet / 导出原始字节 (.bin)”及原生保存对话框；不完整录制导出已提交部分；可选“文件大小上限 (MB)”达到后自动分卷（首卷为所选路径，后续 `stem-002.db`…），“保留卷数”只删除本次录制创建的旧卷；批量行数/间隔与同步模式（FULL/NORMAL/OFF）可调；遥测与原始回放都可按记录时间节奏回放（间隔超 2 秒按 2 秒），序号提示区分“块序号”与“样本序号”。 | `TestRecordingExportWritesCSVAndBin`、`TestExportTelemetryCSV`、`TestExportParquet`、`TestExportRawBin`、`TestRecordingRotatesSegmentsAndRetainsNewest`、`TestRawRecordingRotatesSegmentsAndRetainsNewest`、`TestRecordingSettingsConfigRoundTrip`、`TestRecordingStopsAtSizeLimit`、`TestRawRecordingStopsAtSizeLimit`、`TestRecorderStopsAtSizeLimit`、`TestRawRecorderStopsAtSizeLimit`、`TestRecorderLimitCompleteLeavesCleanSegment`、`TestTelemetryReplayPacingFollowsRecordedTimestamps`、`TestRawReplayPacingFollowsRecordedTimestamps`、`TestRawReplayPacingCanBeDisabledMidWait`、`TestRecordingReplayLabelsDistinguishChunksAndSamples`。 |
 
 ## 架构使然差异
 
 - ASCII 终端按文本换行，HEX 按串口读取批次显示原始字节。时间戳取接收回调时刻。仪表估算同一批多条遥测的各自采样时间，录制元数据采用相同口径。暂停或回放跨过半行时，解析器从下一条完整行重新同步。切换分隔符会开启新的采集段，保留手动名称并重新识别自动标签。
+- 无换行流的总内存上限是 4M rune；单行默认限 2048 rune（终端页“单行上限”/配置 `terminal_line_runes` 可调，API 传 0 可关闭），超出时保留最新内容。原因是 MyGo v0.5.5 的光标停靠点计算随行长度平方增长（100K rune 单行约 1 秒，4M 需数分钟），不设单行上限会让终端布局冻结。
 - 配置文件保存串口、终端、发送、曲线点数和遥测解析预设。界面列出该范围。应用或重置预设需要先断开串口并退出回放。录制、保存或查看回放期间，解析设置锁定。实时曲线继续自动识别 JSON、分隔字段和键值对。
 - 串口写入可取消尚未进入驱动的任务。已经交给驱动的写入由驱动完成，文件取消会计入这部分实际写入的字节。旧任务的后续数据不会发往重连后的端口。
 
@@ -29,6 +31,6 @@
 
 ## 待澄清盲区
 
-- `go build ./...`、`go vet ./...`、`go tool mygo vet .`、`go test -count=1 ./...` 和 `git diff --check` 通过。重点界面回归与重连写入回归分别重复运行 8 次通过。`gofmt -l main.go internal` 无输出。
-- `CGO_ENABLED=1 go test -race -count=1 ./...` 在本机缺少 GCC，未产生竞态检测结果。串口收发使用虚拟或模拟设备验证，未接真实串口、测试长时间高频写入或构建安装包。
-- 可运行文件位于 `build/ui-logic/SerialAssistant.exe`。回滚时恢复本次列出的源码改动，基线为 `3f70284`。兼容旧 JSON 结构，并对导入的选项和范围进行校验。带 `custom_baud` 或 `custom_delimiter` 的 JSON 在旧程序中会丢失这两个附加字段。
+- 2026-12-20 在 Linux 上实跑：`gofmt -l .` 无输出，`go build ./...`、`go vet ./...`、`go tool mygo vet .`、`go test -count=1 ./...`、`go test -race -count=1 ./...`、`CGO_ENABLED=0 go test -count=1 ./...`、`git diff --check` 通过。
+- 串口收发使用虚拟/模拟设备验证；Linux PTY 回环（`/dev/ptmx`）覆盖真实驱动/termios/Session 路径，但未接物理串口，也未验证 921600 长时与拔插重连。Xvfb + llvmpipe 下 `MYGO_FRAME_STATS=1` 测得 491 帧、中位 7.0 ms、p95 20.1 ms；真实 GPU 窗口未验证。
+- 构建产物位于 `build/linux-amd64/`（Linux）与 `build/windows-amd64/`（Windows）。兼容旧 JSON 结构，并对导入的选项和范围进行校验；带 `custom_baud` 或 `custom_delimiter` 的 JSON 在旧程序中会丢失这两个附加字段。

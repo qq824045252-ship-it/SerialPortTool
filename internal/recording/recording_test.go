@@ -1,16 +1,68 @@
 package recording
 
 import (
+	"database/sql"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/liustack/sqlite"
 )
 
+func openTestDB(t *testing.T, path string) *sql.DB {
+	t.Helper()
+	db, err := sqlite.Open(recordingDSN(path, readerPragmas))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return db
+}
+
+func TestReadOnlyReplayFallsBackWithoutWAL(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX file permissions are required for this test")
+	}
+	path := filepath.Join(t.TempDir(), "capture.db")
+	w, err := Start(path, Metadata{Channels: []Channel{{Name: "x"}}, TimeBase: "host"}, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := 7.0
+	if err := w.Append(Sample{Time: time.Unix(1, 0), Values: []*float64{&v}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if walNeedsRecovery(path) {
+		t.Fatal("clean close left a WAL that needs recovery")
+	}
+	if err := os.Chmod(path, 0444); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(path, 0600) })
+	r, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	s, err := r.Next()
+	if err != nil || s.Values[0] == nil || *s.Values[0] != v {
+		t.Fatalf("sample=%+v err=%v", s, err)
+	}
+	if _, err := r.Next(); !errors.Is(err, io.EOF) {
+		t.Fatalf("end: %v", err)
+	}
+}
+
 func TestRoundTripReplayAndSelection(t *testing.T) {
-	p := filepath.Join(t.TempDir(), "capture.sptrec")
+	p := filepath.Join(t.TempDir(), "capture.db")
 	m := Metadata{Channels: []Channel{{Name: "voltage", Unit: "V"}}, TimeBase: "host", Settings: []byte(`{"rate":100}`), Device: []byte(`{"serial":"abc"}`)}
 	w, err := Start(p, m, 64)
 	if err != nil {
@@ -36,7 +88,7 @@ func TestRoundTripReplayAndSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer r.Close()
-	if r.Metadata.Channels[0] != m.Channels[0] || string(r.Metadata.Settings) != string(m.Settings) {
+	if r.Metadata.Channels[0] != m.Channels[0] || string(r.Metadata.Settings) != string(m.Settings) || string(r.Metadata.Device) != string(m.Device) {
 		t.Fatal(r.Metadata)
 	}
 	for i := 0; i < 20; i++ {
@@ -89,7 +141,7 @@ func TestRoundTripReplayAndSelection(t *testing.T) {
 }
 
 func TestRoundTripTruncatedRecording(t *testing.T) {
-	p := filepath.Join(t.TempDir(), "capture.sptrec")
+	p := filepath.Join(t.TempDir(), "capture.db")
 	w, err := Start(p, Metadata{Channels: []Channel{{Name: "x"}}, TimeBase: "host"}, 1)
 	if err != nil {
 		t.Fatal(err)
@@ -127,7 +179,7 @@ func TestRoundTripTruncatedRecording(t *testing.T) {
 
 func TestIncompleteCorruptAndVersion(t *testing.T) {
 	dir := t.TempDir()
-	p := filepath.Join(dir, "capture")
+	p := filepath.Join(dir, "capture.db")
 	w, err := Start(p, Metadata{Channels: []Channel{{Name: "x"}}, TimeBase: "host"}, 2)
 	if err != nil {
 		t.Fatal(err)
@@ -139,37 +191,93 @@ func TestIncompleteCorruptAndVersion(t *testing.T) {
 	if err = w.Close(); err != nil {
 		t.Fatal(err)
 	}
-	data, err := os.ReadFile(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range []struct {
-		name string
-		data []byte
-		want error
-	}{{"truncated", data[:len(data)-1], nil}, {"missing-footer", data[:len(data)/2], ErrIncomplete}} {
-		t.Run(tc.name, func(t *testing.T) {
-			q := filepath.Join(dir, tc.name)
-			os.WriteFile(q, tc.data, 0600)
-			r, e := Open(q)
-			if e != nil {
-				return
-			}
-			defer r.Close()
-			for e == nil {
-				_, e = r.Next()
-			}
-			if tc.want != nil && !errors.Is(e, tc.want) && !errors.Is(e, ErrCorrupt) {
-				t.Fatal(e)
-			}
-			if e == io.EOF {
-				t.Fatal("incomplete accepted")
-			}
-		})
-	}
-	q := filepath.Join(dir, "version")
-	os.WriteFile(q, []byte("{\"type\":\"header\",\"version\":99,\"metadata\":{}}\n"), 0600)
-	if _, err = Open(q); err == nil {
-		t.Fatal("unknown version accepted")
-	}
+
+	t.Run("crashed status is incomplete", func(t *testing.T) {
+		q := filepath.Join(dir, "crashed.db")
+		data, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(q, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		db := openTestDB(t, q)
+		if _, err := db.Exec(`UPDATE sessions SET status = 'recording', finished_at = NULL WHERE session_id = 1`); err != nil {
+			t.Fatal(err)
+		}
+		_ = db.Close()
+		r, err := Open(q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Close()
+		if _, err := r.Next(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.Next(); !errors.Is(err, ErrIncomplete) || errors.Is(err, io.EOF) {
+			t.Fatalf("expected ErrIncomplete, got %v", err)
+		}
+	})
+
+	t.Run("declared count mismatch is corrupt", func(t *testing.T) {
+		q := filepath.Join(dir, "count.db")
+		data, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(q, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		db := openTestDB(t, q)
+		if _, err := db.Exec(`UPDATE sessions SET sample_count = 2 WHERE session_id = 1`); err != nil {
+			t.Fatal(err)
+		}
+		_ = db.Close()
+		r, err := Open(q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Close()
+		if _, err := r.Next(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.Next(); !errors.Is(err, ErrCorrupt) {
+			t.Fatalf("expected ErrCorrupt, got %v", err)
+		}
+	})
+
+	t.Run("unknown version", func(t *testing.T) {
+		q := filepath.Join(dir, "version.db")
+		data, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(q, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		db := openTestDB(t, q)
+		if _, err := db.Exec(`UPDATE sessions SET format_version = 99 WHERE session_id = 1`); err != nil {
+			t.Fatal(err)
+		}
+		_ = db.Close()
+		if _, err := Open(q); err == nil || !strings.Contains(err.Error(), "unsupported recording version") {
+			t.Fatalf("unknown version accepted: %v", err)
+		}
+	})
+
+	t.Run("not a database", func(t *testing.T) {
+		q := filepath.Join(dir, "garbage.db")
+		if err := os.WriteFile(q, []byte("not a sqlite database"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Open(q); err == nil {
+			t.Fatal("garbage file accepted")
+		}
+	})
+
+	t.Run("missing file", func(t *testing.T) {
+		if _, err := Open(filepath.Join(dir, "missing.db")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("missing file error = %v", err)
+		}
+	})
 }

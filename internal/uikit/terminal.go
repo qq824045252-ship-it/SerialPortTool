@@ -1,6 +1,7 @@
 package uikit
 
 import (
+	"bytes"
 	"time"
 	"unicode/utf8"
 
@@ -12,6 +13,22 @@ import (
 // generous for a debugging session and small enough that even a chatty
 // device at 115200 baud cannot grow the process without bound.
 const DefaultTerminalCapacity = 5000
+
+// terminalRuneLimit bounds a stream that never sends a newline. Trimming by
+// line count cannot help a binary or high-baud stream that is one long line,
+// so the rope also drops its oldest runes once it holds more than this many.
+// At four runes per byte the worst-case memory is 16 MiB; ASCII is 4 MiB.
+const terminalRuneLimit = 4 << 20
+
+// terminalLineRuneLimit bounds the length of a single line. MyGo v0.5.5 lays
+// out caret stops in O(line runes²) (internal/text.visualStops scans the whole
+// line with slices.ContainsFunc for every boundary), and every buffer edit
+// asks for the caret position once. Measured on this machine: 16K runes ≈
+// 40 ms per edit+frame, 32K ≈ 123 ms, 100K ≈ 1 s, 250K ≈ 6 s, 4M would take
+// minutes. A serial terminal with 5000-line capacity normally holds lines far
+// below this; a newline-free stream keeps its newest 2048 runes (~3 ms
+// edit+frame) instead of freezing the UI.
+const terminalLineRuneLimit = 2 << 10
 
 // The terminal writes received text into its rope in batches. A serial stream
 // arrives as hundreds of small reads a second and every rope write copies the
@@ -46,6 +63,16 @@ type Terminal struct {
 
 	// limit is the most lines the buffer may hold; see trim.
 	limit int
+
+	// runeLimit is the most runes the buffer may hold; see trim. It bounds a
+	// stream that never sends a newline, where the line limit cannot fire.
+	runeLimit int
+
+	// lineRuneLimit is the most runes one line may hold; see trimLongLines.
+	// MyGo's caret layout is quadratic in the line length, so a single
+	// newline-free line has to stay short even though the whole buffer may
+	// hold millions of runes across many lines.
+	lineRuneLimit int
 
 	// auto is whether the view pins itself to the newest text.
 	auto bool
@@ -97,10 +124,12 @@ func NewTerminal(capacityLines int) *Terminal {
 		capacityLines = DefaultTerminalCapacity
 	}
 	return &Terminal{
-		buf:       ui.NewTextBuffer(""),
-		limit:     capacityLines,
-		auto:      true,
-		following: true,
+		buf:           ui.NewTextBuffer(""),
+		limit:         capacityLines,
+		runeLimit:     terminalRuneLimit,
+		lineRuneLimit: terminalLineRuneLimit,
+		auto:          true,
+		following:     true,
 	}
 }
 
@@ -226,6 +255,8 @@ func (t *Terminal) flush() {
 	if len(t.pendingText) == 0 {
 		return
 	}
+	chunkBytes := len(t.pendingText)
+	hadNewline := bytes.IndexByte(t.pendingText, '\n') >= 0
 	// ui.TextBuffer has no Append; Replace over a half-open range at the
 	// current length is how text goes on the end. Offsets are runes, so
 	// Len() is the end and the rope copies the string for us.
@@ -234,11 +265,14 @@ func (t *Terminal) flush() {
 	t.pendingText = t.pendingText[:0]
 	t.lastFlush = time.Now()
 	t.flushes++
-	t.trim()
+	t.trim(chunkBytes, hadNewline)
 }
 
 // trim drops the oldest lines once the buffer is over its limit, which
-// is what makes capacityLines a real memory bound rather than a hint.
+// is what makes capacityLines a real memory bound rather than a hint. It also
+// drops the oldest runes once the buffer exceeds runeLimit: a binary stream
+// with no newline is a single line, so the line bound alone would let it grow
+// without end.
 //
 // The dropped text is replaced with "", not hidden: a ui.TextBuffer is a
 // persistent rope, so replacing a prefix drops those nodes for good and
@@ -246,27 +280,65 @@ func (t *Terminal) flush() {
 // by keeping an offset into a growing buffer — that would keep every
 // byte ever received alive.
 //
-// The prefix is whole lines, so the terminal never starts halfway
-// through one; that is why it trims by line count and not by byte
-// budget. It trims only after an Append, so a burst of many small
-// appends costs one extra rope edit each while the buffer is at its
-// limit, which is the price of a hard bound that LineCount can be
-// asserted against.
-func (t *Terminal) trim() {
-	if t.limit <= 0 {
-		return
+// The line prefix is whole lines, so the terminal never starts halfway
+// through one; the rune bound may start mid-line because there is no line
+// boundary to keep in a newline-free stream.
+func (t *Terminal) trim(chunkBytes int, hadNewline bool) {
+	if t.limit > 0 {
+		snap := t.buf.Snapshot()
+		lines := snap.LineCount()
+		if lines > t.limit {
+			drop := lines - t.limit
+			// LineRange(drop) is the first line kept; its start is also where the
+			// dropped lines' last newline ends, so [0, at) is exactly `drop`
+			// whole lines including their newlines.
+			if at, _ := snap.LineRange(drop); at > 0 {
+				t.buf.Replace(0, at, "")
+			}
+		}
 	}
+	if t.runeLimit > 0 {
+		snap := t.buf.Snapshot()
+		if n := snap.Len(); n > t.runeLimit {
+			t.buf.Replace(0, n-t.runeLimit, "")
+		}
+	}
+	if t.lineRuneLimit > 0 {
+		t.trimLongLines(chunkBytes, hadNewline)
+	}
+}
+
+// trimLongLines bounds every line to lineRuneLimit runes. The common case is a
+// newline-free stream: only the trailing line grows, so only that line is
+// inspected. A newline in the same batch closes the line that was trailing,
+// so the line before the last is checked too; a single batch larger than the
+// limit can carry several overlong lines, and then every line is checked. The
+// scan runs from the last line backwards so trimming one line never shifts
+// the offsets of lines still to inspect.
+func (t *Terminal) trimLongLines(chunkBytes int, hadNewline bool) {
 	snap := t.buf.Snapshot()
 	lines := snap.LineCount()
-	if lines <= t.limit {
+	if lines == 0 {
 		return
 	}
-	drop := lines - t.limit
-	// LineRange(drop) is the first line kept; its start is also where the
-	// dropped lines' last newline ends, so [0, at) is exactly `drop`
-	// whole lines including their newlines.
-	if at, _ := snap.LineRange(drop); at > 0 {
-		t.buf.Replace(0, at, "")
+	t.trimLine(snap, lines-1)
+	if hadNewline && lines > 1 {
+		t.trimLine(snap, lines-2)
+	}
+	if chunkBytes > t.lineRuneLimit {
+		for i := lines - 1; i >= 0; i-- {
+			if i == lines-1 || hadNewline && i == lines-2 {
+				continue
+			}
+			t.trimLine(snap, i)
+		}
+	}
+}
+
+func (t *Terminal) trimLine(snap ui.TextSnapshot, line int) {
+	start, end := snap.LineRange(line)
+	if end-start > t.lineRuneLimit {
+		t.buf.Replace(start, end-t.lineRuneLimit, "")
 	}
 }
 
@@ -379,6 +451,20 @@ func (t *Terminal) View(c *ui.Context) ui.Element {
 		Padding(th.Space(1.5)).
 		Label("Terminal output"))
 }
+
+// SetLineRuneLimit changes the maximum runes one line may hold and trims any
+// overlong lines immediately. A non-positive value disables the per-line bound.
+// MyGo's caret layout is quadratic in line length, so this bound keeps a
+// newline-free stream from freezing layout.
+func (t *Terminal) SetLineRuneLimit(limit int) {
+	t.lineRuneLimit = limit
+	if limit > 0 {
+		t.trimLongLines(limit+1, false)
+	}
+}
+
+// LineRuneLimit returns the current per-line rune bound.
+func (t *Terminal) LineRuneLimit() int { return t.lineRuneLimit }
 
 // Autoscroll reports whether the terminal pins itself to the newest text.
 func (t *Terminal) Autoscroll() bool { return t.auto }

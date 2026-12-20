@@ -183,6 +183,73 @@ func TestTerminalCapacityBoundsMemory(t *testing.T) {
 	}
 }
 
+func TestTerminalBoundsSingleLineForLayout(t *testing.T) {
+	term := NewTerminal(DefaultTerminalCapacity)
+	chunk := strings.Repeat("x", terminalLineRuneLimit*2+100)
+	term.Append([]byte(chunk))
+	if got := term.Buffer().Len(); got != terminalLineRuneLimit {
+		t.Fatalf("newline-free line holds %d runes, want %d", got, terminalLineRuneLimit)
+	}
+	if !strings.HasSuffix(term.Text(), chunk[len(chunk)-terminalLineRuneLimit:]) {
+		t.Fatal("trim kept the wrong end of the line")
+	}
+	// A huge line closed by a newline in the same batch is bounded as well.
+	term.Clear()
+	term.Append([]byte(strings.Repeat("y", terminalLineRuneLimit*2) + "\n"))
+	snap := term.Buffer().Snapshot()
+	for i := 0; i < snap.LineCount(); i++ {
+		a, z := snap.LineRange(i)
+		if z-a > terminalLineRuneLimit {
+			t.Fatalf("line %d holds %d runes, over limit %d", i, z-a, terminalLineRuneLimit)
+		}
+	}
+	// The per-line bound must not shrink the ordinary multi-line capacity.
+	term.Clear()
+	for i := 0; i < 100; i++ {
+		term.Append([]byte(strings.Repeat("a", 100) + "\n"))
+	}
+	if got := term.Buffer().Len(); got < 100*101 {
+		t.Fatalf("multi-line buffer trimmed to %d runes", got)
+	}
+}
+
+func TestTerminalLineRuneLimitIsConfigurable(t *testing.T) {
+	term := NewTerminal(DefaultTerminalCapacity)
+	term.Append([]byte(strings.Repeat("x", 500)))
+	if got := term.Buffer().Len(); got != 500 {
+		t.Fatalf("500 runes under the default bound were trimmed to %d", got)
+	}
+	term.SetLineRuneLimit(100)
+	if got := term.Buffer().Len(); got != 100 {
+		t.Fatalf("SetLineRuneLimit(100) left %d runes", got)
+	}
+	term.SetLineRuneLimit(0)
+	term.Append([]byte(strings.Repeat("y", 500)))
+	if got := term.Buffer().Len(); got != 600 {
+		t.Fatalf("disabled line bound left %d runes, want 600", got)
+	}
+}
+
+func TestTerminalRuneLimitBoundsNewlineFreeStream(t *testing.T) {
+	// A binary stream can arrive without a single newline: the line limit
+	// never fires, so the rune limit has to bound the rope instead.
+	term := NewTerminal(5000)
+	term.runeLimit = 1000
+	chunk := strings.Repeat("a", 200)
+	for i := 0; i < 50; i++ {
+		term.Append([]byte(chunk))
+	}
+	if got := term.LineCount(); got != 1 {
+		t.Fatalf("LineCount() = %d, want 1 for a newline-free stream", got)
+	}
+	if got := term.Buffer().Len(); got > 1000 {
+		t.Fatalf("buffer holds %d runes, over the limit 1000", got)
+	}
+	if !strings.HasSuffix(term.Text(), chunk) {
+		t.Error("the newest bytes were dropped instead of the oldest")
+	}
+}
+
 func TestTerminalTrimsIncrementally(t *testing.T) {
 	// The bound must hold for many small appends too, not only for one
 	// big one, because that is how a serial stream arrives.
@@ -471,7 +538,9 @@ func TestTerminalLargeAppendFlushesOnce(t *testing.T) {
 	// terminalFlushBytes is written as one rope edit instead of being held.
 	term := NewTerminal(1_000)
 	term.Append([]byte("warm\n")) // the first append flushes, so the window is armed
-	chunk := strings.Repeat("x", terminalFlushBytes)
+	// Keep each line under the per-line layout bound: this test is about the
+	// 16 KiB flush threshold, not about a single newline-free line.
+	chunk := strings.Repeat(strings.Repeat("x", 79)+"\n", terminalFlushBytes/80) + strings.Repeat("x", terminalFlushBytes%80)
 	term.Append([]byte(chunk))
 
 	if len(term.pendingText) != 0 {
@@ -593,5 +662,22 @@ func BenchmarkTerminalTrimming(b *testing.B) {
 	b.SetBytes(int64(len(chunk)))
 	for b.Loop() {
 		term.Append(chunk)
+	}
+}
+
+// BenchmarkTerminalLongSingleLine measures streaming one more byte into a
+// newline-free line at the per-line bound. MyGo's caret layout is quadratic in
+// the line length, so this is the cost the line bound has to keep bounded; a
+// 4M-rune line would take minutes (see terminalLineRuneLimit).
+func BenchmarkTerminalLongSingleLine(b *testing.B) {
+	term := NewTerminal(DefaultTerminalCapacity)
+	term.Append([]byte(strings.Repeat("x", terminalLineRuneLimit)))
+	tt := tester(term, 900, 600)
+	tt.Frame()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		term.Append([]byte{'y'})
+		tt.Frame()
 	}
 }

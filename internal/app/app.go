@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -36,6 +37,8 @@ var (
 	DelimiterOptions   = []string{",", " ", "\\t", ";", "自定义"}
 	ChartWindowOptions = []string{"100", "200", "500", "1000", "2000", "5000"}
 	TabLabels          = []string{"终端 (Terminal)", "实时曲线 (Chart)", "频谱 (Spectrum)", "文件传输 (File)", "配置 (Config)"}
+
+	RecordingSyncOptions = []string{"FULL", "NORMAL", "OFF"}
 )
 
 // Model holds the state and controllers for the native UI serial assistant.
@@ -54,11 +57,12 @@ type Model struct {
 	capture      captureState
 	captureNames map[string]int
 
-	arrival   cadence
-	rxLast    time.Time
-	spectrum  spectrumState
-	recording recordingState
-	Updater   func(func())
+	arrival      cadence
+	rxLast       time.Time
+	spectrum     spectrumState
+	recording    recordingState
+	rawRecording atomic.Pointer[rawRun]
+	Updater      func(func())
 
 	// Port form selections
 	Ports               []serial.PortInfo
@@ -144,12 +148,33 @@ type Model struct {
 	chartSettingsScroll ui.ScrollState
 	ChartPaused         bool
 
+	// RecordingRaw selects raw-byte capture instead of decoded telemetry.
+	RecordingRaw bool
+	// RecordingMaxMB caps each segment's on-disk size; zero disables rotation.
+	RecordingMaxMB float64
+	// RecordingRetention keeps the newest N segments; zero keeps all.
+	RecordingRetention float64
+	// RecordingBatchRows/RecordingBatchMs configure the commit batch.
+	RecordingBatchRows float64
+	RecordingBatchMs   float64
+	// RecordingSync selects the SQLite synchronous pragma (FULL/NORMAL/OFF).
+	RecordingSync string
+	// TerminalLineRunes bounds a single terminal line (MyGo caret layout is
+	// quadratic in line length); zero disables the bound.
+	TerminalLineRunes float64
+
 	// UI Navigation
 	Tab              int
 	StatusMessage    string
 	StatusIsError    bool
 	ConfigFileDialog func(export bool) (string, error)
 	configFileBusy   bool
+	// RecordingFileDialog asks for a recording path; save=true picks a new
+	// .db path, save=false picks an existing recording to replay.
+	RecordingFileDialog func(save bool) (string, error)
+	// RecordingExportDialog asks for an export destination; kind is "csv" or
+	// "bin".
+	RecordingExportDialog func(kind string) (string, error)
 }
 
 // New creates a new application model with initialized controllers.
@@ -204,6 +229,10 @@ func New(backend serial.Backend, updater func(func())) *Model {
 		ChartShowAxisValues: true,
 		ChartSmooth:         false,
 		ChartSmoothWindow:   "10",
+		RecordingBatchRows:  100,
+		RecordingBatchMs:    100,
+		RecordingSync:       "FULL",
+		TerminalLineRunes:   2048,
 		Tab:                 0,
 	}
 
@@ -261,6 +290,9 @@ func New(backend serial.Backend, updater func(func())) *Model {
 
 	session.OnRXWithGap(func(data []byte, gap bool, last byte, generation uint64) {
 		received := time.Now()
+		if raw := m.rawRecording.Load(); raw != nil {
+			raw.enqueue(data, received, gap, last)
+		}
 		m.rxMu.Lock()
 		m.rxPending++
 		m.rxMu.Unlock()

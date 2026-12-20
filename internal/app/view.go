@@ -415,6 +415,11 @@ func (m *Model) renderTerminalTab(c *ui.Context) {
 				}
 
 				components.Checkbox(c, &m.ShowTimestamp, "显示时间戳")
+				components.Text(c, "单行上限").FontSize(11).TextColor(t.TextMuted).SingleLine().Shrink(0)
+				ui.NumberInput(c, &m.TerminalLineRunes, 256, 65536, 256).Width(90).Label("终端单行 rune 上限")
+				if m.TerminalLineRunes >= 256 && int(m.TerminalLineRunes) != m.Term.LineRuneLimit() {
+					m.Term.SetLineRuneLimit(int(m.TerminalLineRunes))
+				}
 
 				if m.HexMode {
 					components.Text(c, "每次读取显示一行").FontSize(10).TextColor(t.TextMuted).SingleLine()

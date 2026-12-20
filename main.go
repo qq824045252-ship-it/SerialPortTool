@@ -46,6 +46,39 @@ func main() {
 			return paths[0], nil
 		}
 
+		model.RecordingFileDialog = func(save bool) (string, error) {
+			filters := []mygo.FileFilter{{Name: "SQLite 录制", Extensions: []string{"db"}}}
+			if save {
+				return mygo.Dialog.Save(mygo.SaveDialogOptions{
+					Parent: win, Title: "选择录制保存路径", DefaultPath: "capture.db", Filters: filters,
+				})
+			}
+			paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: win, Title: "选择回放录制", Filters: filters})
+			if err != nil || len(paths) == 0 {
+				return "", err
+			}
+			return paths[0], nil
+		}
+
+		model.RecordingExportDialog = func(kind string) (string, error) {
+			switch kind {
+			case "csv":
+				return mygo.Dialog.Save(mygo.SaveDialogOptions{
+					Parent: win, Title: "导出 CSV", DefaultPath: "capture.csv",
+					Filters: []mygo.FileFilter{{Name: "CSV", Extensions: []string{"csv"}}},
+				})
+			case "parquet":
+				return mygo.Dialog.Save(mygo.SaveDialogOptions{
+					Parent: win, Title: "导出 Parquet", DefaultPath: "capture.parquet",
+					Filters: []mygo.FileFilter{{Name: "Parquet", Extensions: []string{"parquet"}}},
+				})
+			}
+			return mygo.Dialog.Save(mygo.SaveDialogOptions{
+				Parent: win, Title: "导出原始字节", DefaultPath: "capture.bin",
+				Filters: []mygo.FileFilter{{Name: "原始字节", Extensions: []string{"bin"}}},
+			})
+		}
+
 		win.OnClosed(func() {
 			if err := model.Shutdown(); err != nil {
 				log.Printf("shutdown: %v", err)

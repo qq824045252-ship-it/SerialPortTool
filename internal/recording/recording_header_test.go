@@ -1,60 +1,57 @@
 package recording
 
 import (
-	"bytes"
 	"errors"
-	"io"
-	"os"
 	"path/filepath"
 	"testing"
 	"time"
 )
 
-func TestHeaderIntegrityAndSelectedReplay(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "recording")
-	w, err := Start(path, Metadata{Channels: []Channel{{Name: "voltage", Unit: "V"}}, TimeBase: "host"}, 8)
+func TestMetadataRoundTripAndChannelCount(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "recording.db")
+	w, err := Start(path, Metadata{
+		Channels: []Channel{{Name: "voltage", Unit: "V"}, {Name: "current", Unit: "A"}},
+		TimeBase: "host",
+		Device:   []byte(`{"serial":"abc"}`),
+		Settings: []byte(`{"rate":100}`),
+	}, 8)
 	if err != nil {
 		t.Fatal(err)
 	}
 	v := 3.0
-	if err := w.Append(Sample{Time: time.Now(), Values: []*float64{&v}}); err != nil {
+	if err := w.Append(Sample{Time: time.Now(), Values: []*float64{&v, nil}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := w.Close(); err != nil {
-		t.Fatal(err)
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	changed := bytes.Replace(data, []byte(`"voltage"`), []byte(`"current"`), 1)
-	if bytes.Equal(data, changed) {
-		t.Fatal("header not changed")
-	}
-	if err := os.WriteFile(path, changed, 0600); err != nil {
 		t.Fatal(err)
 	}
 	r, err := Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer r.Close()
-	if err := r.Select(0, 1); err != nil {
+	if len(r.Metadata.Channels) != 2 || r.Metadata.Channels[1] != (Channel{Name: "current", Unit: "A"}) {
+		t.Fatalf("channels: %+v", r.Metadata.Channels)
+	}
+	if string(r.Metadata.Device) != `{"serial":"abc"}` || string(r.Metadata.Settings) != `{"rate":100}` {
+		t.Fatalf("metadata: %+v", r.Metadata)
+	}
+	s, err := r.Next()
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.Next(); err != nil {
+	if len(s.Values) != 2 || s.Values[0] == nil || *s.Values[0] != 3 || s.Values[1] != nil {
+		t.Fatalf("sample: %+v", s)
+	}
+	r.Close()
+
+	// A channel row removed from the database no longer matches the declared
+	// channel_count and must be rejected instead of returning a half schema.
+	db := openTestDB(t, path)
+	if _, err := db.Exec(`DELETE FROM channels WHERE channel_index = 1`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.Next(); !errors.Is(err, ErrSelectionEnd) || errors.Is(err, io.EOF) {
-		t.Fatalf("selection returned %v", err)
-	}
-	if err := r.Select(0, 0); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := r.Next(); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := r.Next(); !errors.Is(err, ErrCorrupt) {
-		t.Fatalf("modified header accepted: %v", err)
+	_ = db.Close()
+	if _, err := Open(path); !errors.Is(err, ErrCorrupt) {
+		t.Fatalf("missing channel accepted: %v", err)
 	}
 }

@@ -14,7 +14,7 @@ func TestRecordingReplayAnalysisAndIsolation(t *testing.T) {
 	m, updates := recordingTestModel()
 	m.spectrum.Size, m.spectrum.Rate = "8", "100"
 	m.spectrumApply()
-	path := filepath.Join(t.TempDir(), "capture.jsonl")
+	path := filepath.Join(t.TempDir(), "capture.db")
 	at := time.Unix(100, 0)
 	if err := m.RecordingStart(path); err != nil {
 		t.Fatal(err)

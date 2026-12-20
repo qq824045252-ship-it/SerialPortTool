@@ -1,5 +1,16 @@
 # SerialPortTool — Agent Work Plan (MyGo native UI rewrite)
 
+> 2026-12-20 update: recording is now SQLite-only (`internal/recording`, one
+> `.db` per segment, WAL + configurable FULL/NORMAL/OFF, configurable batch
+> rows/ms); JSONL and the DuckDB mirror were removed. Recording exports CSV /
+> Parquet / raw `.bin`, rotates segments at an optional size cap with
+> current-session retention, and both telemetry and raw replay can follow the
+> recorded timestamps (2 s cap). The terminal bounds a single newline-free line
+> at 2048 runes by default (configurable in the UI/config; MyGo caret layout is
+> quadratic in line length). Current tree has 363 top-level tests; see
+> `README.md` and `docs/recording-integration.md`. The S0–S7 plan below is
+> historical.
+
 Toolchain (NOT on PATH — use absolute paths):
 - go:      C:\Users\servi\AppData\Local\Programs\Go\bin\go.exe
 - mygo:    C:\Users\servi\go\bin\mygo.exe

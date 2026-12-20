@@ -49,6 +49,15 @@ type SpectrumPlot struct {
 	historyBins int
 	version     uint64
 	heat        spectrumHeatRaster
+
+	// heatPeak caches the heatmap normalization peak for one version, so a
+	// redraw that only moves the cursor does not rescan every history bin.
+	heatPeakVersion uint64
+	heatPeakValid   bool
+	heatPeak        float64
+	// heatLo/heatHi hold the frequency bounds of each heatmap row for one
+	// heatLevels pass, reused across frames.
+	heatLo, heatHi []float64
 }
 
 // spectrumDrag is one pointer drag over the plot: where it started, the window
@@ -115,6 +124,21 @@ func (s *SpectrumPlot) SetHistory(history [][]float64, maxHz, intervalSeconds fl
 	s.historyBins = 0
 	for i, row := range history {
 		s.history[i] = append([]float64(nil), row...)
+		s.historyBins = max(s.historyBins, len(row))
+	}
+	s.maxHz, s.interval = spectrumPositive(maxHz), spectrumPositive(intervalSeconds)
+	s.historyOrigin = time.Time{}
+	s.version++
+}
+
+// SetHistoryView is SetHistory without copying the rows. The caller keeps
+// ownership of the slices and must not mutate them while the plot may draw
+// them. The live spectrum hands over freshly built rows that it never changes,
+// so the per-window copy of the whole retained history is avoided.
+func (s *SpectrumPlot) SetHistoryView(history [][]float64, maxHz, intervalSeconds float64) {
+	s.history = history
+	s.historyBins = 0
+	for _, row := range history {
 		s.historyBins = max(s.historyBins, len(row))
 	}
 	s.maxHz, s.interval = spectrumPositive(maxHz), spectrumPositive(intervalSeconds)
@@ -347,10 +371,7 @@ func (s *SpectrumPlot) frequencyBounds() (float64, float64) {
 	if s.logFrequency && lo == 0 {
 		n := len(s.amplitudes)
 		if s.mode == SpectrumHeatmap {
-			n = 0
-			for _, row := range s.history {
-				n = max(n, len(row))
-			}
+			n = s.historyBins
 		}
 		if n > 1 {
 			lo = s.maxHz / float64(n-1)
@@ -594,26 +615,22 @@ func spectrumMax(rows [][]float64) float64 {
 func (s *SpectrumPlot) View(ctx *ui.Context) ui.Element {
 	th := ctx.Theme()
 	heat := s.mode == SpectrumHeatmap
-	peak := spectrumMax([][]float64{s.amplitudes, s.referenceBins})
+	var peak float64
 	xMax := s.maxHz
+	var lineMin, lineMax float64
+	var left, bottom []chart.Tick
 	if heat {
-		peak = 0
-		lo, hi := s.frequencyBounds()
-		if hi > lo {
-			for _, row := range s.history {
-				peak = math.Max(peak, s.spectrumHeatPeak(row, lo, hi))
-			}
-		}
+		peak = s.heatmapPeak()
 		xMax = float64(max(0, len(s.history)-1)) * s.interval
+		left, bottom = s.frequencyTicks(), s.timeTicks(xMax)
+	} else {
+		peak = spectrumMax([][]float64{s.amplitudes, s.referenceBins})
+		lineMin, lineMax = s.lineBounds()
+		left, bottom = s.amplitudeTicks(lineMin, lineMax), s.frequencyTicks()
 	}
 	scalePeak := peak
 	if scalePeak == 0 {
 		scalePeak = 1
-	}
-	lineMin, lineMax := s.lineBounds()
-	left, bottom := s.amplitudeTicks(lineMin, lineMax), s.frequencyTicks()
-	if heat {
-		left, bottom = s.frequencyTicks(), s.timeTicks(xMax)
 	}
 	xLabel, yLabel := s.axisLabels(heat)
 	label, description := "One-sided spectrum", "频谱：滚轮缩放频率轴，拖动平移，双击恢复自动范围，单击选中频点"
@@ -1000,6 +1017,24 @@ func (s *SpectrumPlot) spectrumHeatPeak(row []float64, flo, fhi float64) float64
 	return best
 }
 
+// heatmapPeak returns the highest valid bin inside the visible frequency
+// window. It is cached by version: a cursor-only redraw reuses the previous
+// scan instead of walking every history row.
+func (s *SpectrumPlot) heatmapPeak() float64 {
+	if s.heatPeakValid && s.heatPeakVersion == s.version {
+		return s.heatPeak
+	}
+	peak := 0.0
+	lo, hi := s.frequencyBounds()
+	if hi > lo {
+		for _, row := range s.history {
+			peak = math.Max(peak, s.spectrumHeatPeak(row, lo, hi))
+		}
+	}
+	s.heatPeakVersion, s.heatPeak, s.heatPeakValid = s.version, peak, true
+	return peak
+}
+
 // heatLevels returns the cached normalized level of every heatmap cell in
 // row-major order, with -1 for a blank cell. The cache is keyed by the plot's
 // data/settings version, the plot geometry, and the peak that normalizes color.
@@ -1019,6 +1054,15 @@ func (s *SpectrumPlot) heatLevels(r ui.Rect, scale float32, peak float64) (int, 
 	if cache.valid && cache.version == s.version && cache.width == r.W && cache.height == r.H && cache.scale == scale && cache.peak == peak && cache.cols == cols && cache.rows == rows {
 		return cols, rows, cache.levels
 	}
+	if cap(s.heatLo) < rows {
+		s.heatLo = make([]float64, rows)
+		s.heatHi = make([]float64, rows)
+	}
+	heatLo, heatHi := s.heatLo[:rows], s.heatHi[:rows]
+	for y := range rows {
+		ylo, yhi := spectrumCellBounds(y, rows)
+		heatLo[y], heatHi[y] = s.frequencyAt(ylo), s.frequencyAt(yhi)
+	}
 	levels := cache.levels[:0]
 	if cap(levels) < cols*rows {
 		levels = make([]float64, 0, cols*rows)
@@ -1027,8 +1071,7 @@ func (s *SpectrumPlot) heatLevels(r ui.Rect, scale float32, peak float64) (int, 
 		xlo, xhi := spectrumCellBounds(x, cols)
 		first, last := spectrumCellRange(xlo, xhi, n)
 		for y := 0; y < rows; y++ {
-			ylo, yhi := spectrumCellBounds(y, rows)
-			flo, fhi := s.frequencyAt(ylo), s.frequencyAt(yhi)
+			flo, fhi := heatLo[y], heatHi[y]
 			best := -1.0
 			if fhi > flo {
 				for i := first; i < last; i++ {

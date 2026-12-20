@@ -7,7 +7,11 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/servi/SerialPortTool/internal/recording"
@@ -16,18 +20,33 @@ import (
 // recordingState is owned by the UI thread. Workers publish completion through Updater.
 type recordingState struct {
 	Path, Message                           string
+	currentPath, basePath                   string
 	active                                  *recordingRun
 	closing                                 *recordingRun
+	rawActive                               *rawRun
+	rawClosing                              *rawRun
 	replay                                  *replayRun
 	replayDisplay                           bool
 	seekIndex, selectionStart, selectionEnd string
 	replayPaused                            bool
+	replayPaced                             bool
 	replayGeneration                        uint64
+	exportBusy                              bool
 	failure                                 error
-	duckdbWarning                           string
-	duckdbCheck                             string
-	duckdbCheckOK, duckdbCheckBusy          bool
+	spaceWarning                            string
 }
+
+// maxReplayPacingDelay caps the wait between raw chunks when recorded-time
+// replay is enabled, so a long recorded pause does not look like a frozen UI.
+const maxReplayPacingDelay = 2 * time.Second
+
+// freeBytes is a seam for tests that need to simulate a nearly full disk.
+var freeBytes = recording.FreeBytes
+
+// minFreeRecordingBytes is the free-space warning threshold: below this a
+// long recording can fill the disk (20 channels at 1 kHz is ~640 MB/hour).
+const minFreeRecordingBytes = 256 << 20
+
 type recordingRun struct {
 	queue           chan recording.Sample
 	path            string
@@ -39,14 +58,59 @@ type recordingRun struct {
 	closed          bool
 	failure         error
 	truncatedReason string
+	options         recording.Options
+	retention       int
 	sequence        *SequenceTracker
 	lastTimestamp   float64
 	hasTimestamp    bool
+	// seen marks channels already handled in the current packet without a
+	// per-sample map allocation; seenGen increments for each packet.
+	seen    []uint32
+	seenGen uint32
 }
+
+type rawChunk struct {
+	data []byte
+	at   time.Time
+	gap  bool
+	last byte
+}
+
+// rawRun is the raw-byte counterpart of recordingRun. The reader goroutine
+// enqueues chunks directly, so its queue and closed flag are protected by mu.
+type rawRun struct {
+	mu        sync.Mutex
+	queue     chan rawChunk
+	path      string
+	done      chan struct{}
+	result    error
+	closed    bool
+	failure   error
+	options   recording.Options
+	retention int
+}
+
+func (r *rawRun) enqueue(data []byte, at time.Time, gap bool, last byte) {
+	chunk := rawChunk{data: append([]byte(nil), data...), at: at, gap: gap, last: last}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed || r.failure != nil {
+		return
+	}
+	select {
+	case r.queue <- chunk:
+	default:
+		r.failure = recording.ErrOverflow
+		r.closed = true
+		close(r.queue)
+	}
+}
+
 type replayCommand struct {
 	kind       string
 	start, end uint64
 	paused     bool
+	paced      bool
 	generation uint64
 }
 type replayRun struct {
@@ -56,6 +120,8 @@ type replayRun struct {
 	mu         sync.Mutex
 	finished   bool
 	delivered  bool // UI thread only
+	raw        atomic.Bool
+	paced      bool // captured on the UI thread before the worker starts
 	ctx        context.Context
 	cancelScan context.CancelFunc
 }
@@ -68,7 +134,7 @@ func (m *Model) RecordingStart(path string) error {
 	if path == "" {
 		return errors.New("recording path is empty")
 	}
-	if m.recording.active != nil || m.recording.closing != nil {
+	if m.recording.active != nil || m.recording.closing != nil || m.recording.rawActive != nil || m.recording.rawClosing != nil {
 		return errors.New("recording already active or saving")
 	}
 	if m.recording.replayDisplay {
@@ -77,25 +143,122 @@ func (m *Model) RecordingStart(path string) error {
 	if !m.Session.BlockPause() {
 		return errors.New("请先继续接收，再开始录制")
 	}
+	m.recording.spaceWarning = ""
+	if dir := filepath.Dir(path); dir != "" {
+		if free, err := freeBytes(dir); err == nil && free > 0 && free < minFreeRecordingBytes {
+			m.recording.spaceWarning = fmt.Sprintf("磁盘剩余空间不足 256 MB（约 %.0f MB），长时间录制可能写满", float64(free)/(1<<20))
+		}
+	}
+	syncMode := strings.ToUpper(strings.TrimSpace(m.RecordingSync))
+	if syncMode == "" {
+		syncMode = "FULL"
+	}
+	if syncMode != "FULL" && syncMode != "NORMAL" && syncMode != "OFF" {
+		m.Session.UnblockPause()
+		return errors.New("无效的同步模式（FULL/NORMAL/OFF）")
+	}
+	opts := recording.Options{
+		QueueSize:     1024,
+		MaxBytes:      m.recordingMaxBytes(),
+		BatchRows:     m.recordingBatchRows(),
+		BatchInterval: m.recordingBatchInterval(),
+		Synchronous:   syncMode,
+		LimitBehavior: recording.LimitComplete,
+	}
+	retention := m.recordingRetention()
+	m.recording.Path = path
+	m.recording.basePath = path
+	m.recording.currentPath = path
+	m.recording.failure = nil
+	if m.RecordingRaw {
+		r := &rawRun{path: path, queue: make(chan rawChunk, 1024), done: make(chan struct{}), options: opts, retention: retention}
+		m.recording.rawActive = r
+		m.rawRecording.Store(r)
+		m.recording.Message = "录制原始字节中"
+		go m.rawWriter(r)
+		return nil
+	}
 	settings, _ := json.Marshal(struct{ SpectrumRate string }{m.spectrum.Rate})
 	device, _ := json.Marshal(struct {
 		Port string `json:"port"`
 	}{m.SelectedPort})
-	r := &recordingRun{path: path, done: make(chan struct{}), queue: make(chan recording.Sample, 1024), names: map[string]int{}, metadata: recording.Metadata{TimeBase: "host receive time; batched packet times are estimated between reads when available", Settings: settings, Device: device}}
+	r := &recordingRun{path: path, done: make(chan struct{}), queue: make(chan recording.Sample, 1024), names: map[string]int{}, options: opts, retention: retention, metadata: recording.Metadata{TimeBase: "host receive time; batched packet times are estimated between reads when available", Settings: settings, Device: device}}
 	if config := m.Decoder.metadata; config != nil && config.SequenceField != "" {
 		r.sequence, _ = NewSequenceTracker(config.SequenceBits)
 	}
-	m.recording.Path = path
-	m.recording.failure = nil
-	m.recording.duckdbWarning = ""
-	m.recording.duckdbCheck = ""
-	m.recording.duckdbCheckOK, m.recording.duckdbCheckBusy = false, false
 	if len(m.Decoder.buf) > 0 {
 		m.Decoder.discardPartialLine()
 	}
 	m.recording.active = r
 	m.recording.Message = "等待第一个已解码样本"
 	return nil
+}
+
+func (m *Model) recordingMaxBytes() int64 {
+	mb := m.RecordingMaxMB
+	if mb <= 0 || math.IsNaN(mb) || math.IsInf(mb, 0) {
+		return 0
+	}
+	return int64(mb * 1024 * 1024)
+}
+
+func (m *Model) recordingRetention() int {
+	v := m.RecordingRetention
+	if v < 1 || math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0
+	}
+	if v > 100000 {
+		v = 100000
+	}
+	return int(v)
+}
+
+func (m *Model) recordingBatchRows() int {
+	v := m.RecordingBatchRows
+	if v < 1 || math.IsNaN(v) || math.IsInf(v, 0) {
+		return 100
+	}
+	if v > 10000 {
+		v = 10000
+	}
+	return int(v)
+}
+
+func (m *Model) recordingBatchInterval() time.Duration {
+	v := m.RecordingBatchMs
+	if v < 1 || math.IsNaN(v) || math.IsInf(v, 0) {
+		return 100 * time.Millisecond
+	}
+	if v > 60000 {
+		v = 60000
+	}
+	return time.Duration(v * float64(time.Millisecond))
+}
+
+// segmentPath returns the path of segment index (1 = the user's path,
+// 2 = stem-002.ext, ...).
+func segmentPath(base string, index int) string {
+	if index <= 1 {
+		return base
+	}
+	ext := filepath.Ext(base)
+	stem := strings.TrimSuffix(base, ext)
+	return fmt.Sprintf("%s-%03d%s", stem, index, ext)
+}
+
+func removeSegment(path string) {
+	_ = os.Remove(path)
+	_ = os.Remove(path + "-wal")
+	_ = os.Remove(path + "-shm")
+}
+
+// recordingTargetPath resolves the path buttons act on: the latest segment
+// when the path field still holds the base path used to start recording.
+func (m *Model) recordingTargetPath() string {
+	if m.recording.currentPath != "" && m.recording.Path == m.recording.basePath {
+		return m.recording.currentPath
+	}
+	return m.recording.Path
 }
 
 func (m *Model) recordingReceive(pkt TelemetryPacket, at time.Time) {
@@ -125,18 +288,22 @@ func (m *Model) recordingReceive(pkt TelemetryPacket, at time.Time) {
 		m.recording.Message = "录制中"
 	}
 	values := make([]*float64, len(r.channels))
-	seen := make(map[string]bool, len(pkt.Names))
+	backing := make([]float64, len(r.channels))
+	if len(r.seen) != len(r.channels) {
+		r.seen = make([]uint32, len(r.channels))
+	}
+	r.seenGen++
 	for i, name := range pkt.Names {
 		index, ok := r.names[name]
-		if !ok || seen[name] || i >= len(pkt.Values) {
+		if !ok || index >= len(r.seen) || r.seen[index] == r.seenGen || i >= len(pkt.Values) {
 			m.recordingFail(r, fmt.Errorf("channel schema changed: %s", name))
 			return
 		}
-		seen[name] = true
+		r.seen[index] = r.seenGen
 		v := pkt.Values[i]
 		if !math.IsNaN(v) && !math.IsInf(v, 0) {
-			value := v
-			values[index] = &value
+			backing[index] = v
+			values[index] = &backing[index]
 		}
 	}
 	var device json.RawMessage
@@ -198,6 +365,20 @@ func (m *Model) recordingFail(r *recordingRun, err error) {
 
 // RecordingStop closes asynchronously; completion and flush errors appear in RecordingMessage.
 func (m *Model) RecordingStop() {
+	if r := m.recording.rawActive; r != nil {
+		m.rawRecording.Store(nil)
+		m.recording.rawActive = nil
+		m.Session.UnblockPause()
+		r.mu.Lock()
+		if !r.closed {
+			r.closed = true
+			close(r.queue)
+		}
+		r.mu.Unlock()
+		m.recording.rawClosing = r
+		m.recording.Message = "正在保存录制"
+		return
+	}
 	r := m.recording.active
 	if r == nil {
 		return
@@ -224,49 +405,201 @@ func (m *Model) RecordingStop() {
 	m.recording.Message = "正在保存录制"
 }
 func (m *Model) RecordingMessage() string { return m.recording.Message }
-func (m *Model) RecordingActive() bool    { return m.recording.active != nil }
-func (m *Model) recordingWriter(r *recordingRun) {
-	w, err := recording.Start(r.path, r.metadata, 1024)
-	created := err == nil
-	var sink *recording.DuckDBSink
-	mirrorOK := false
-	if created {
-		var mirrorErr error
-		sink, mirrorErr = recording.StartDuckDB(recording.DuckDBPath(r.path), r.metadata)
-		if mirrorErr != nil {
-			sink = nil
-			m.recordingWarning("DuckDB 镜像未启用，仅写入 JSONL: " + mirrorErr.Error())
-		} else {
-			mirrorOK = true
-		}
+func (m *Model) RecordingActive() bool {
+	return m.recording.active != nil || m.recording.rawActive != nil
+}
+
+// ChooseRecordingFile opens the injected file dialog and writes the chosen
+// path into the recording path field. save selects the save dialog for a new
+// recording; otherwise the open dialog picks a recording to replay.
+func (m *Model) ChooseRecordingFile(save bool) {
+	if m.RecordingFileDialog == nil {
+		m.recording.Message = "文件选择器不可用"
+		return
 	}
-	var mirrorIndex uint64
+	go func() {
+		path, err := m.RecordingFileDialog(save)
+		m.Updater(func() {
+			if err != nil {
+				m.recording.Message = "选择文件失败: " + err.Error()
+				return
+			}
+			if path != "" {
+				m.recording.Path = path
+				m.recording.basePath, m.recording.currentPath = "", ""
+				m.recording.Message = ""
+			}
+		})
+	}()
+}
+
+// ChooseRecordingExport opens the injected save dialog for kind ("csv" for
+// decoded telemetry, "bin" for raw byte chunks) and exports the current
+// recording path on a worker. Completion and errors appear in RecordingMessage.
+func (m *Model) ChooseRecordingExport(kind string) {
+	if kind != "csv" && kind != "bin" && kind != "parquet" {
+		m.recording.Message = "不支持的导出格式"
+		return
+	}
+	if m.recording.exportBusy {
+		return
+	}
+	if m.recording.active != nil || m.recording.closing != nil || m.recording.rawActive != nil || m.recording.rawClosing != nil {
+		m.recording.Message = "录制进行中，无法导出"
+		return
+	}
+	if m.recording.replay != nil {
+		m.recording.Message = "回放进行中，无法导出"
+		return
+	}
+	path := m.recordingTargetPath()
+	if path == "" {
+		m.recording.Message = "未指定录制文件"
+		return
+	}
+	if m.RecordingExportDialog == nil {
+		m.recording.Message = "文件选择器不可用"
+		return
+	}
+	m.recording.exportBusy = true
+	m.recording.Message = "正在选择导出路径"
+	go func() {
+		dest, err := m.RecordingExportDialog(kind)
+		if err == nil && dest != "" {
+			err = m.exportRecordingFile(kind, path, dest)
+		}
+		m.Updater(func() {
+			m.recording.exportBusy = false
+			switch {
+			case err == nil && dest == "":
+				m.recording.Message = ""
+			case errors.Is(err, recording.ErrIncomplete):
+				m.recording.Message = "导出完成（录制不完整，已导出已提交部分）: " + dest
+			case err != nil:
+				m.recording.Message = "导出失败: " + err.Error()
+			case kind == "csv":
+				m.recording.Message = "已导出 CSV: " + dest
+			case kind == "parquet":
+				m.recording.Message = "已导出 Parquet: " + dest
+			default:
+				m.recording.Message = "已导出原始字节: " + dest
+			}
+		})
+	}()
+}
+
+func (m *Model) exportRecordingFile(kind, src, dest string) error {
+	f, err := os.Create(dest)
+	if err != nil {
+		return err
+	}
+	var exportErr error
+	switch kind {
+	case "csv":
+		exportErr = recording.ExportCSV(src, f)
+	case "parquet":
+		exportErr = recording.ExportParquet(src, f)
+	default:
+		exportErr = recording.ExportRaw(src, f)
+	}
+	closeErr := f.Close()
+	if exportErr != nil && !errors.Is(exportErr, recording.ErrIncomplete) && !errors.Is(exportErr, recording.ErrCorrupt) {
+		_ = os.Remove(dest)
+	}
+	return errors.Join(exportErr, closeErr)
+}
+
+func (m *Model) recordingWriter(r *recordingRun) {
+	w, err := recording.StartWithOptions(r.path, r.metadata, r.options)
+	created := err == nil
+	segments := []string{r.path}
+	segment := 1
+	currentOpen := created
+	rotate := func() error {
+		if currentOpen {
+			if closeErr := w.Close(); closeErr != nil {
+				currentOpen = false
+				return closeErr
+			}
+			currentOpen = false
+		}
+		segment++
+		seg := segment
+		next := segmentPath(r.path, seg)
+		nw, startErr := recording.StartWithOptions(next, r.metadata, r.options)
+		if startErr != nil {
+			return startErr
+		}
+		w, currentOpen = nw, true
+		segments = append(segments, next)
+		if r.retention > 0 && len(segments) > r.retention {
+			drop := segments[0]
+			segments = segments[1:]
+			removeSegment(drop)
+		}
+		m.Updater(func() {
+			if m.recording.active == r {
+				m.recording.currentPath = next
+				m.recording.Message = fmt.Sprintf("录制中（第 %d 卷）", seg)
+			}
+		})
+		return nil
+	}
 	if err == nil {
-		for s := range r.queue {
-			if err = w.Append(s); err != nil {
-				break
-			}
-			if mirrorOK {
-				if mirrorErr := sink.Append(mirrorIndex, s); mirrorErr != nil {
-					mirrorOK = false
-					m.recordingWarning("DuckDB 镜像已停止，JSONL 继续: " + mirrorErr.Error())
+		limitCh := w.LimitReached()
+		atLimit := false
+		reading := true
+		for reading {
+			select {
+			case s, ok := <-r.queue:
+				if !ok {
+					reading = false
+					continue
 				}
+				if atLimit {
+					if err = rotate(); err != nil {
+						reading = false
+						continue
+					}
+					atLimit = false
+					limitCh = w.LimitReached()
+				}
+				if err = w.Append(s); err != nil {
+					if errors.Is(err, recording.ErrSizeLimit) {
+						if err = rotate(); err != nil {
+							reading = false
+							continue
+						}
+						limitCh = w.LimitReached()
+						err = w.Append(s)
+						if errors.Is(err, recording.ErrSizeLimit) {
+							err = errors.New("recording segment size limit too small for one batch")
+							reading = false
+							continue
+						}
+						if err != nil {
+							reading = false
+						}
+						continue
+					}
+					reading = false
+				}
+			case <-limitCh:
+				// Rotate lazily on the next sample so a quiet line does not create
+				// empty segment files.
+				atLimit = true
+				limitCh = nil
 			}
-			mirrorIndex++
 		}
 		// failure is published before queue closure. On an append error the
 		// queue may still be open, so do not read it without that handoff.
 		if err == nil && r.failure != nil {
 			err = r.failure
 		}
-		if sink != nil {
-			summary := recording.DuckDBSummary{Truncated: r.truncatedReason != "", TruncationReason: r.truncatedReason, Aborted: err != nil}
-			if mirrorErr := sink.Close(summary); mirrorErr != nil && mirrorOK {
-				m.recordingWarning("DuckDB 镜像不完整: " + mirrorErr.Error())
-			}
-		}
 		if err != nil {
-			err = w.Abort(err)
+			if currentOpen {
+				err = w.Abort(err)
+			}
 		} else {
 			if r.truncatedReason != "" {
 				w.MarkTruncated(r.truncatedReason)
@@ -291,9 +624,16 @@ func (m *Model) recordingWriter(r *recordingRun) {
 				close(r.queue)
 			}
 		}
-		if err != nil {
+		switch {
+		case err != nil:
 			m.recording.Message = "录制错误: " + err.Error()
-		} else if m.recording.Message == "正在保存录制" {
+		case segment > 1:
+			msg := fmt.Sprintf("录制已保存（共 %d 卷", segment)
+			if r.retention > 0 && len(segments) < segment {
+				msg += fmt.Sprintf("，保留最近 %d 卷", len(segments))
+			}
+			m.recording.Message = msg + "）"
+		case m.recording.Message == "正在保存录制":
 			if r.truncatedReason != "" {
 				m.recording.Message = "录制已保存（末尾数据已截断）"
 			} else {
@@ -303,8 +643,135 @@ func (m *Model) recordingWriter(r *recordingRun) {
 	})
 }
 
-func (m *Model) recordingWarning(text string) {
-	m.Updater(func() { m.recording.duckdbWarning = text })
+func (m *Model) rawWriter(r *rawRun) {
+	rec, err := recording.StartRawWithOptions(r.path, r.options)
+	created := err == nil
+	segments := []string{r.path}
+	segment := 1
+	currentOpen := created
+	rotate := func() error {
+		if currentOpen {
+			if closeErr := rec.Close(); closeErr != nil {
+				currentOpen = false
+				return closeErr
+			}
+			currentOpen = false
+		}
+		segment++
+		seg := segment
+		next := segmentPath(r.path, seg)
+		nr, startErr := recording.StartRawWithOptions(next, r.options)
+		if startErr != nil {
+			return startErr
+		}
+		rec, currentOpen = nr, true
+		segments = append(segments, next)
+		if r.retention > 0 && len(segments) > r.retention {
+			drop := segments[0]
+			segments = segments[1:]
+			removeSegment(drop)
+		}
+		m.Updater(func() {
+			if m.recording.rawActive == r {
+				m.recording.currentPath = next
+				m.recording.Message = fmt.Sprintf("录制中（第 %d 卷）", seg)
+			}
+		})
+		return nil
+	}
+	if err == nil {
+		limitCh := rec.LimitReached()
+		atLimit := false
+		reading := true
+		for reading {
+			select {
+			case chunk, ok := <-r.queue:
+				if !ok {
+					reading = false
+					continue
+				}
+				if atLimit {
+					if err = rotate(); err != nil {
+						reading = false
+						continue
+					}
+					atLimit = false
+					limitCh = rec.LimitReached()
+				}
+				if err = rec.AppendRaw(chunk.data, chunk.at, chunk.gap, chunk.last); err != nil {
+					if errors.Is(err, recording.ErrSizeLimit) {
+						if err = rotate(); err != nil {
+							reading = false
+							continue
+						}
+						limitCh = rec.LimitReached()
+						err = rec.AppendRaw(chunk.data, chunk.at, chunk.gap, chunk.last)
+						if errors.Is(err, recording.ErrSizeLimit) {
+							err = errors.New("recording segment size limit too small for one chunk")
+							reading = false
+							continue
+						}
+						if err != nil {
+							reading = false
+						}
+						continue
+					}
+					reading = false
+				}
+			case <-limitCh:
+				atLimit = true
+				limitCh = nil
+			}
+		}
+		if err == nil {
+			r.mu.Lock()
+			failure := r.failure
+			r.mu.Unlock()
+			if failure != nil {
+				err = failure
+			}
+		}
+		if err != nil {
+			if currentOpen {
+				err = rec.Abort(err)
+			}
+		} else {
+			err = rec.Close()
+		}
+	}
+	if created && err != nil {
+		err = fmt.Errorf("%w; incomplete recording preserved at %s", err, r.path)
+	}
+	r.result = err
+	close(r.done)
+	m.Updater(func() {
+		if m.recording.rawClosing == r {
+			m.recording.rawClosing = nil
+		}
+		if m.recording.rawActive == r {
+			m.recording.rawActive = nil
+			m.Session.UnblockPause()
+			m.rawRecording.CompareAndSwap(r, nil)
+			r.mu.Lock()
+			if !r.closed {
+				r.closed = true
+				close(r.queue)
+			}
+			r.mu.Unlock()
+		}
+		switch {
+		case err != nil:
+			m.recording.Message = "录制错误: " + err.Error()
+		case segment > 1:
+			msg := fmt.Sprintf("录制已保存（共 %d 卷", segment)
+			if r.retention > 0 && len(segments) < segment {
+				msg += fmt.Sprintf("，保留最近 %d 卷", len(segments))
+			}
+			m.recording.Message = msg + "）"
+		case m.recording.Message == "正在保存录制":
+			m.recording.Message = "录制已保存"
+		}
+	})
 }
 
 // Shutdown stops recording and waits for its writer without requiring UI callbacks.
@@ -320,6 +787,11 @@ func (m *Model) Shutdown() error {
 		recordingErr = r.result
 		m.recording.closing = nil
 	}
+	if rr := m.recording.rawClosing; rr != nil {
+		<-rr.done
+		recordingErr = errors.Join(recordingErr, rr.result)
+		m.recording.rawClosing = nil
+	}
 	if recordingErr == nil {
 		recordingErr = m.recording.failure
 	}
@@ -334,12 +806,11 @@ func (m *Model) ReplayRecording(path string, consume func(recording.Metadata, re
 	if path == "" || consume == nil {
 		return errors.New("replay path and consumer are required")
 	}
-	if m.recording.active != nil || m.recording.closing != nil || m.recording.replay != nil {
+	if m.recording.active != nil || m.recording.closing != nil || m.recording.rawActive != nil || m.recording.rawClosing != nil || m.recording.replay != nil {
 		return errors.New("recording or replay already active")
 	}
 	ctx, cancelScan := context.WithCancel(context.Background())
-	r := &replayRun{cancel: make(chan struct{}), commands: make(chan replayCommand, 64), ctx: ctx, cancelScan: cancelScan}
-	m.recording.duckdbWarning = ""
+	r := &replayRun{cancel: make(chan struct{}), commands: make(chan replayCommand, 64), ctx: ctx, cancelScan: cancelScan, paced: m.recording.replayPaced}
 	m.recording.replayPaused = false
 	m.recording.replayGeneration++
 	m.recording.replay = r
@@ -367,7 +838,7 @@ func (m *Model) replayCommand(cmd replayCommand) error {
 	if r.finished {
 		return errors.New("replay already finished")
 	}
-	if cmd.kind != "pause" {
+	if cmd.kind != "pause" && cmd.kind != "pace" {
 		cmd.generation = m.recording.replayGeneration + 1
 	}
 	select {
@@ -375,9 +846,12 @@ func (m *Model) replayCommand(cmd replayCommand) error {
 	default:
 		return errors.New("replay command queue full")
 	}
-	if cmd.kind == "pause" {
+	switch cmd.kind {
+	case "pause":
 		m.recording.replayPaused = cmd.paused
-	} else {
+	case "pace":
+		m.recording.replayPaced = cmd.paced
+	default:
 		m.recording.replayGeneration++
 	}
 	m.recording.Message = "回放命令已提交，文件尚未完全校验"
@@ -396,20 +870,40 @@ func (m *Model) ReplaySelect(start, end uint64) error {
 	return m.replayCommand(replayCommand{kind: "select", start: start, end: end})
 }
 
+// ReplaySetPaced turns recorded-time pacing for raw-byte replay on or off.
+// It does not invalidate the chunk currently being delivered.
+func (m *Model) ReplaySetPaced(paced bool) error {
+	return m.replayCommand(replayCommand{kind: "pace", paced: paced})
+}
+
 func (m *Model) replayWorker(r *replayRun, path string, generation uint64, consume func(recording.Metadata, recording.Sample)) {
 	reader, err := recording.Open(path)
 	if err == nil {
+		if reader.IsRaw() {
+			r.raw.Store(true)
+			m.replayRawWorker(r, reader, generation)
+			return
+		}
 		defer reader.Close()
 		paused := false
+		paced := r.paced
 		var pending *recording.Sample
+		var haveLast bool
+		var lastTime, lastWall time.Time
 		apply := func(cmd replayCommand) error {
 			switch cmd.kind {
 			case "pause":
 				paused = cmd.paused
 				reader.Pause(paused)
+				if paused {
+					haveLast = false
+				}
+			case "pace":
+				paced = cmd.paced
 			case "seek", "select":
 				generation = cmd.generation
 				pending = nil
+				haveLast = false
 				var commandErr error
 				if cmd.kind == "seek" {
 					commandErr = reader.SeekContext(r.ctx, cmd.start)
@@ -474,6 +968,29 @@ func (m *Model) replayWorker(r *replayRun, path string, generation uint64, consu
 				pending = &sample
 			}
 			sample := *pending
+			if paced && haveLast {
+				delay := sample.Time.Sub(lastTime)
+				if delay > maxReplayPacingDelay {
+					delay = maxReplayPacingDelay
+				}
+				if delay > 0 {
+					if remaining := delay - time.Since(lastWall); remaining > 0 {
+						timer := time.NewTimer(remaining)
+						select {
+						case <-r.cancel:
+							timer.Stop()
+							return
+						case cmd := <-r.commands:
+							timer.Stop()
+							if err = apply(cmd); err != nil {
+								break loop
+							}
+							continue loop
+						case <-timer.C:
+						}
+					}
+				}
+			}
 			metadata, deliveryGeneration := reader.Metadata, generation
 			ack := make(chan bool, 1)
 			m.Updater(func() {
@@ -496,12 +1013,19 @@ func (m *Model) replayWorker(r *replayRun, path string, generation uint64, consu
 				case delivered := <-ack:
 					if delivered {
 						pending = nil
+						haveLast = true
+						lastTime = sample.Time
+						lastWall = time.Now()
 					}
 					waiting = false
 				}
 			}
 		}
 	}
+	m.finishReplayWorker(r, err)
+}
+
+func (m *Model) finishReplayWorker(r *replayRun, err error) {
 	r.mu.Lock()
 	r.finished = true
 	pendingCommands := len(r.commands)
@@ -531,6 +1055,152 @@ func (m *Model) replayWorker(r *replayRun, path string, generation uint64, consu
 		}
 	})
 }
+
+// replayRawWorker streams raw chunks from a raw-byte recording into the
+// terminal and decoder on the UI thread. When recorded-time pacing is enabled,
+// chunks are delivered according to their recorded receive timestamps.
+func (m *Model) replayRawWorker(r *replayRun, reader *recording.Replay, generation uint64) {
+	defer reader.Close()
+	paused := false
+	paced := r.paced
+	var pending *recording.RawChunk
+	var haveLast bool
+	var lastTime, lastWall time.Time
+	apply := func(cmd replayCommand) error {
+		switch cmd.kind {
+		case "pause":
+			paused = cmd.paused
+			reader.Pause(paused)
+			if paused {
+				// Resuming must not burst through the pause duration.
+				haveLast = false
+			}
+		case "pace":
+			paced = cmd.paced
+		case "seek", "select":
+			generation = cmd.generation
+			pending = nil
+			haveLast = false
+			var commandErr error
+			if cmd.kind == "seek" {
+				commandErr = reader.SeekContext(r.ctx, cmd.start)
+			} else {
+				commandErr = reader.Select(cmd.start, cmd.end)
+			}
+			if commandErr != nil {
+				return fmt.Errorf("%s command failed: %w", cmd.kind, commandErr)
+			}
+			m.Updater(func() {
+				if m.recording.replay == r && m.recording.replayGeneration == cmd.generation {
+					m.selection.Clear()
+					m.Chart.Clear()
+				}
+			})
+		}
+		return nil
+	}
+	var err error
+loop:
+	for {
+		select {
+		case <-r.cancel:
+			return
+		case cmd := <-r.commands:
+			if err = apply(cmd); err != nil {
+				break loop
+			}
+			continue
+		default:
+		}
+		if paused {
+			select {
+			case <-r.cancel:
+				return
+			case cmd := <-r.commands:
+				if err = apply(cmd); err != nil {
+					break loop
+				}
+			}
+			continue
+		}
+		if pending == nil {
+			var chunk recording.RawChunk
+			chunk, err = reader.NextRawContext(r.ctx)
+			if err != nil {
+				r.mu.Lock()
+				select {
+				case cmd := <-r.commands:
+					r.mu.Unlock()
+					if err = apply(cmd); err != nil {
+						break loop
+					}
+					continue
+				default:
+					r.finished = true
+					r.mu.Unlock()
+				}
+				break
+			}
+			pending = &chunk
+		}
+		chunk := *pending
+		if paced && haveLast {
+			delay := chunk.Time.Sub(lastTime)
+			if delay > maxReplayPacingDelay {
+				delay = maxReplayPacingDelay
+			}
+			if delay > 0 {
+				if remaining := delay - time.Since(lastWall); remaining > 0 {
+					timer := time.NewTimer(remaining)
+					select {
+					case <-r.cancel:
+						timer.Stop()
+						return
+					case cmd := <-r.commands:
+						timer.Stop()
+						if err = apply(cmd); err != nil {
+							break loop
+						}
+						// A command can pause, seek or change pacing; let the
+						// outer loop re-evaluate before delivering.
+						continue loop
+					case <-timer.C:
+					}
+				}
+			}
+		}
+		deliveryGeneration := generation
+		ack := make(chan bool, 1)
+		m.Updater(func() {
+			valid := m.recording.replay == r && !m.recording.replayPaused && m.recording.replayGeneration == deliveryGeneration
+			if valid {
+				m.handleReplayRawChunk(chunk.Data, chunk.Time)
+				r.delivered = true
+			}
+			ack <- valid
+		})
+		waiting := true
+		for waiting {
+			select {
+			case <-r.cancel:
+				return
+			case cmd := <-r.commands:
+				if err = apply(cmd); err != nil {
+					break loop
+				}
+			case delivered := <-ack:
+				if delivered {
+					pending = nil
+					haveLast = true
+					lastTime = chunk.Time
+					lastWall = time.Now()
+				}
+				waiting = false
+			}
+		}
+	}
+	m.finishReplayWorker(r, err)
+}
 func (m *Model) ReplayStop() {
 	if r := m.recording.replay; r != nil {
 		m.recording.replay = nil
@@ -553,7 +1223,7 @@ func (m *Model) leaveReplayDisplay() {
 			m.arrival.reset()
 			m.rxLast = time.Time{}
 		}
-		if partial {
+		if partial || len(m.Decoder.buf) > 0 {
 			m.Decoder.discardPartialLine()
 		}
 	}

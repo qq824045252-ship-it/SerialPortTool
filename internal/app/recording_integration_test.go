@@ -31,7 +31,7 @@ func waitRecording(t *testing.T, updates chan func(), done func() bool) {
 }
 func TestRecordingDecodedSamplesAndReplay(t *testing.T) {
 	m, updates := recordingTestModel()
-	path := filepath.Join(t.TempDir(), "data.jsonl")
+	path := filepath.Join(t.TempDir(), "data.db")
 	if err := m.RecordingStart(path); err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +73,7 @@ func TestRecordingDecodedSamplesAndReplay(t *testing.T) {
 }
 func TestRecordingSchemaChangeFails(t *testing.T) {
 	m, updates := recordingTestModel()
-	path := filepath.Join(t.TempDir(), "data.jsonl")
+	path := filepath.Join(t.TempDir(), "data.db")
 	if err := m.RecordingStart(path); err != nil {
 		t.Fatal(err)
 	}

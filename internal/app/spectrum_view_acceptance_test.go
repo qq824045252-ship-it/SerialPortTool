@@ -57,7 +57,7 @@ func TestSpectrumFullViewReferenceAndLayout(t *testing.T) {
 	if !tt.HasText("● 参考（已冻结）") {
 		t.Fatal("reference missing")
 	}
-	tt.Scroll(1000, 500, 0, -500)
+	tt.Scroll(1000, 500, 0, -100000)
 	tt.Frame()
 	s.Rate = "bad"
 	if err := tt.Click("应用频谱设置"); err != nil {

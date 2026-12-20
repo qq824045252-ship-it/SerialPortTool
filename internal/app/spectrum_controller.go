@@ -701,7 +701,7 @@ func spectrumSampleCenter(times []time.Time) time.Time {
 // spectrumSetHistory publishes the retained windows on the plot's time axis;
 // the settings rail owns the explanation of how they were produced.
 func (s *spectrumState) spectrumSetHistory() {
-	s.plot.SetHistory(s.history, 0.5/s.interval.Seconds(), float64(s.size-s.overlap)*s.interval.Seconds())
+	s.plot.SetHistoryView(s.history, 0.5/s.interval.Seconds(), float64(s.size-s.overlap)*s.interval.Seconds())
 	if len(s.historyTimes) > 0 {
 		s.plot.SetHistoryTiming(s.historyTimes[0])
 	}
@@ -745,8 +745,9 @@ func (m *Model) spectrumUpdatePlot(result Spectrum, live bool) {
 			s.averaged[i] += (v - s.averaged[i]) / float64(s.averageCount)
 		}
 	}
-	display := append([]float64(nil), s.averaged...)
+	display := s.averaged
 	if s.activeHold {
+		display = append([]float64(nil), s.averaged...)
 		if len(s.held) != len(display) {
 			s.held = append([]float64(nil), display...)
 		}

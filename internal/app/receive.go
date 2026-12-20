@@ -35,6 +35,12 @@ func (m *Model) handleRXAt(data []byte, received time.Time) {
 		m.Decoder.skipUntilNewline = data[len(data)-1] != '\n'
 		return
 	}
+	m.decodeAndPlot(data, received)
+}
+
+// decodeAndPlot feeds received bytes through the telemetry decoder, chart and
+// spectrum. Shared by the live receive path and raw-byte replay.
+func (m *Model) decodeAndPlot(data []byte, received time.Time) {
 	packets, discarded := m.Decoder.feedChecked(string(data))
 	if discarded && m.recording.active != nil {
 		m.recordingFail(m.recording.active, errors.New("telemetry line discarded or decoder buffer overflow"))
@@ -63,6 +69,15 @@ func (m *Model) handleRXAt(data []byte, received time.Time) {
 		m.Chart.Push(pkt.Values...)
 	}
 	m.lockCadence()
+}
+
+// handleReplayRawChunk replays one captured raw chunk on the UI thread.
+func (m *Model) handleReplayRawChunk(data []byte, received time.Time) {
+	if len(data) == 0 {
+		return
+	}
+	m.appendTerminalRX(data, received)
+	m.decodeAndPlot(data, received)
 }
 
 func (m *Model) appendTerminalRX(data []byte, received time.Time) {

@@ -379,14 +379,26 @@ func TestHandleRXEmptiesTheSessionRing(t *testing.T) {
 	// the polling ring would fill behind the view and eventually make the
 	// statistics card report an "溢出" for bytes that were displayed. Every
 	// handled chunk empties it; the byte counters and rates are untouched.
-	m, mb := newTestModel(t)
+	mb := serial.NewMockBackend(
+		serial.PortInfo{Name: "COM1", Description: "Test Port 1", IsUSB: true},
+		serial.PortInfo{Name: "COM2", Description: "Test Port 2"},
+	)
+	queue := &queuedUpdater{}
+	m := New(mb, queue.update)
 	if err := m.Open(); err != nil {
 		t.Fatalf("Open: %v", err)
 	}
-	defer m.Close()
+	defer func() {
+		_ = m.Close()
+		queue.drain()
+	}()
 
 	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) && m.CurrentState() != serial.StateConnected {
+	for time.Now().Before(deadline) {
+		queue.drain()
+		if m.CurrentState() == serial.StateConnected {
+			break
+		}
 		time.Sleep(2 * time.Millisecond)
 	}
 	port := mb.LastPort()
@@ -402,6 +414,7 @@ func TestHandleRXEmptiesTheSessionRing(t *testing.T) {
 	// the bytes counted and the ring emptied by HandleRX.
 	deadline = time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
+		queue.drain()
 		st := m.Session.Stats()
 		if st.RXBytes >= uint64(len(payload)) && st.RXBuffered == 0 {
 			break

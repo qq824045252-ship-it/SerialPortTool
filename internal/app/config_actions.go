@@ -15,24 +15,30 @@ import (
 // ExportConfig exports current settings as JSON.
 func (m *Model) ExportConfig() ([]byte, error) {
 	cfg := AppConfig{
-		Port:              m.SelectedPort,
-		BaudRate:          m.SelectedBaud,
-		CustomBaud:        m.CustomBaud,
-		DataBits:          m.SelectedDataBits,
-		Parity:            m.SelectedParity,
-		StopBits:          m.SelectedStopBits,
-		FlowControl:       m.SelectedFlow,
-		HexMode:           m.HexMode,
-		ShowTimestamp:     m.ShowTimestamp,
-		Autoscroll:        m.Autoscroll,
-		SendFormat:        m.SendFormat,
-		SendNewline:       m.SendNewline,
-		SendInput:         m.SendInput,
-		TimedIntervalMs:   m.TimedSendIntervalMs,
-		SendHistory:       append([]string{}, m.SendHistory...),
-		ChartDelimiter:    m.Decoder.Delimiter,
-		ChartWindow:       strconv.Itoa(m.Chart.Window()),
-		TelemetryMetadata: m.Decoder.metadata,
+		Port:               m.SelectedPort,
+		BaudRate:           m.SelectedBaud,
+		CustomBaud:         m.CustomBaud,
+		DataBits:           m.SelectedDataBits,
+		Parity:             m.SelectedParity,
+		StopBits:           m.SelectedStopBits,
+		FlowControl:        m.SelectedFlow,
+		HexMode:            m.HexMode,
+		ShowTimestamp:      m.ShowTimestamp,
+		Autoscroll:         m.Autoscroll,
+		SendFormat:         m.SendFormat,
+		SendNewline:        m.SendNewline,
+		SendInput:          m.SendInput,
+		TimedIntervalMs:    m.TimedSendIntervalMs,
+		SendHistory:        append([]string{}, m.SendHistory...),
+		ChartDelimiter:     m.Decoder.Delimiter,
+		ChartWindow:        strconv.Itoa(m.Chart.Window()),
+		RecordingMaxMB:     m.RecordingMaxMB,
+		RecordingRetention: m.RecordingRetention,
+		RecordingBatchRows: m.RecordingBatchRows,
+		RecordingBatchMs:   m.RecordingBatchMs,
+		RecordingSync:      m.RecordingSync,
+		TerminalLineRunes:  m.TerminalLineRunes,
+		TelemetryMetadata:  m.Decoder.metadata,
 	}
 	switch {
 	case cfg.ChartDelimiter == "\t":
@@ -126,6 +132,21 @@ func (m *Model) ImportConfig(data []byte) error {
 		m.ChartWindow = cfg.ChartWindow
 		m.Chart.SetWindow(window)
 	}
+	m.RecordingMaxMB = cfg.RecordingMaxMB
+	m.RecordingRetention = cfg.RecordingRetention
+	if cfg.RecordingBatchRows > 0 {
+		m.RecordingBatchRows = cfg.RecordingBatchRows
+	}
+	if cfg.RecordingBatchMs > 0 {
+		m.RecordingBatchMs = cfg.RecordingBatchMs
+	}
+	if cfg.RecordingSync != "" {
+		m.RecordingSync = cfg.RecordingSync
+	}
+	if cfg.TerminalLineRunes > 0 {
+		m.TerminalLineRunes = cfg.TerminalLineRunes
+		m.Term.SetLineRuneLimit(int(cfg.TerminalLineRunes))
+	}
 	return nil
 }
 
@@ -153,6 +174,15 @@ func (cfg *AppConfig) validateOptions() error {
 	}
 	if cfg.TimedIntervalMs != 0 && !validTimedSendInterval(cfg.TimedIntervalMs) {
 		return fmt.Errorf("定时发送间隔必须在 1–%d ms 之间", maxTimedSendIntervalMs)
+	}
+	if cfg.RecordingMaxMB < 0 || cfg.RecordingRetention < 0 || cfg.RecordingBatchRows < 0 || cfg.RecordingBatchMs < 0 {
+		return errors.New("录制设置不能为负数")
+	}
+	if cfg.RecordingSync != "" && !slices.Contains(RecordingSyncOptions, cfg.RecordingSync) {
+		return fmt.Errorf("录制同步模式无效：%q", cfg.RecordingSync)
+	}
+	if cfg.TerminalLineRunes < 0 {
+		return errors.New("终端单行上限不能为负数")
 	}
 	if cfg.BaudRate != "" && !slices.Contains(BaudRateOptions, cfg.BaudRate) {
 		cfg.BaudRate, cfg.CustomBaud = "自定义", cfg.BaudRate

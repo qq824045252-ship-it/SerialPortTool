@@ -14,7 +14,7 @@ func TestRecordingMetadataBoundariesReplay(t *testing.T) {
 	if err := m.ConfigureTelemetryMetadata(cfg); err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(t.TempDir(), "capture.jsonl")
+	path := filepath.Join(t.TempDir(), "capture.db")
 	if err := m.RecordingStart(path); err != nil {
 		t.Fatal(err)
 	}

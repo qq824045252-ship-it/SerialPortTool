@@ -1,18 +1,16 @@
 package recording
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"io"
-	"os"
 	"path/filepath"
 	"testing"
 	"time"
 )
 
 func TestReplayControlBoundaries(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "capture")
+	path := filepath.Join(t.TempDir(), "capture.db")
 	w, err := Start(path, Metadata{Channels: []Channel{{Name: "x"}}, TimeBase: "host"}, 8)
 	if err != nil {
 		t.Fatal(err)
@@ -98,7 +96,7 @@ func TestReplayControlBoundaries(t *testing.T) {
 }
 
 func TestReplaySelectionDoesNotVerifyUnreadTail(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "capture")
+	path := filepath.Join(t.TempDir(), "capture.db")
 	w, err := Start(path, Metadata{Channels: []Channel{{Name: "x"}}, TimeBase: "host"}, 4)
 	if err != nil {
 		t.Fatal(err)
@@ -112,17 +110,14 @@ func TestReplaySelectionDoesNotVerifyUnreadTail(t *testing.T) {
 	if err := w.Close(); err != nil {
 		t.Fatal(err)
 	}
-	data, err := os.ReadFile(path)
-	if err != nil {
+	// The declared sample count no longer matches the rows: a bounded selection
+	// must end at its own boundary without checking the tail; only a full read
+	// reaches the summary check.
+	db := openTestDB(t, path)
+	if _, err := db.Exec(`UPDATE sessions SET sample_count = 99 WHERE session_id = 1`); err != nil {
 		t.Fatal(err)
 	}
-	changed := bytes.Replace(data, []byte(`222`), []byte(`223`), 1)
-	if bytes.Equal(data, changed) {
-		t.Fatal("sample not found")
-	}
-	if err := os.WriteFile(path, changed, 0600); err != nil {
-		t.Fatal(err)
-	}
+	_ = db.Close()
 	r, err := Open(path)
 	if err != nil {
 		t.Fatal(err)
@@ -146,6 +141,6 @@ func TestReplaySelectionDoesNotVerifyUnreadTail(t *testing.T) {
 		}
 	}
 	if _, err := r.Next(); !errors.Is(err, ErrCorrupt) {
-		t.Fatalf("expected corrupt footer: %v", err)
+		t.Fatalf("expected corrupt summary: %v", err)
 	}
 }

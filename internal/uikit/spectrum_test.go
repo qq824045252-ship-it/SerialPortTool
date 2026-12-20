@@ -430,3 +430,41 @@ func TestSpectrumPlotNativeViews(t *testing.T) {
 		t.Fatal("static plot should not schedule frames")
 	}
 }
+
+func benchmarkSpectrumHeatmap(b *testing.B, streaming bool) {
+	s := NewSpectrumPlot()
+	s.SetMode(SpectrumHeatmap)
+	history := make([][]float64, 120)
+	for i := range history {
+		row := make([]float64, 512)
+		for j := range row {
+			row[j] = math.Abs(math.Sin(float64(i+j) * 0.01))
+		}
+		history[i] = row
+	}
+	s.SetHistory(history, 1000, 0.01)
+	tt := ui.NewTester(func(ctx *ui.Context) { s.View(ctx) }, 900, 600)
+	tt.Frame()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		if streaming {
+			// A live spectrogram replaces its history every frame, which bumps
+			// the version and forces the raster to be recomputed.
+			s.SetHistoryView(history, 1000, 0.01)
+		}
+		tt.Frame()
+	}
+}
+
+// BenchmarkSpectrumHeatmapStatic is a redraw whose data and settings did not
+// change (for example, moving the selection cursor): the raster cache hits.
+func BenchmarkSpectrumHeatmapStatic(b *testing.B) {
+	benchmarkSpectrumHeatmap(b, false)
+}
+
+// BenchmarkSpectrumHeatmapStreaming is a live spectrogram frame: new history
+// arrives every frame, so the peak scan and cell raster both run.
+func BenchmarkSpectrumHeatmapStreaming(b *testing.B) {
+	benchmarkSpectrumHeatmap(b, true)
+}

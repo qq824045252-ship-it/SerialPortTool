@@ -51,8 +51,14 @@ func TestTerminalTimedSendRunsFromCheckbox(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
+	// A tick may already be inside Write when the checkbox is cleared; let it
+	// land, then require that no further send starts.
+	time.Sleep(30 * time.Millisecond)
 	queue.drain()
-	if m.TimedSendEnabled || len(port.Written()) != len(written) {
+	settled := len(port.Written())
+	time.Sleep(50 * time.Millisecond)
+	queue.drain()
+	if m.TimedSendEnabled || len(port.Written()) != settled {
 		t.Fatal("timed send continued after the checkbox was cleared")
 	}
 }
@@ -101,7 +107,7 @@ func TestChartUIAppliesOnlyTheSelectedGroup(t *testing.T) {
 		t.Fatal("display apply lost samples or committed a pending channel name")
 	}
 	m.ChartWindow = "100"
-	tt.Scroll(1010, 550, 0, 3000)
+	tt.Scroll(1010, 550, 0, 1200)
 	tt.Frame()
 	if err := tt.Click("应用通道设置"); err != nil {
 		t.Fatal(err)
