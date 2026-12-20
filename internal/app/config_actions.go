@@ -12,6 +12,7 @@ import (
 	"github.com/qq824045252-ship-it/SerialPortTool/internal/commands"
 	"github.com/qq824045252-ship-it/SerialPortTool/internal/framing"
 	"github.com/qq824045252-ship-it/SerialPortTool/internal/serial"
+	"github.com/qq824045252-ship-it/SerialPortTool/internal/telemetry"
 )
 
 // ExportConfig exports current settings as JSON.
@@ -48,7 +49,11 @@ func (m *Model) ExportConfig() ([]byte, error) {
 		FramingIncludeDelimiter: m.FramingIncludeDelimiter,
 		CommandPresets:          append([]commands.Preset(nil), m.CommandPresets...),
 		PresetQueueIntervalMs:   m.PresetQueueIntervalMs,
+		BinaryProtocol:          m.BinaryProtocol,
 		TelemetryMetadata:       m.Decoder.Metadata,
+	}
+	if m.binaryActive() {
+		cfg.BinaryConfig = &m.BinaryConfig
 	}
 	switch {
 	case cfg.ChartDelimiter == "\t":
@@ -183,6 +188,19 @@ func (m *Model) ImportConfig(data []byte) error {
 	}
 	m.ensurePresetSelection()
 	m.rebuildFramer()
+	if cfg.BinaryProtocol != "" || cfg.BinaryConfig != nil {
+		protocol := cfg.BinaryProtocol
+		if protocol == "" {
+			protocol = m.BinaryProtocol
+		}
+		var bc telemetry.BinaryConfig
+		if cfg.BinaryConfig != nil {
+			bc = *cfg.BinaryConfig
+		}
+		if err := m.SetBinaryProtocol(protocol, bc); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -241,6 +259,28 @@ func (cfg *AppConfig) validateOptions() error {
 	}
 	if cfg.PresetQueueIntervalMs != 0 && !validTimedSendInterval(cfg.PresetQueueIntervalMs) {
 		return fmt.Errorf("快捷指令队列间隔必须在 1–%d ms 之间", maxTimedSendIntervalMs)
+	}
+	if cfg.BinaryProtocol != "" {
+		valid := false
+		for _, opt := range BinaryProtocolOptions {
+			if opt == cfg.BinaryProtocol {
+				valid = true
+				break
+			}
+		}
+		if !valid {
+			return fmt.Errorf("二进制协议无效：%q", cfg.BinaryProtocol)
+		}
+		if cfg.BinaryProtocol != "text" {
+			if cfg.BinaryConfig == nil {
+				return fmt.Errorf("二进制协议 %q 缺少 binary_config", cfg.BinaryProtocol)
+			}
+			bc := *cfg.BinaryConfig
+			bc.Protocol = cfg.BinaryProtocol
+			if _, err := telemetry.NewBinaryDecoder(bc); err != nil {
+				return err
+			}
+		}
 	}
 	if cfg.BaudRate != "" && !slices.Contains(BaudRateOptions, cfg.BaudRate) {
 		cfg.BaudRate, cfg.CustomBaud = "自定义", cfg.BaudRate

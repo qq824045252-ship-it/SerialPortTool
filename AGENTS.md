@@ -18,61 +18,56 @@ TypeScript/HTML simulator (`server.ts`, `server.js`, `public/index.html`,
 runs them; they remain only in git history (`125ccf1` and earlier), which is
 where to look when a behaviour has to be compared with the old implementation.
 
-## Toolchain
+## Toolchain (Linux-first wrap-up)
 
-`go` and `mygo` are **not on PATH** on this machine. Prefix every shell command:
+This release is developed and verified on Linux (Go 1.27.x, amd64). `go` is on
+`PATH`; MyGo is pinned as a Go tool in `go.mod`:
 
-```powershell
-$env:PATH="C:\Users\servi\AppData\Local\Programs\Go\bin;C:\Users\servi\go\bin;$env:PATH"
-```
-
-| Tool | Absolute path | Version |
+| Tool | Path / invocation | Version |
 |---|---|---|
-| go | `C:\Users\servi\AppData\Local\Programs\Go\bin\go.exe` | go1.27.1 windows/amd64 |
-| mygo | `C:\Users\servi\go\bin\mygo.exe` | mygo 0.5.5 |
+| go | `go` (on PATH) | go1.27.x linux/amd64 |
+| mygo | `go tool mygo` | mygo 0.5.5 |
+
+The historical Windows paths (`C:\Users\servi\...`) only apply to the old
+Windows checkout; nothing in the build requires them on Linux.
 
 Module: `github.com/qq824045252-ship-it/SerialPortTool`, `go 1.27.1`.
 Dependencies (`go list -m all`, verified): `github.com/egoist/mygo v0.5.5`,
 `github.com/oneo-me/onevra/source v0.2026.13` (UI components and palette),
-`go.bug.st/serial v1.8.0`, plus transitive `purego`, `typesetting`, `x/image`,
-`x/text`, `x/sys`, and four audio-codec modules pulled in by MyGo.
+`go.bug.st/serial v1.8.0`, `github.com/liustack/sqlite v0.11.0`,
+`github.com/parquet-go/parquet-go v0.34.0`, `golang.org/x/sys`, `x/text`,
+plus transitive `purego`, `typesetting`, `x/image` and the audio-codec
+modules pulled in by MyGo.
 
 ## Commands
 
-```powershell
-go build ./...                          # build every package
-go vet ./...                            # static analysis
-gofmt -l .                              # list unformatted files (empty == good)
-go test -count=1 ./...                  # the test suite
-$env:CGO_ENABLED=0; go test -count=1 ./...   # matches MyGo native, no cgo
-go test -race -count=1 ./...            # shared state; must be clean
-go test -list '.*' ./...                # enumerate test functions
+```sh
+go build ./...                              # build every package
+go vet ./...                                # static analysis
+gofmt -l .                                  # list unformatted files (empty == good)
+CGO_ENABLED=0 go test -count=1 ./...        # matches the native, no-cgo build
+go test -race -count=1 ./...                # shared state; must be clean
+go tool mygo vet .                          # go vet + MyGo ui-lifetime checks
+go tool mygo build                          # Linux binary + .deb + .tar.gz
 ```
 
-All of the above are green as of 2026-12-14 (330 top-level test functions); `gofmt -l .` is empty.
+All of the above are green as of the v0.4.0 wrap-up (415 top-level test
+functions); `gofmt -l .` is empty.
 
-### `go tool mygo` works now
+### `go tool mygo`
 
 `go.mod` carries `tool github.com/egoist/mygo/cmd/mygo`. If a fresh checkout
 reports `go: no such tool "mygo"`, restore it with:
 
-```powershell
+```sh
 go get -tool github.com/egoist/mygo/cmd/mygo@v0.5.5
 ```
 
-Standalone commands, which always work:
-
-```powershell
-& "C:\Users\servi\go\bin\mygo.exe" vet       # go vet ./... + MyGo ui-lifetime checks
-& "C:\Users\servi\go\bin\mygo.exe" dev       # dev build with live reload
-& "C:\Users\servi\go\bin\mygo.exe" build     # production app + NSIS installer
-& "C:\Users\servi\go\bin\mygo.exe" doctor    # environment check (6/6 here)
-```
-
-`mygo build` produces `build/windows-amd64/SerialAssistant.exe` plus the NSIS
-installer; both are git-ignored. `mygo vet` is meaningful — it walks the whole
-`internal/` tree. Caveat: it only walks `GoFiles`/`CgoFiles`, so `_test.go`
-files are never analysed.
+`go tool mygo build` produces `build/linux-amd64/serialassistant`,
+`serialassistant_<version>_amd64.deb` and
+`serialassistant-<version>-linux-amd64.tar.gz` (git-ignored). `mygo vet` is
+meaningful — it walks the whole `internal/` tree. Caveat: it only walks
+`GoFiles`/`CgoFiles`, so `_test.go` files are never analysed.
 
 ## Architecture
 
@@ -82,22 +77,15 @@ internal/serial/            the serial layer, hardware-independent contract
   port.go      Settings, Settings.Validate, PortInfo, Port/Enumerator/Opener/Backend
   backend.go   RealBackend (go.bug.st/serial v1.8.0) + realPort wrapper
   mock.go      MockBackend/MockPort — a hardware-free backend for tests
-  session.go   Session: the state machine, the reader goroutine, the counters and rates
+  session.go   Session: state machine (incl. StateReconnecting), reader, counters/rates
   codec.go     ParseHex/FormatHex, SplitPackets/ChunkPacket, the RXBuffer ring
-  virtual.go   VIRTUAL_IOT 20-channel simulator + AppBackend (virtual + real)
-internal/uikit/             reusable native UI components
-  terminal.go  virtualized rope terminal: autoscroll, pause, hex, timestamp
-  chart.go     20-channel GPU chart: MinMax downsampling, axes, legend toggles
-  package.go   package docs and the component contract
-internal/app/               the application shell and its state
-  app.go       Model, connection lifecycle, send/file/config actions, rate wiring
-  view.go      header, sidebar, Terminal/Chart/File/Config tabs
-  telemetry.go line-oriented telemetry decoder (CSV, key:value, JSON)
-  config.go    JSON configuration import/export
-  theme.go     editorial card/stat/traffic chrome
-  *_test.go    model, layout and headless-UI tests
-docs/                       assessment, acceptance evidence, screenshots
-diagrams/                   self-contained SVG architecture/UI diagrams
+  virtual.go   VIRTUAL_IOT text + VIRTUAL_IOT_BIN JustFloat 20-channel simulators
+  stableid_linux.go  /dev/serial/by-id then /sys/class/tty/<name>/device
+internal/framing/           RawChunk / IdleTimeout / Delimiter framers
+internal/commands/          quick command presets + CRC-16/Modbus, CRC-8, XOR, Sum8
+internal/telemetry/         text decoder + metadata + JustFloat/Modbus/binary template
+internal/recording/         SQLite recorder/replay, CSV/Parquet/raw export
+internal/uikit/             native terminal (search/filter/highlight), chart, spectrum
 ```
 
 ### The `internal/serial` contract

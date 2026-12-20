@@ -194,6 +194,9 @@ which compiles SQLite to Go assembly and builds with `CGO_ENABLED=0`.
 | Config schema version (`config_version: 1`) + atomic temp-file/sync/rename write | done |
 | Native UI Chart (`uikit.Chart`) — 20-channel GPU polyline, MinMax downsampling, channel toggles | done |
 | Native UI Spectrum (`uikit.SpectrumPlot`) — FFT 4–2048, windows, averaging/peak hold, dB/linear, labeled Hz/kHz/MHz axis with wheel zoom, drag pan and double-click reset, spectrogram, selection analysis, CSV export | done |
+| Binary protocols (`internal/telemetry`) — JustFloat (VOFA+), Modbus RTU 03/04 register extraction, declarative JSON frame template with length/checksum/channels | done |
+| Binary simulator `VIRTUAL_IOT_BIN` + full chain test (JustFloat → chart/FFT → SQLite → Parquet) | done |
+| Data format contract for the next Rust/GPUI generation | [`docs/DATA_FORMAT.md`](docs/DATA_FORMAT.md) |
 | Telemetry decoder (`app.TelemetryDecoder`) — CSV numbers, key:value, JSON format parsing | done |
 | Recording / replay — SQLite database (WAL, FULL/NORMAL/OFF, configurable batch rows/ms), dynamic channel growth, gap-marked decoder loss, decoded telemetry or raw byte chunks, pause/seek/selection, return to live, CSV / Parquet / raw `.bin` export, size-cap rotation and retention, recorded-time pacing for telemetry and raw replay | done |
 | App Shell & Layout (`app.Model`, `view.go`) — header, sidebar, 5 tabs (Terminal, Chart, Spectrum, File, Config); the spectrum follows the chart so both instrument views read as one group | done |
@@ -258,7 +261,10 @@ internal/serial/        the serial core — hardware-independent contract
   mock.go               MockBackend/MockPort for hardware-free tests
   session.go            the state machine, reader goroutine and counters
   codec.go              HEX codec, packet splitting, the RX ring buffer
-  virtual.go            VIRTUAL_IOT 20-channel simulator backend
+  virtual.go            VIRTUAL_IOT 20-channel text + VIRTUAL_IOT_BIN JustFloat simulators
+internal/framing/        RawChunk / IdleTimeout / Delimiter framing
+internal/commands/       quick command presets and checksums
+internal/telemetry/      text decoder, metadata, JustFloat/Modbus/binary template decoders
 internal/recording/     SQLite recorder/replay (liustack/sqlite, WAL, batched commits)
 internal/uikit/         terminal, 20-channel chart, spectrum plot
 internal/app/           model, view (5 tabs), telemetry decoder, spectrum, config

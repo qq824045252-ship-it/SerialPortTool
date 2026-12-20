@@ -97,13 +97,21 @@ func (m *Model) selectionMetadataBoundary() {
 
 // virtualDeviceLive reports whether the live link is the built-in simulator.
 func (m *Model) virtualDeviceLive() bool {
-	return !m.recording.replayDisplay && m.Session.State() == serial.StateConnected && m.Session.Settings().Port == serial.VirtualIOTPortName
+	port := m.Session.Settings().Port
+	return !m.recording.replayDisplay && m.Session.State() == serial.StateConnected &&
+		(port == serial.VirtualIOTPortName || port == serial.VirtualIOTBinPortName)
 }
 
 // virtualDeviceConfigured reports whether the simulator owns the sampling rate,
 // whether it is connected or merely selected in the port form.
 func (m *Model) virtualDeviceConfigured() bool {
-	return !m.recording.replayDisplay && (m.virtualDeviceLive() || (m.Session.State() != serial.StateConnected && m.SelectedPort == serial.VirtualIOTPortName))
+	if m.recording.replayDisplay {
+		return false
+	}
+	if m.Session.State() == serial.StateConnected {
+		return m.virtualDeviceLive()
+	}
+	return m.SelectedPort == serial.VirtualIOTPortName || m.SelectedPort == serial.VirtualIOTBinPortName
 }
 
 // virtualGridSampling reports whether samples follow the simulator's configured

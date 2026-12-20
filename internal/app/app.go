@@ -11,6 +11,7 @@ import (
 	"github.com/qq824045252-ship-it/SerialPortTool/internal/commands"
 	"github.com/qq824045252-ship-it/SerialPortTool/internal/framing"
 	"github.com/qq824045252-ship-it/SerialPortTool/internal/serial"
+	"github.com/qq824045252-ship-it/SerialPortTool/internal/telemetry"
 	"github.com/qq824045252-ship-it/SerialPortTool/internal/uikit"
 )
 
@@ -125,6 +126,11 @@ type Model struct {
 	TerminalSearchFocus     bool
 	TerminalHighlights      [4]string
 	ShortcutsOpen           bool
+
+	// Phase 3: binary protocol decoding
+	BinaryProtocol string
+	BinaryConfig   telemetry.BinaryConfig
+	binaryDecoder  *telemetry.BinaryDecoder
 
 	// Phase 2: quick command presets and their delayed queue
 	CommandPresets        []commands.Preset
@@ -259,6 +265,7 @@ func New(backend serial.Backend, updater func(func())) *Model {
 		TerminalEncoding:      "UTF-8",
 		CommandPresets:        DefaultCommandPresets(),
 		PresetQueueIntervalMs: 1000,
+		BinaryProtocol:        "text",
 		SendFormat:            "ASCII",
 		SendNewline:           "CRLF",
 		SendHistory:           []string{"AT", "AT+VERSION", "HELLO"},
@@ -331,10 +338,13 @@ func New(backend serial.Backend, updater func(func())) *Model {
 				m.Decoder.Reset()
 				m.resetFraming()
 				m.textDecoder.Reset()
+				if m.binaryDecoder != nil {
+					m.binaryDecoder.Reset()
+				}
 				m.arrival.reset()
 				m.rxLast = time.Time{}
 			}
-			if st == serial.StateConnected && m.Session.Settings().Port == serial.VirtualIOTPortName {
+			if st == serial.StateConnected && (m.Session.Settings().Port == serial.VirtualIOTPortName || m.Session.Settings().Port == serial.VirtualIOTBinPortName) {
 				// Open returns before the driver has handed out a port, so
 				// the virtual device's sampling rate has to be applied here,
 				// once the port exists. A real serial line has no sampling

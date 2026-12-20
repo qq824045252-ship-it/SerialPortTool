@@ -208,7 +208,7 @@ func optionsWithCurrent(options []string, current string) []string {
 func (m *Model) SetStreamingRate(rateStr string) {
 	m.SelectedRate = rateStr
 	m.applyStreamingRate(rateStr)
-	if m.Session.State() == serial.StateConnected && m.Session.Settings().Port == serial.VirtualIOTPortName && !m.recording.replayDisplay {
+	if m.Session.State() == serial.StateConnected && (m.Session.Settings().Port == serial.VirtualIOTPortName || m.Session.Settings().Port == serial.VirtualIOTBinPortName) && !m.recording.replayDisplay {
 		m.spectrumVirtualRate()
 	}
 }
@@ -404,6 +404,9 @@ func (m *Model) SelectedPortDetails() string {
 	}
 	if m.SelectedPort == serial.VirtualIOTPortName {
 		return serial.VirtualIOTDescription
+	}
+	if m.SelectedPort == serial.VirtualIOTBinPortName {
+		return serial.VirtualIOTBinDescription
 	}
 	return m.SelectedPort
 }

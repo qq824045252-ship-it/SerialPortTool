@@ -202,7 +202,7 @@ func (m *Model) renderSidebar(c *ui.Context) {
 					// this control for a COM port invited a setting that
 					// could never take effect. It is listed only while the
 					// virtual device is the selected port.
-					if m.SelectedPort == serial.VirtualIOTPortName {
+					if m.SelectedPort == serial.VirtualIOTPortName || m.SelectedPort == serial.VirtualIOTBinPortName {
 						ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 							components.Text(c, "虚拟设备采样率").FontSize(10).TextColor(t.TextMuted).SingleLine().Shrink(0)
 							oldRate := m.SelectedRate
@@ -792,6 +792,7 @@ func (m *Model) renderConfigTab(c *ui.Context) {
 		components.Text(c, "预设包含串口、终端、发送、曲线数据点数量与遥测解析设置").FontSize(11).TextColor(t.TextMuted)
 
 		m.renderTelemetryMetadataSettings(c)
+		m.renderBinaryProtocolSettings(c)
 		m.renderCommandPresets(c)
 
 		// Diagnostic Info Box

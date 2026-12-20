@@ -62,6 +62,10 @@ func (m *Model) handleFrame(data []byte, received time.Time) {
 		}
 		return
 	}
+	if m.binaryActive() {
+		m.decodeBinary(data, received)
+		return
+	}
 	if len(display) > 0 {
 		m.decodeAndPlot(display, received)
 	}

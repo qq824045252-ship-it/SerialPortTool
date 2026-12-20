@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/qq824045252-ship-it/SerialPortTool/internal/commands"
+	"github.com/qq824045252-ship-it/SerialPortTool/internal/telemetry"
 )
 
 // ConfigVersion is the schema version written by ExportConfig. Version 0
@@ -46,6 +47,8 @@ type AppConfig struct {
 	FramingIncludeDelimiter bool                     `json:"framing_include_delimiter,omitempty"`
 	CommandPresets          []commands.Preset        `json:"command_presets,omitempty"`
 	PresetQueueIntervalMs   float64                  `json:"preset_queue_interval_ms,omitempty"`
+	BinaryProtocol          string                   `json:"binary_protocol,omitempty"`
+	BinaryConfig            *telemetry.BinaryConfig  `json:"binary_config,omitempty"`
 	TelemetryMetadata       *TelemetryMetadataConfig `json:"telemetry_metadata,omitempty"`
 }
 
@@ -79,6 +82,7 @@ func DefaultConfig() AppConfig {
 		FramingDelimiter:      "\\n",
 		CommandPresets:        DefaultCommandPresets(),
 		PresetQueueIntervalMs: 1000,
+		BinaryProtocol:        "text",
 	}
 }
 

@@ -2,6 +2,7 @@ package serial
 
 import (
 	"bytes"
+	"encoding/binary"
 	"math"
 	"strconv"
 	"sync"
@@ -11,8 +12,14 @@ import (
 // VirtualIOTPortName is the well-known identifier for the simulated sensor device.
 const VirtualIOTPortName = "VIRTUAL_IOT"
 
+// VirtualIOTBinPortName is the simulated binary device speaking VOFA+ JustFloat.
+const VirtualIOTBinPortName = "VIRTUAL_IOT_BIN"
+
 // VirtualIOTDescription is the descriptive label shown in the port list.
 const VirtualIOTDescription = "虚拟物联网设备 (20通道遥测仿真)"
+
+// VirtualIOTBinDescription is the descriptive label for the binary simulator.
+const VirtualIOTBinDescription = "虚拟物联网二进制设备 (JustFloat 20通道仿真)"
 
 // VirtualIOTPortInfo returns the PortInfo for the simulated sensor device.
 func VirtualIOTPortInfo() PortInfo {
@@ -22,6 +29,17 @@ func VirtualIOTPortInfo() PortInfo {
 		IsUSB:        false,
 		Manufacturer: "Virtual Simulation",
 		Product:      "20-Channel IoT Sensor Array",
+	}
+}
+
+// VirtualIOTBinPortInfo returns the PortInfo for the JustFloat simulator.
+func VirtualIOTBinPortInfo() PortInfo {
+	return PortInfo{
+		Name:         VirtualIOTBinPortName,
+		Description:  VirtualIOTBinDescription,
+		IsUSB:        false,
+		Manufacturer: "Virtual Simulation",
+		Product:      "20-Channel JustFloat Sensor Array",
 	}
 }
 
@@ -227,6 +245,8 @@ func NewVirtualPort(s Settings) *VirtualPort {
 	}
 	if s.Port == VirtualIOTPortName {
 		go vp.runGenerator()
+	} else if s.Port == VirtualIOTBinPortName {
+		go vp.runBinaryGenerator()
 	}
 	return vp
 }
@@ -334,6 +354,78 @@ func (vp *VirtualPort) runGenerator() {
 		case vp.stream <- append([]byte(nil), batch...):
 		default:
 			// Ring drops if consumer is lagging
+		}
+	}
+}
+
+// appendVirtualBinaryFrame appends one 20-channel JustFloat frame
+// (little-endian float32 values + 00 00 80 7F tail) to dst.
+func appendVirtualBinaryFrame(dst []byte, elapsed time.Duration) []byte {
+	t := elapsed.Seconds()
+	waveSin, waveCos := math.Sincos(t * 0.8)
+	noiseSin, noiseCos := math.Sincos(t * 3.7)
+	var scratch [4]byte
+	for i := range channelSpecs[:] {
+		c := &channelSpecs[i]
+		wave := (waveSin*c.waveCos + waveCos*c.waveSin) * c.waveScale
+		noise := ((noiseSin*c.noiseCos + noiseCos*c.noiseSin) * 0.5) * c.noiseScale
+		val := c.base + wave + noise
+		if val < 0 {
+			val = 0
+		}
+		binary.LittleEndian.PutUint32(scratch[:], math.Float32bits(float32(val)))
+		dst = append(dst, scratch[:]...)
+	}
+	return append(dst, 0x00, 0x00, 0x80, 0x7F)
+}
+
+// runBinaryGenerator mirrors runGenerator for VIRTUAL_IOT_BIN, emitting
+// JustFloat frames on the same configured grid.
+func (vp *VirtualPort) runBinaryGenerator() {
+	start := time.Now()
+	next := start
+	interval := vp.Interval()
+	period := virtualBatchPeriod(interval)
+	ticker := time.NewTicker(period)
+	defer ticker.Stop()
+	frame := make([]byte, 0, 20*4+4)
+	batch := make([]byte, 0, (20*4+4)*virtualBatchMaxLines)
+
+	for {
+		select {
+		case <-vp.closed:
+			return
+		case <-ticker.C:
+		}
+		if d := vp.Interval(); d != interval {
+			interval = d
+			if p := virtualBatchPeriod(interval); p != period {
+				period = p
+				ticker.Reset(p)
+			}
+		}
+		if interval < time.Millisecond {
+			interval = time.Millisecond
+		}
+
+		now := time.Now()
+		batch = batch[:0]
+		produced := 0
+		for ; produced < virtualBatchMaxLines && !next.After(now); produced++ {
+			frame = appendVirtualBinaryFrame(frame[:0], next.Sub(start))
+			batch = append(batch, frame...)
+			next = next.Add(interval)
+		}
+		if len(batch) == 0 {
+			continue
+		}
+		if produced == virtualBatchMaxLines && !next.After(now) {
+			missed := int64(now.Sub(next)/interval) + 1
+			next = next.Add(time.Duration(missed) * interval)
+		}
+		select {
+		case vp.stream <- append([]byte(nil), batch...):
+		default:
 		}
 	}
 }
@@ -478,15 +570,15 @@ func NewAppBackend(real Backend) *AppBackend {
 	return &AppBackend{real: real}
 }
 
-// Ports returns all real ports plus VIRTUAL_IOT at the top.
+// Ports returns all real ports plus VIRTUAL_IOT and VIRTUAL_IOT_BIN at the top.
 func (ab *AppBackend) Ports() ([]PortInfo, error) {
 	realPorts, err := ab.real.Ports()
-	return append([]PortInfo{VirtualIOTPortInfo()}, realPorts...), err
+	return append([]PortInfo{VirtualIOTPortInfo(), VirtualIOTBinPortInfo()}, realPorts...), err
 }
 
 // SupportsFlowControl reports flow control options for the selected backend.
 func (ab *AppBackend) SupportsFlowControl(port string, flow FlowControl) bool {
-	if port == VirtualIOTPortName {
+	if port == VirtualIOTPortName || port == VirtualIOTBinPortName {
 		return flow == FlowNone
 	}
 	if backend, ok := ab.real.(interface {
@@ -502,7 +594,7 @@ func (ab *AppBackend) Open(s Settings) (Port, error) {
 	if err := s.Validate(); err != nil {
 		return nil, err
 	}
-	if s.Port == VirtualIOTPortName {
+	if s.Port == VirtualIOTPortName || s.Port == VirtualIOTBinPortName {
 		if !ab.SupportsFlowControl(s.Port, s.FlowControl) {
 			return nil, ErrFlowControlUnsupported
 		}

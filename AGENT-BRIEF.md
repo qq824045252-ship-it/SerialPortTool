@@ -1,24 +1,20 @@
 # SerialPortTool — Agent Work Plan (MyGo native UI rewrite)
 
-> 2026-12-20 update: recording is now SQLite-only (`internal/recording`, one
-> `.db` per segment, WAL + configurable FULL/NORMAL/OFF, configurable batch
-> rows/ms); JSONL and the DuckDB mirror were removed. Recording exports CSV /
-> Parquet / raw `.bin`, rotates segments at an optional size cap with
-> current-session retention, and both telemetry and raw replay can follow the
-> recorded timestamps (2 s cap). The terminal bounds a single newline-free line
-> at 2048 runes by default (configurable in the UI/config; MyGo caret layout is
-> quadratic in line length). Current tree has 366 top-level tests; see
-> `README.md` and `docs/recording-integration.md`. The S0–S7 plan below is
-> historical.
+> 2026-12-20 wrap-up: Phases 0–3 are complete (v0.1.0–v0.4.0). The module is
+> `github.com/qq824045252-ship-it/SerialPortTool`; the Linux build is verified
+> on this host with 415 top-level tests. Phase 0 split `internal/telemetry` /
+> `internal/spectrum`; Phase 1 added StableID, StateReconnecting auto-reconnect,
+> DTR/RTS initial levels, baud 50..12M, ghost ttyS filter, permission/busy
+> hints, port watcher and CLI flags; Phase 2 added `internal/framing`,
+> `internal/commands` presets/checksums, terminal search/filter/highlight,
+> GBK/Latin-1, export/copy, shortcuts and config_version 1 with atomic write;
+> Phase 3 added JustFloat/Modbus RTU/binary template decoders, `VIRTUAL_IOT_BIN`,
+> the full JustFloat→chart/FFT→SQLite→Parquet chain test and
+> `docs/DATA_FORMAT.md`. The S0–S7 plan below is historical.
 
-Toolchain (NOT on PATH — use absolute paths):
-- go:      C:\Users\servi\AppData\Local\Programs\Go\bin\go.exe
-- mygo:    C:\Users\servi\go\bin\mygo.exe
-- PATH fix: $env:PATH="C:\Users\servi\AppData\Local\Programs\Go\bin;C:\Users\servi\go\bin;$env:PATH"
-
-Module: github.com/qq824045252-ship-it/SerialPortTool  (Go 1.27.1, no cgo)
-MyGo:   github.com/egoist/mygo v0.5.5  (source: C:\Users\servi\go\pkg\mod\github.com\egoist\mygo@v0.5.5)
-Serial: go.bug.st/serial v1.8.0
+Toolchain on this Linux host: `go` on PATH (go1.27.x), MyGo via `go tool mygo`
+(pinned v0.5.5 in `go.mod`). Historical Windows paths are kept only for old
+logs.
 
 ## Build / verify commands
 - go build ./...
