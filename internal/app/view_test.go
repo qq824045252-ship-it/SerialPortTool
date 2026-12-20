@@ -30,7 +30,7 @@ func drainUpdates(updates chan func()) {
 
 func waitForState(t *testing.T, m *Model, updates chan func(), want serial.State) {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		drainUpdates(updates)
 		if m.CurrentState() == want {

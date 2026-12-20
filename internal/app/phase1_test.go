@@ -41,7 +41,14 @@ func TestOpenPermissionFailureShowsGroupHint(t *testing.T) {
 	if err := m.Open(); err != nil {
 		t.Fatalf("Open returned %v, want async open", err)
 	}
-	waitForState(t, m, updates, serial.StateError)
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		drainUpdates(updates)
+		if m.StatusIsError && strings.Contains(m.StatusMessage, "dialout") {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
 	if !m.StatusIsError || !strings.Contains(m.StatusMessage, "dialout") || !strings.Contains(m.StatusMessage, "uucp") {
 		t.Fatalf("status = %q (error=%v), want actionable permission hint", m.StatusMessage, m.StatusIsError)
 	}

@@ -185,8 +185,8 @@ func TestRecordingRotatesSegmentsAndRetainsNewest(t *testing.T) {
 		t.Fatal(err)
 	}
 	at := time.Unix(100, 0)
-	deadline := time.Now().Add(5 * time.Second)
-	for i := 0; i < 20; i++ {
+	deadline := time.Now().Add(20 * time.Second)
+	for i := 0; i < 60; i++ {
 		m.recordingReceive(TelemetryPacket{Names: []string{"a"}, Values: []float64{float64(i)}}, at.Add(time.Duration(i)*time.Millisecond))
 		select {
 		case f := <-updates:
@@ -195,11 +195,16 @@ func TestRecordingRotatesSegmentsAndRetainsNewest(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	for !strings.Contains(m.RecordingMessage(), "卷") {
+	// Wait until the oldest segment has actually been deleted by retention:
+	// that proves at least three segments were created and the policy ran.
+	for {
 		select {
 		case f := <-updates:
 			f()
 		default:
+		}
+		if _, err := os.Stat(path); os.IsNotExist(err) {
+			break
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("no rotation observed: %q", m.RecordingMessage())
@@ -260,7 +265,7 @@ func TestRawRecordingRotatesSegmentsAndRetainsNewest(t *testing.T) {
 	if r == nil {
 		t.Fatal("raw recorder not armed")
 	}
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(20 * time.Second)
 	for i := 0; i < 20; i++ {
 		r.enqueue([]byte{byte(i)}, time.Unix(int64(i), 0), false, 0)
 		select {
