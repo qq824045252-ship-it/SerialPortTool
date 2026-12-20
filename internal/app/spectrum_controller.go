@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
-	"github.com/servi/SerialPortTool/internal/uikit"
+	"github.com/qq824045252-ship-it/SerialPortTool/internal/uikit"
 )
 
 const (
@@ -236,7 +236,7 @@ func (m *Model) spectrumDisplay() {
 		note = "频率范围须为数字；0–0 为自动范围"
 	}
 	if hi > 0 && s.analyzer != nil {
-		if nyquist := s.analyzer.sampleRate / 2; hi > nyquist {
+		if nyquist := s.analyzer.SampleRate() / 2; hi > nyquist {
 			hi = nyquist
 			note = fmt.Sprintf("频率上限超过奈奎斯特 %.5g Hz，已按该值绘制", nyquist)
 		}
@@ -245,7 +245,7 @@ func (m *Model) spectrumDisplay() {
 		// A lower limit at or above the highest analysable bin would leave the
 		// axis with nothing to draw. Fall back to the automatic range and say so
 		// instead of silently ignoring the typed number.
-		if nyquist := s.analyzer.sampleRate / 2; lo >= nyquist {
+		if nyquist := s.analyzer.SampleRate() / 2; lo >= nyquist {
 			lo = 0
 			note = fmt.Sprintf("频率下限须小于奈奎斯特 %.5g Hz，已按自动下限绘制", nyquist)
 		}
@@ -449,7 +449,7 @@ func (m *Model) spectrumAnalyze(frames []selectionCaptureFrame, live bool) {
 }
 
 // spectrumAnalyzeSamples analyzes one frame of a caller-selected analyzer.
-// values must have exactly analyzer.size entries; times holds the original
+// values must have exactly analyzer.Size() entries; times holds the original
 // samples, so padded > 0 means the trailing values are zero padding. Keeping
 // the analyzer explicit lets a whole-selection spectrum use a padded size while
 // measurements and export report the size that actually produced the bins.
@@ -458,7 +458,7 @@ func (m *Model) spectrumAnalyzeSamples(values []float64, times []time.Time, anal
 	if analyzer == nil {
 		return
 	}
-	if len(values) != analyzer.size || len(times) != len(values)-padded || len(times) == 0 {
+	if len(values) != analyzer.Size() || len(times) != len(values)-padded || len(times) == 0 {
 		m.spectrumClear()
 		s.Message = "样本缺失或时间不连续，已拒绝分析并清除时频历史"
 		return

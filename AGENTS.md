@@ -31,7 +31,7 @@ $env:PATH="C:\Users\servi\AppData\Local\Programs\Go\bin;C:\Users\servi\go\bin;$e
 | go | `C:\Users\servi\AppData\Local\Programs\Go\bin\go.exe` | go1.27.1 windows/amd64 |
 | mygo | `C:\Users\servi\go\bin\mygo.exe` | mygo 0.5.5 |
 
-Module: `github.com/servi/SerialPortTool`, `go 1.27.1`.
+Module: `github.com/qq824045252-ship-it/SerialPortTool`, `go 1.27.1`.
 Dependencies (`go list -m all`, verified): `github.com/egoist/mygo v0.5.5`,
 `github.com/oneo-me/onevra/source v0.2026.13` (UI components and palette),
 `go.bug.st/serial v1.8.0`, plus transitive `purego`, `typesetting`, `x/image`,

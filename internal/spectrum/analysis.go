@@ -1,4 +1,4 @@
-package app
+package spectrum
 
 import (
 	"errors"
@@ -50,6 +50,15 @@ type SpectrumAnalyzer struct {
 	removeDC     bool
 	windowOrder  int
 }
+
+// Size returns the FFT frame size the analyzer was built for.
+func (a *SpectrumAnalyzer) Size() int { return a.size }
+
+// SampleRate returns the sample rate in Hz the analyzer was built for.
+func (a *SpectrumAnalyzer) SampleRate() float64 { return a.sampleRate }
+
+// RemoveDC reports whether the analyzer subtracts the frame mean before windowing.
+func (a *SpectrumAnalyzer) RemoveDC() bool { return a.removeDC }
 
 // NewSpectrumAnalyzer preserves the original periodic Hann, mean-removed API.
 func NewSpectrumAnalyzer(size int, sampleRate float64) (*SpectrumAnalyzer, error) {

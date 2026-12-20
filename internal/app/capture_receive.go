@@ -4,7 +4,7 @@ import (
 	"math"
 	"time"
 
-	"github.com/servi/SerialPortTool/internal/serial"
+	"github.com/qq824045252-ship-it/SerialPortTool/internal/serial"
 )
 
 // captureState is UI-thread owned. It holds the telemetry continuity tracker

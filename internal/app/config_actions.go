@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/servi/SerialPortTool/internal/serial"
+	"github.com/qq824045252-ship-it/SerialPortTool/internal/serial"
 )
 
 // ExportConfig exports current settings as JSON.
@@ -38,7 +38,7 @@ func (m *Model) ExportConfig() ([]byte, error) {
 		RecordingBatchMs:   m.RecordingBatchMs,
 		RecordingSync:      m.RecordingSync,
 		TerminalLineRunes:  m.TerminalLineRunes,
-		TelemetryMetadata:  m.Decoder.metadata,
+		TelemetryMetadata:  m.Decoder.Metadata,
 	}
 	switch {
 	case cfg.ChartDelimiter == "\t":

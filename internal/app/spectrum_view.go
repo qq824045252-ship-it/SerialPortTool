@@ -6,7 +6,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/oneo-me/onevra/source/components"
-	"github.com/servi/SerialPortTool/internal/uikit"
+	"github.com/qq824045252-ship-it/SerialPortTool/internal/uikit"
 )
 
 func (m *Model) renderSpectrumTab(c *ui.Context) {
@@ -94,14 +94,14 @@ func (m *Model) spectrumParamText() string {
 	if s.analyzer == nil {
 		return "频谱未启动：点“启动频谱分析”，或连接虚拟设备自动启动"
 	}
-	rate := fmt.Sprintf("采样率 %.5g Hz", s.analyzer.sampleRate)
+	rate := fmt.Sprintf("采样率 %.5g Hz", s.analyzer.SampleRate())
 	if source := s.source; source == "" || source == spectrumSourceForm || source == spectrumSourceArrival {
 		rate += "（假定）"
 	}
 	parts := []string{
 		fmt.Sprintf("CH%d", s.channel+1),
 		rate,
-		fmt.Sprintf("频点间隔 %.4g Hz", s.analyzer.sampleRate/float64(s.analyzer.size)),
+		fmt.Sprintf("频点间隔 %.4g Hz", s.analyzer.SampleRate()/float64(s.analyzer.Size())),
 		s.activeWindow,
 	}
 	if s.overlap > 0 {
@@ -154,7 +154,7 @@ func (m *Model) renderSpectrumSettings(c *ui.Context) {
 			// behind the rate (source, cadence, gaps, aliasing caveat) lives here,
 			// where it can wrap and be re-read without costing the plot a row.
 			settingsNote(c, m.spectrumTimeBaseText())
-			settingsNote(c, fmt.Sprintf("%d 点 · Δf %.6g Hz · %s 窗 · 窗长 %.6g s", s.analyzer.size, s.analyzer.sampleRate/float64(s.analyzer.size), s.activeWindow, float64(s.analyzer.size)/s.analyzer.sampleRate))
+			settingsNote(c, fmt.Sprintf("%d 点 · Δf %.6g Hz · %s 窗 · 窗长 %.6g s", s.analyzer.Size(), s.analyzer.SampleRate()/float64(s.analyzer.Size()), s.activeWindow, float64(s.analyzer.Size())/s.analyzer.SampleRate()))
 			// The caveat is stated once beside the rate it qualifies, not repeated
 			// on every frame's status line.
 			if source := s.source; source == "" || source == spectrumSourceForm || source == spectrumSourceArrival {

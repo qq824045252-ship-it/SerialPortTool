@@ -11,7 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/servi/SerialPortTool/internal/serial"
+	"github.com/qq824045252-ship-it/SerialPortTool/internal/serial"
 )
 
 const maxFileChunkSize = 1024 * 1024

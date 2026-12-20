@@ -1,4 +1,4 @@
-package app
+package spectrum
 
 import (
 	"errors"
@@ -8,13 +8,19 @@ import (
 
 const (
 	// Bound both the returned spectra and the synchronous work performed by callers.
-	maxSpectrumCaptureFrames    = 128
-	maxSpectrumCaptureFrameSize = 2048
+	MaxCaptureFrames    = 128
+	MaxCaptureFrameSize = 2048
 )
 
+// CaptureFrameCount reports how many frames a capture selection produces,
+// enforcing the same bounds as AnalyzeSpectrumCapture.
+func CaptureFrameCount(length, size, overlap int) (int, error) {
+	return spectrumCaptureFrameCount(length, size, overlap)
+}
+
 func spectrumCaptureFrameCount(length, size, overlap int) (int, error) {
-	if size < 4 || size > maxSpectrumCaptureFrameSize || size&(size-1) != 0 {
-		return 0, fmt.Errorf("spectrum capture frame size must be a power of two from 4 to %d", maxSpectrumCaptureFrameSize)
+	if size < 4 || size > MaxCaptureFrameSize || size&(size-1) != 0 {
+		return 0, fmt.Errorf("spectrum capture frame size must be a power of two from 4 to %d", MaxCaptureFrameSize)
 	}
 	if overlap < 0 || overlap >= size {
 		return 0, errors.New("invalid spectrum capture overlap")
@@ -23,8 +29,8 @@ func spectrumCaptureFrameCount(length, size, overlap int) (int, error) {
 		return 0, errors.New("spectrum capture selection is shorter than a frame")
 	}
 	count := 1 + (length-size)/(size-overlap)
-	if count > maxSpectrumCaptureFrames {
-		return 0, fmt.Errorf("spectrum capture exceeds the limit of %d windows; shorten the selection or reduce overlap", maxSpectrumCaptureFrames)
+	if count > MaxCaptureFrames {
+		return 0, fmt.Errorf("spectrum capture exceeds the limit of %d windows; shorten the selection or reduce overlap", MaxCaptureFrames)
 	}
 	return count, nil
 }

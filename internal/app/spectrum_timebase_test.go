@@ -35,8 +35,8 @@ func TestSpectrumDeviceTimestampLocksRate(t *testing.T) {
 		at := base.Add(time.Duration(ts * float64(time.Second)))
 		m.spectrumReceive([]float64{math.Sin(float64(i))}, at, spectrumTimestamp(ts))
 	}
-	if s.source != spectrumSourceDevice || s.interval != 2*time.Millisecond || s.analyzer.sampleRate != 500 {
-		t.Fatalf("device clock not locked: source=%q interval=%v rate=%v", s.source, s.interval, s.analyzer.sampleRate)
+	if s.source != spectrumSourceDevice || s.interval != 2*time.Millisecond || s.analyzer.SampleRate() != 500 {
+		t.Fatalf("device clock not locked: source=%q interval=%v rate=%v", s.source, s.interval, s.analyzer.SampleRate())
 	}
 	if s.configuredInterval != configured {
 		t.Fatalf("configured fallback changed: %v", s.configuredInterval)

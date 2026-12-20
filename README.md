@@ -1,5 +1,9 @@
 # SerialPortTool — Serial Assistant
 
+> **使用边界 / Scope of this release**
+> - **仅支持无流控（`FlowNone`）**：硬件流控 RTS/CTS 与软件流控 XON/XOFF 尚未实现，打开时会直接返回 `ErrFlowControlUnsupported`，不会静默忽略。
+> - **Linux 优先**：本版本只在 Linux 上完成真机运行与打包验证；Windows/macOS 未在当前发布中实测。
+
 A cross-platform serial (COM) debugging tool: enumerate ports, open them at a
 chosen baud rate, send ASCII or HEX, watch a scrolling terminal and a live
 multi-channel chart.

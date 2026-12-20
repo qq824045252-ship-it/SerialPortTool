@@ -1,4 +1,6 @@
-package app
+// Package telemetry decodes line-oriented serial telemetry (CSV, key:value,
+// JSON) and extracts optional device metadata. It has no UI dependency.
+package telemetry
 
 import (
 	"bytes"
@@ -9,33 +11,33 @@ import (
 	"strings"
 )
 
-// TelemetryDecoder buffers streaming serial text and extracts multi-channel
-// numerical samples from line-oriented protocols (CSV, key-value, JSON).
-type TelemetryDecoder struct {
+// Decoder buffers streaming serial text and extracts multi-channel numerical
+// samples from line-oriented protocols (CSV, key-value, JSON).
+type Decoder struct {
 	buf              string
 	skipUntilNewline bool
 	Delimiter        string
-	metadata         *TelemetryMetadataConfig
+	Metadata         *MetadataConfig
 }
 
-// NewTelemetryDecoder creates a decoder with the specified delimiter (defaults to ",").
-func NewTelemetryDecoder(delimiter string) *TelemetryDecoder {
+// NewDecoder creates a decoder with the specified delimiter (defaults to ",").
+func NewDecoder(delimiter string) *Decoder {
 	switch delimiter {
 	case "":
 		delimiter = ","
 	case "\\t":
 		delimiter = "\t"
 	}
-	return &TelemetryDecoder{
+	return &Decoder{
 		Delimiter: delimiter,
 	}
 }
 
-// TelemetryPacket holds parsed numerical values and any channel names discovered.
-type TelemetryPacket struct {
+// Packet holds parsed numerical values and any channel names discovered.
+type Packet struct {
 	Values   []float64
 	Names    []string
-	Metadata TelemetryMetadata
+	Metadata Metadata
 }
 
 // defaultChannelNames caches the "CHn" labels given to unnamed fields. A
@@ -61,13 +63,18 @@ func defaultChannelName(i int) string {
 }
 
 // Feed appends incoming text chunk and extracts all completed telemetry lines.
-func (td *TelemetryDecoder) Feed(chunk string) []TelemetryPacket {
+func (td *Decoder) Feed(chunk string) []Packet {
 	packets, _ := td.feedChecked(chunk)
 	return packets
 }
 
-// feedChecked reports discarded nonempty lines and buffer overflow.
-func (td *TelemetryDecoder) feedChecked(chunk string) ([]TelemetryPacket, bool) {
+// FeedChecked is Feed that also reports whether a nonempty line was discarded
+// or the 32 KiB partial-line buffer overflowed.
+func (td *Decoder) FeedChecked(chunk string) ([]Packet, bool) {
+	return td.feedChecked(chunk)
+}
+
+func (td *Decoder) feedChecked(chunk string) ([]Packet, bool) {
 	if td.skipUntilNewline {
 		end := strings.IndexByte(chunk, '\n')
 		if end < 0 {
@@ -80,9 +87,9 @@ func (td *TelemetryDecoder) feedChecked(chunk string) ([]TelemetryPacket, bool) 
 	// A read usually carries several whole lines. Sizing the result once from
 	// the chunk's newline count keeps the slice from growing 1, 2, 4, 8...
 	// per read; the decoded packets are appended exactly as before.
-	var packets []TelemetryPacket
+	var packets []Packet
 	if n := strings.Count(td.buf, "\n"); n > 0 {
-		packets = make([]TelemetryPacket, 0, n)
+		packets = make([]Packet, 0, n)
 	}
 	discarded := false
 
@@ -99,8 +106,8 @@ func (td *TelemetryDecoder) feedChecked(chunk string) ([]TelemetryPacket, bool) 
 		}
 
 		if pkt, ok := td.parseLine(line); ok {
-			if td.metadata != nil {
-				pkt = extractTelemetryMetadata(pkt, *td.metadata)
+			if td.Metadata != nil {
+				pkt = extractMetadata(pkt, *td.Metadata)
 			}
 			packets = append(packets, pkt)
 		} else {
@@ -118,20 +125,32 @@ func (td *TelemetryDecoder) feedChecked(chunk string) ([]TelemetryPacket, bool) 
 }
 
 // Reset clears any buffered partial line.
-func (td *TelemetryDecoder) Reset() {
+func (td *Decoder) Reset() {
 	td.buf = ""
 	td.skipUntilNewline = false
 }
 
-func (td *TelemetryDecoder) discardPartialLine() {
+// DiscardPartialLine drops buffered partial-line bytes and skips input until
+// the next newline, so the next line starts at a clean boundary.
+func (td *Decoder) DiscardPartialLine() {
 	td.buf = ""
 	td.skipUntilNewline = true
 }
 
-func (td *TelemetryDecoder) parseLine(line string) (TelemetryPacket, bool) {
+// SetSkipUntilNewline skips input up to and including the next newline when on
+// is true. It is used when the display leaves a line mid-stream.
+func (td *Decoder) SetSkipUntilNewline(on bool) { td.skipUntilNewline = on }
+
+// SkipUntilNewline reports whether input is being skipped to the next newline.
+func (td *Decoder) SkipUntilNewline() bool { return td.skipUntilNewline }
+
+// Buffered reports the number of bytes of an incomplete line held in the decoder.
+func (td *Decoder) Buffered() int { return len(td.buf) }
+
+func (td *Decoder) parseLine(line string) (Packet, bool) {
 	trimmed := strings.TrimSpace(line)
 	if len(trimmed) == 0 {
-		return TelemetryPacket{}, false
+		return Packet{}, false
 	}
 
 	// 1. Try JSON
@@ -147,7 +166,7 @@ func (td *TelemetryDecoder) parseLine(line string) (TelemetryPacket, bool) {
 		return pkt, true
 	}
 
-	return TelemetryPacket{}, false
+	return Packet{}, false
 }
 
 // parseDelimited parses one delimiter-separated line into a packet.
@@ -157,7 +176,7 @@ func (td *TelemetryDecoder) parseLine(line string) (TelemetryPacket, bool) {
 // loop to walk it once, which was an allocation and a copy per line on a path
 // that runs a thousand times a second. The field count is still known up front,
 // so values and names are each allocated exactly once at their final length.
-func (td *TelemetryDecoder) parseDelimited(line string) (TelemetryPacket, bool) {
+func (td *Decoder) parseDelimited(line string) (Packet, bool) {
 	sep := td.Delimiter
 	if sep == "" {
 		// strings.Split's empty-separator case splits into runes; keep that
@@ -182,14 +201,14 @@ func (td *TelemetryDecoder) parseDelimited(line string) (TelemetryPacket, bool) 
 		}
 	}
 	if !valid {
-		return TelemetryPacket{}, false
+		return Packet{}, false
 	}
-	return TelemetryPacket{Values: values, Names: names}, true
+	return Packet{Values: values, Names: names}, true
 }
 
 // parseFields is parseDelimited for an already split line. It is only reached
 // with an empty Delimiter, whose rune-wise split no in-place scan reproduces.
-func parseFields(parts []string) (TelemetryPacket, bool) {
+func parseFields(parts []string) (Packet, bool) {
 	values := make([]float64, len(parts))
 	names := make([]string, len(parts))
 	valid := false
@@ -199,9 +218,9 @@ func parseFields(parts []string) (TelemetryPacket, bool) {
 		valid = valid || ok
 	}
 	if !valid {
-		return TelemetryPacket{}, false
+		return Packet{}, false
 	}
-	return TelemetryPacket{Values: values, Names: names}, true
+	return Packet{Values: values, Names: names}, true
 }
 
 // parseField parses one field at channel position index: an optional
@@ -226,7 +245,7 @@ func parseField(index int, part string) (name string, value float64, valid bool)
 	return name, value, false
 }
 
-func (td *TelemetryDecoder) tryParseJSON(s string) (TelemetryPacket, bool) {
+func (td *Decoder) tryParseJSON(s string) (Packet, bool) {
 	// Decode each array element independently so invalid values retain their
 	// channel positions as gaps, including JSON null (which otherwise becomes 0).
 	var arr []json.RawMessage
@@ -243,7 +262,7 @@ func (td *TelemetryDecoder) tryParseJSON(s string) (TelemetryPacket, bool) {
 			}
 			names[i] = defaultChannelName(i)
 		}
-		return TelemetryPacket{Values: values, Names: names}, true
+		return Packet{Values: values, Names: names}, true
 	}
 
 	// Preserve repeated object keys so configured metadata cannot silently use
@@ -258,11 +277,11 @@ func (td *TelemetryDecoder) tryParseJSON(s string) (TelemetryPacket, bool) {
 		for dec.More() {
 			key, err := dec.Token()
 			if err != nil {
-				return TelemetryPacket{}, false
+				return Packet{}, false
 			}
 			var raw json.RawMessage
 			if err := dec.Decode(&raw); err != nil {
-				return TelemetryPacket{}, false
+				return Packet{}, false
 			}
 			value := math.NaN()
 			var number float64
@@ -272,13 +291,13 @@ func (td *TelemetryDecoder) tryParseJSON(s string) (TelemetryPacket, bool) {
 			fields = append(fields, field{key.(string), value})
 		}
 		if _, err := dec.Token(); err != nil {
-			return TelemetryPacket{}, false
+			return Packet{}, false
 		}
 		sort.SliceStable(fields, func(i, j int) bool { return fields[i].name < fields[j].name })
-		var pkt TelemetryPacket
+		var pkt Packet
 		valid := false
 		for _, f := range fields {
-			if math.IsNaN(f.value) && (td.metadata == nil || (f.name != td.metadata.SequenceField && f.name != td.metadata.TimestampField)) {
+			if math.IsNaN(f.value) && (td.Metadata == nil || (f.name != td.Metadata.SequenceField && f.name != td.Metadata.TimestampField)) {
 				continue
 			}
 			pkt.Names = append(pkt.Names, f.name)
@@ -288,5 +307,5 @@ func (td *TelemetryDecoder) tryParseJSON(s string) (TelemetryPacket, bool) {
 		return pkt, valid
 	}
 
-	return TelemetryPacket{}, false
+	return Packet{}, false
 }

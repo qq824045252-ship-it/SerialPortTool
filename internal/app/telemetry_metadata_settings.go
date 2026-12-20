@@ -18,7 +18,7 @@ type telemetryMetadataSettings struct {
 func (m *Model) syncTelemetryMetadataSettings() {
 	s := &m.capture.metadataSettings
 	*s = telemetryMetadataSettings{bits: "32", unit: "1", initialized: true}
-	if c := m.Decoder.metadata; c != nil {
+	if c := m.Decoder.Metadata; c != nil {
 		s.sequence, s.timestamp = c.SequenceField, c.TimestampField
 		if c.SequenceField != "" {
 			s.bits = strconv.FormatUint(uint64(c.SequenceBits), 10)

@@ -46,7 +46,7 @@ func TestSpectrumVirtualReconfigureClampsDisplayAndRecovers(t *testing.T) {
 	// A frequency limit above the new Nyquist is a drawing limit, not a reason to
 	// refuse the analyzer: the applied display axis is clamped instead.
 	m.spectrumReconfigureVirtualRate(20 * time.Millisecond)
-	if s.analyzer == nil || s.analyzer.sampleRate != 50 || s.FreqHigh != "0" {
+	if s.analyzer == nil || s.analyzer.SampleRate() != 50 || s.FreqHigh != "0" {
 		t.Fatalf("reconfigure failed: %s", s.Message)
 	}
 	m.spectrumReconfigureVirtualRate(time.Millisecond)

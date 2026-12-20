@@ -68,8 +68,8 @@ func (m *Model) applyChartParser() error {
 	if err != nil || m.Decoder.Delimiter == delimiter {
 		return err
 	}
-	if len(m.Decoder.buf) > 0 {
-		m.Decoder.discardPartialLine()
+	if m.Decoder.Buffered() > 0 {
+		m.Decoder.DiscardPartialLine()
 	}
 	m.Decoder.Delimiter = delimiter
 	m.Chart.Clear()

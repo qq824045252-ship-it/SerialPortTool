@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
-	"github.com/servi/SerialPortTool/internal/recording"
+	"github.com/qq824045252-ship-it/SerialPortTool/internal/recording"
 )
 
 func TestRecordingFileDialogsSetPath(t *testing.T) {

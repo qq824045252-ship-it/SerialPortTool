@@ -16,7 +16,7 @@ Toolchain (NOT on PATH — use absolute paths):
 - mygo:    C:\Users\servi\go\bin\mygo.exe
 - PATH fix: $env:PATH="C:\Users\servi\AppData\Local\Programs\Go\bin;C:\Users\servi\go\bin;$env:PATH"
 
-Module: github.com/servi/SerialPortTool  (Go 1.27.1, no cgo)
+Module: github.com/qq824045252-ship-it/SerialPortTool  (Go 1.27.1, no cgo)
 MyGo:   github.com/egoist/mygo v0.5.5  (source: C:\Users\servi\go\pkg\mod\github.com\egoist\mygo@v0.5.5)
 Serial: go.bug.st/serial v1.8.0
 

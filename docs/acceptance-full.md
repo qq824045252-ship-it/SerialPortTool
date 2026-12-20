@@ -6,9 +6,9 @@
 > (`125ccf1`). The build log line about a "TypeScript client" is emitted by
 > MyGo itself, not a dependency of this project.
 
-**Repo:** `github.com/servi/SerialPortTool`  
-**Verified:** 2026-10-19, 17:50  
-**Host:** Windows, `GOOS=windows GOARCH=amd64`, Go 1.27.1  
+**Repo:** `github.com/qq824045252-ship-it/SerialPortTool`
+**Verified:** 2026-10-19, 17:50
+**Host:** Windows, `GOOS=windows GOARCH=amd64`, Go 1.27.1
 **Scope:** S0 (Contract), S1 (Serial Service), S2 (Flow Control Specification & Refusal), S3 (UI Shell & Window), S4 (Terminal Component), S5 (Realtime Multi-channel Chart), S6 (Interactive Send/File/Config/Stats), S7 (Production Build & NSIS Installer).
 
 ---
@@ -43,21 +43,21 @@ exit=0 (clean)
 ### 1.3 Test Suite Execution
 ```text
 PS> go test -count=1 ./...
-ok   github.com/servi/SerialPortTool/internal/app     0.260s
-ok   github.com/servi/SerialPortTool/internal/serial  1.192s
-ok   github.com/servi/SerialPortTool/internal/uikit   1.923s
+ok   github.com/qq824045252-ship-it/SerialPortTool/internal/app     0.260s
+ok   github.com/qq824045252-ship-it/SerialPortTool/internal/serial  1.192s
+ok   github.com/qq824045252-ship-it/SerialPortTool/internal/uikit   1.923s
 exit=0
 
 PS> $env:CGO_ENABLED="0"; go test -count=1 ./...
-ok   github.com/servi/SerialPortTool/internal/app     0.263s
-ok   github.com/servi/SerialPortTool/internal/serial  1.197s
-ok   github.com/servi/SerialPortTool/internal/uikit   1.952s
+ok   github.com/qq824045252-ship-it/SerialPortTool/internal/app     0.263s
+ok   github.com/qq824045252-ship-it/SerialPortTool/internal/serial  1.197s
+ok   github.com/qq824045252-ship-it/SerialPortTool/internal/uikit   1.952s
 exit=0
 
 PS> go test -race -count=1 ./...
-ok   github.com/servi/SerialPortTool/internal/app     1.375s
-ok   github.com/servi/SerialPortTool/internal/serial  2.248s
-ok   github.com/servi/SerialPortTool/internal/uikit   18.587s
+ok   github.com/qq824045252-ship-it/SerialPortTool/internal/app     1.375s
+ok   github.com/qq824045252-ship-it/SerialPortTool/internal/serial  2.248s
+ok   github.com/qq824045252-ship-it/SerialPortTool/internal/uikit   18.587s
 exit=0
 ```
 All packages pass with **0 data races**.

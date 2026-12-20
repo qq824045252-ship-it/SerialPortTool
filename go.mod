@@ -1,4 +1,4 @@
-module github.com/servi/SerialPortTool
+module github.com/qq824045252-ship-it/SerialPortTool
 
 go 1.27.1
 

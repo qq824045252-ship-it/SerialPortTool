@@ -9,7 +9,7 @@ import (
 	"github.com/oneo-me/onevra/source/components"
 	"github.com/oneo-me/onevra/source/icons/lucide"
 	"github.com/oneo-me/onevra/source/theme"
-	"github.com/servi/SerialPortTool/internal/serial"
+	"github.com/qq824045252-ship-it/SerialPortTool/internal/serial"
 )
 
 // View renders the entire native user interface with 1:1 replication of the

@@ -14,9 +14,9 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
-	"github.com/servi/SerialPortTool/internal/app"
-	"github.com/servi/SerialPortTool/internal/serial"
-	"github.com/servi/SerialPortTool/internal/uikit"
+	"github.com/qq824045252-ship-it/SerialPortTool/internal/app"
+	"github.com/qq824045252-ship-it/SerialPortTool/internal/serial"
+	"github.com/qq824045252-ship-it/SerialPortTool/internal/uikit"
 )
 
 // ---------------------------------------------------------------- metrics

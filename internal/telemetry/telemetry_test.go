@@ -1,4 +1,4 @@
-package app
+package telemetry
 
 import (
 	"math"
@@ -6,8 +6,8 @@ import (
 	"testing"
 )
 
-func TestTelemetryMetadataLikeNamesRemainChannels(t *testing.T) {
-	td := NewTelemetryDecoder(",")
+func TestMetadataLikeNamesRemainChannels(t *testing.T) {
+	td := NewDecoder(",")
 	for _, input := range []string{"seq:7,timestamp:12,value:3\n", "{\"seq\":7,\"timestamp\":12,\"value\":3}\n"} {
 		packets := td.Feed(input)
 		if len(packets) != 1 || !reflect.DeepEqual(packets[0].Names, []string{"seq", "timestamp", "value"}) || !reflect.DeepEqual(packets[0].Values, []float64{7, 12, 3}) {
@@ -16,8 +16,8 @@ func TestTelemetryMetadataLikeNamesRemainChannels(t *testing.T) {
 	}
 }
 
-func TestTelemetryDecoderCSV(t *testing.T) {
-	td := NewTelemetryDecoder(",")
+func TestDecoderCSV(t *testing.T) {
+	td := NewDecoder(",")
 
 	// Partial delivery across two chunks
 	pkts := td.Feed("12.5, 30.2, ")
@@ -41,8 +41,8 @@ func TestTelemetryDecoderCSV(t *testing.T) {
 	}
 }
 
-func TestTelemetryDecoderKeyValue(t *testing.T) {
-	td := NewTelemetryDecoder(",")
+func TestDecoderKeyValue(t *testing.T) {
+	td := NewDecoder(",")
 
 	line := "温度:24.50, 湿度:55.20, 电压:220.00\r\n"
 	pkts := td.Feed(line)
@@ -61,8 +61,8 @@ func TestTelemetryDecoderKeyValue(t *testing.T) {
 	}
 }
 
-func TestTelemetryDecoderJSON(t *testing.T) {
-	td := NewTelemetryDecoder(",")
+func TestDecoderJSON(t *testing.T) {
+	td := NewDecoder(",")
 
 	// JSON array
 	pkts := td.Feed("[1.1, 2.2, 3.3]\n")
@@ -84,8 +84,8 @@ func TestTelemetryDecoderJSON(t *testing.T) {
 	}
 }
 
-func TestTelemetryDecoderJSONArrayGaps(t *testing.T) {
-	td := NewTelemetryDecoder(",")
+func TestDecoderJSONArrayGaps(t *testing.T) {
+	td := NewDecoder(",")
 	pkts := td.Feed("[null,0,1.5,\"2\",true,{},[3,4],1e999,null]\n[null,null]\n")
 	if len(pkts) != 2 {
 		t.Fatalf("got %d packets, want 2", len(pkts))
@@ -110,7 +110,7 @@ func TestTelemetryDecoderJSONArrayGaps(t *testing.T) {
 	}
 }
 
-func TestTelemetryDecoderDelimiterBoundaries(t *testing.T) {
+func TestDecoderDelimiterBoundaries(t *testing.T) {
 	// The decoder scans fields in place instead of calling strings.Split first.
 	// The field boundaries must be exactly Split's: empty fields are kept, a
 	// trailing delimiter yields an empty last field, and a separator can be more
@@ -130,7 +130,7 @@ func TestTelemetryDecoderDelimiterBoundaries(t *testing.T) {
 		{"|||", "1", []string{"CH1"}, []float64{1}},
 	}
 	for _, tc := range tests {
-		td := NewTelemetryDecoder(",")
+		td := NewDecoder(",")
 		td.Delimiter = tc.delim
 		packets := td.Feed(tc.line + "\n")
 		if len(packets) != 1 {
@@ -149,11 +149,11 @@ func TestTelemetryDecoderDelimiterBoundaries(t *testing.T) {
 	}
 }
 
-func TestTelemetryDecoderEmptyDelimiterKeepsRuneSplit(t *testing.T) {
+func TestDecoderEmptyDelimiterKeepsRuneSplit(t *testing.T) {
 	// Assigning Delimiter directly to "" used to reach strings.Split, whose empty
 	// separator splits into runes. That slow path is kept; the in-place scan must
 	// not take it over and report one field.
-	td := NewTelemetryDecoder(",")
+	td := NewDecoder(",")
 	td.Delimiter = ""
 	packets := td.Feed("1,2\n")
 	if len(packets) != 1 {
@@ -174,8 +174,8 @@ func TestTelemetryDecoderEmptyDelimiterKeepsRuneSplit(t *testing.T) {
 	}
 }
 
-func TestTelemetryDecoderFieldPositions(t *testing.T) {
-	td := NewTelemetryDecoder(",")
+func TestDecoderFieldPositions(t *testing.T) {
+	td := NewDecoder(",")
 	pkts := td.Feed(",2,bad,4,\n温度:1, 湿度=bad, 电压:, 4\ninvalid,,bad\n")
 	if len(pkts) != 2 {
 		t.Fatalf("got %d packets, want 2", len(pkts))
@@ -200,8 +200,8 @@ func TestTelemetryDecoderFieldPositions(t *testing.T) {
 	}
 }
 
-func TestTelemetryDecoderJSONObjectOrder(t *testing.T) {
-	td := NewTelemetryDecoder(",")
+func TestDecoderJSONObjectOrder(t *testing.T) {
+	td := NewDecoder(",")
 	for i := 0; i < 100; i++ {
 		pkts := td.Feed("{\"z\":3,\"a\":1,\"ignored\":\"text\",\"m\":2}\n{\"m\":2,\"z\":3,\"a\":1}\n")
 		if len(pkts) != 2 {
@@ -215,8 +215,8 @@ func TestTelemetryDecoderJSONObjectOrder(t *testing.T) {
 	}
 }
 
-func TestTelemetryDecoderNoiseAndReset(t *testing.T) {
-	td := NewTelemetryDecoder(",")
+func TestDecoderNoiseAndReset(t *testing.T) {
+	td := NewDecoder(",")
 	pkts := td.Feed("BOOTING SYSTEM...\n\n   \nREADY\n")
 	if len(pkts) != 0 {
 		t.Errorf("expected 0 packets for non-numerical lines, got %d", len(pkts))

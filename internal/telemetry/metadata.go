@@ -1,22 +1,22 @@
-package app
+package telemetry
 
 import (
 	"errors"
 	"math"
 )
 
-// TelemetryMetadataConfig maps exact channel names (including CH1, CH2 for
-// positional formats) to metadata. TimestampSecondsPerUnit defines the device
-// timestamp's unit; it does not imply an epoch or synchronization with the host.
+// MetadataConfig maps exact channel names (including CH1, CH2 for positional
+// formats) to metadata. TimestampSecondsPerUnit defines the device timestamp's
+// unit; it does not imply an epoch or synchronization with the host.
 // SequenceBits limits exact integer sequences to 1..53 bits (the decoder uses float64).
-type TelemetryMetadataConfig struct {
+type MetadataConfig struct {
 	SequenceField           string  `json:"sequence_field,omitempty"`
 	SequenceBits            uint    `json:"sequence_bits,omitempty"`
 	TimestampField          string  `json:"timestamp_field,omitempty"`
 	TimestampSecondsPerUnit float64 `json:"timestamp_seconds_per_unit,omitempty"`
 }
 
-type TelemetryMetadata struct {
+type Metadata struct {
 	Sequence         uint64
 	HasSequence      bool
 	TimestampSeconds float64
@@ -27,9 +27,9 @@ type TelemetryMetadata struct {
 
 // ConfigureMetadata enables a mapping, or disables it when config is nil.
 // Configuration is copied; invalid configurations leave the existing mapping intact.
-func (td *TelemetryDecoder) ConfigureMetadata(config *TelemetryMetadataConfig) error {
+func (td *Decoder) ConfigureMetadata(config *MetadataConfig) error {
 	if config == nil {
-		td.metadata = nil
+		td.Metadata = nil
 		return nil
 	}
 	c := *config
@@ -45,11 +45,11 @@ func (td *TelemetryDecoder) ConfigureMetadata(config *TelemetryMetadataConfig) e
 	if c.TimestampField != "" && (c.TimestampSecondsPerUnit <= 0 || math.IsNaN(c.TimestampSecondsPerUnit) || math.IsInf(c.TimestampSecondsPerUnit, 0)) {
 		return errors.New("timestamp unit must be positive and finite")
 	}
-	td.metadata = &c
+	td.Metadata = &c
 	return nil
 }
 
-func extractTelemetryMetadata(pkt TelemetryPacket, c TelemetryMetadataConfig) TelemetryPacket {
+func extractMetadata(pkt Packet, c MetadataConfig) Packet {
 	counts := map[string]int{}
 	for _, name := range pkt.Names {
 		counts[name]++

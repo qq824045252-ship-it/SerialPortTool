@@ -39,8 +39,8 @@ func (m *Model) ConfigureTelemetryMetadata(config *TelemetryMetadataConfig) erro
 	m.Chart.Clear()
 	m.resetChartChannelNames()
 	clear(m.captureNames)
-	if len(m.Decoder.buf) > 0 {
-		m.Decoder.discardPartialLine()
+	if m.Decoder.Buffered() > 0 {
+		m.Decoder.DiscardPartialLine()
 	}
 	m.ResetTelemetryContinuity()
 	return nil
@@ -68,7 +68,7 @@ func (m *Model) observeTelemetryMetadata(meta TelemetryMetadata) bool {
 
 func (m *Model) observeTelemetryMetadataKind(meta TelemetryMetadata) telemetryBoundary {
 	s := &m.capture.metadata
-	config := m.Decoder.metadata
+	config := m.Decoder.Metadata
 	result := telemetryNoBoundary
 	if config != s.config {
 		result = telemetryContinuityBoundary

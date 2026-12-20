@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/servi/SerialPortTool/internal/recording"
+	"github.com/qq824045252-ship-it/SerialPortTool/internal/recording"
 )
 
 func TestRecordingMetadataBoundariesReplay(t *testing.T) {
@@ -24,14 +24,14 @@ func TestRecordingMetadataBoundariesReplay(t *testing.T) {
 	}
 	checkBlocked := func() {
 		t.Helper()
-		before := m.Decoder.metadata
+		before := m.Decoder.Metadata
 		if err := m.ConfigureTelemetryMetadata(nil); err == nil {
 			t.Fatal("metadata change allowed")
 		}
 		if err := m.ImportConfig(exported); err == nil {
 			t.Fatal("config import allowed")
 		}
-		if m.Decoder.metadata != before {
+		if m.Decoder.Metadata != before {
 			t.Fatal("mapping changed")
 		}
 	}

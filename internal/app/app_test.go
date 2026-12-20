@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/servi/SerialPortTool/internal/serial"
+	"github.com/qq824045252-ship-it/SerialPortTool/internal/serial"
 )
 
 func newTestModel(t *testing.T) (*Model, *serial.MockBackend) {

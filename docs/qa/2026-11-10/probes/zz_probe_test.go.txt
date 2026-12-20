@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/servi/SerialPortTool/internal/serial"
-	"github.com/servi/SerialPortTool/internal/uikit"
+	"github.com/qq824045252-ship-it/SerialPortTool/internal/serial"
+	"github.com/qq824045252-ship-it/SerialPortTool/internal/uikit"
 )
 
 func probeModel(t *testing.T) (*Model, *serial.MockBackend) {

@@ -14,7 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/servi/SerialPortTool/internal/recording"
+	"github.com/qq824045252-ship-it/SerialPortTool/internal/recording"
 )
 
 // recordingState is owned by the UI thread. Workers publish completion through Updater.
@@ -210,11 +210,11 @@ func (m *Model) RecordingStart(path string) error {
 		Port string `json:"port"`
 	}{m.SelectedPort})
 	r := &recordingRun{path: path, done: make(chan struct{}), queue: make(chan recording.Sample, recordingQueueSize), names: map[string]int{}, options: opts, retention: retention, metadata: recording.Metadata{TimeBase: "host receive time; batched packet times are estimated between reads when available", Settings: settings, Device: device}}
-	if config := m.Decoder.metadata; config != nil && config.SequenceField != "" {
+	if config := m.Decoder.Metadata; config != nil && config.SequenceField != "" {
 		r.sequence, _ = NewSequenceTracker(config.SequenceBits)
 	}
-	if len(m.Decoder.buf) > 0 {
-		m.Decoder.discardPartialLine()
+	if m.Decoder.Buffered() > 0 {
+		m.Decoder.DiscardPartialLine()
 	}
 	m.recording.active = r
 	m.recording.Message = "等待第一个已解码样本"
@@ -369,7 +369,7 @@ func (m *Model) recordingReceive(pkt TelemetryPacket, at time.Time) {
 		sample.Gap = r.pendingGap
 		r.pendingGap = ""
 	}
-	config := m.Decoder.metadata
+	config := m.Decoder.Metadata
 	invalid := pkt.Metadata.Invalid || (config != nil && ((config.SequenceField != "" && !pkt.Metadata.HasSequence) || (config.TimestampField != "" && !pkt.Metadata.HasTimestamp))) || (pkt.Metadata.HasTimestamp && (math.IsNaN(pkt.Metadata.TimestampSeconds) || math.IsInf(pkt.Metadata.TimestampSeconds, 0)))
 	if invalid {
 		if sample.Gap != "" {
@@ -466,11 +466,11 @@ func (m *Model) RecordingStop() {
 	m.rxMu.Lock()
 	pending := m.rxPending
 	m.rxMu.Unlock()
-	partial := len(m.Decoder.buf)
+	partial := m.Decoder.Buffered()
 	if pending > 0 || partial > 0 {
 		r.truncatedReason = fmt.Sprintf("%d queued RX callbacks and %d partial telemetry bytes discarded at stop", pending, partial)
 		if partial > 0 {
-			m.Decoder.discardPartialLine()
+			m.Decoder.DiscardPartialLine()
 		}
 	}
 	if r.pendingGap != "" {
@@ -932,8 +932,8 @@ func (m *Model) ReplayRecording(path string, consume func(recording.Metadata, re
 	m.spectrum.paused = false
 	m.selection.Clear()
 	m.Chart.Clear()
-	if len(m.Decoder.buf) > 0 {
-		m.Decoder.discardPartialLine()
+	if m.Decoder.Buffered() > 0 {
+		m.Decoder.DiscardPartialLine()
 	}
 	m.recording.Message = "正在导入录制"
 	go m.replayWorker(r, path, m.recording.replayGeneration, consume)
@@ -1330,15 +1330,15 @@ func (m *Model) leaveReplayDisplay() {
 		m.selection.Clear()
 		m.Chart.Clear()
 		m.resetChartChannelNames()
-		partial := m.Decoder.skipUntilNewline
+		partial := m.Decoder.SkipUntilNewline()
 		if m.virtualDeviceLive() {
 			m.spectrumVirtualRate()
 		} else {
 			m.arrival.reset()
 			m.rxLast = time.Time{}
 		}
-		if partial || len(m.Decoder.buf) > 0 {
-			m.Decoder.discardPartialLine()
+		if partial || m.Decoder.Buffered() > 0 {
+			m.Decoder.DiscardPartialLine()
 		}
 	}
 }

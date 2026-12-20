@@ -7,7 +7,7 @@ import (
 	"io"
 	"time"
 
-	"github.com/servi/SerialPortTool/internal/serial"
+	"github.com/qq824045252-ship-it/SerialPortTool/internal/serial"
 )
 
 // Send transmits the current SendInput according to format and newline rules.

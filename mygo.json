@@ -1,6 +1,6 @@
 {
   "name": "SerialAssistant",
-  "identifier": "com.servi.serialassistant",
+  "identifier": "io.github.qq824045252-ship-it.serialassistant",
   "version": "0.1.0",
   "out": "build"
 }

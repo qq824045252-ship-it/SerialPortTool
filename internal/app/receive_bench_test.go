@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/servi/SerialPortTool/internal/serial"
+	"github.com/qq824045252-ship-it/SerialPortTool/internal/serial"
 )
 
 // BenchmarkHandleRXAt measures one read of the full receive pipeline: timestamped

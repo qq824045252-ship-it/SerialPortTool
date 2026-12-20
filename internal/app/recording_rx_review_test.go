@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/servi/SerialPortTool/internal/recording"
+	"github.com/qq824045252-ship-it/SerialPortTool/internal/recording"
 )
 
 func TestRecordingDiscardedTelemetryBecomesGap(t *testing.T) {

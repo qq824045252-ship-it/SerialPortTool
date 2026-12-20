@@ -182,8 +182,8 @@ func (m *Model) spectrumTimeBaseText() string {
 	}
 	parts := []string{
 		"频谱时间基准：" + source,
-		fmt.Sprintf("采样率 %.6g Hz", s.analyzer.sampleRate),
-		fmt.Sprintf("可分析上限 %.6g Hz", s.analyzer.sampleRate/2),
+		fmt.Sprintf("采样率 %.6g Hz", s.analyzer.SampleRate()),
+		fmt.Sprintf("可分析上限 %.6g Hz", s.analyzer.SampleRate()/2),
 	}
 	if source == spectrumSourceDevice {
 		median, samples := s.device.rate.median(), s.device.rate.samples()
@@ -258,7 +258,7 @@ func (m *Model) spectrumAliasingWarning(result Spectrum, peak int, analyzer *Spe
 	default:
 		unstable = m.arrival.samples() >= 2 && !m.arrival.steady()
 	}
-	nyquist := analyzer.sampleRate / 2
+	nyquist := analyzer.SampleRate() / 2
 	frequency := result.Frequencies[peak]
 	edge := nyquist > 0 && frequency >= 0.9*nyquist
 	var warnings []string

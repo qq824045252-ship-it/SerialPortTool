@@ -30,7 +30,7 @@ func TestTelemetryMetadataSettingsConfigRoundTrip(t *testing.T) {
 	if err := other.ImportConfig(data); err != nil {
 		t.Fatal(err)
 	}
-	if got := other.Decoder.metadata; got == nil || *got != *m.Decoder.metadata {
+	if got := other.Decoder.Metadata; got == nil || *got != *m.Decoder.Metadata {
 		t.Fatalf("mapping: %+v", got)
 	}
 	if other.capture.metadataSettings.unit != "0.001" {
@@ -39,7 +39,7 @@ func TestTelemetryMetadataSettingsConfigRoundTrip(t *testing.T) {
 	if err := other.ImportConfig([]byte(`{"port":"VIRTUAL_IOT"}`)); err != nil {
 		t.Fatal(err)
 	}
-	if other.Decoder.metadata != nil {
+	if other.Decoder.Metadata != nil {
 		t.Fatal("old config must disable metadata")
 	}
 	packets := other.Decoder.Feed("seq:1,value:2\n")
@@ -58,13 +58,13 @@ func TestTelemetryMetadataInvalidSettingsPreserveMapping(t *testing.T) {
 	if err := m.applyTelemetryMetadataSettings(); err == nil {
 		t.Fatal("invalid bits accepted")
 	}
-	if m.Decoder.metadata.SequenceBits != 8 {
+	if m.Decoder.Metadata.SequenceBits != 8 {
 		t.Fatal("active mapping changed")
 	}
 	if err := m.ImportConfig([]byte(`{"port":"changed","telemetry_metadata":{"sequence_field":"x","sequence_bits":0}}`)); err == nil {
 		t.Fatal("invalid import accepted")
 	}
-	if m.SelectedPort == "changed" || m.Decoder.metadata.SequenceBits != 8 {
+	if m.SelectedPort == "changed" || m.Decoder.Metadata.SequenceBits != 8 {
 		t.Fatal("invalid import changed model")
 	}
 }

@@ -5,8 +5,8 @@ package perf
 import (
 	"testing"
 
-	"github.com/servi/SerialPortTool/internal/app"
-	"github.com/servi/SerialPortTool/internal/serial"
+	"github.com/qq824045252-ship-it/SerialPortTool/internal/app"
+	"github.com/qq824045252-ship-it/SerialPortTool/internal/serial"
 )
 
 // BenchmarkTelemetryDecodeLine is the per-line cost of the telemetry decoder

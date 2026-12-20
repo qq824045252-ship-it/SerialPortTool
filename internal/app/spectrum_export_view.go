@@ -31,8 +31,8 @@ func (m *Model) spectrumExportSnapshot() (Spectrum, SpectrumExportParams, error)
 	r.PSD = append([]float64(nil), r.PSD...)
 	r.ASD = append([]float64(nil), r.ASD...)
 	return r, SpectrumExportParams{
-		Channel: fmt.Sprintf("CH%d", s.channel+1), SampleRateHz: analyzer.sampleRate,
-		FFTSize: analyzer.size, Window: string(spectrumWindow(s.activeWindow)), RemoveDC: analyzer.removeDC,
+		Channel: fmt.Sprintf("CH%d", s.channel+1), SampleRateHz: analyzer.SampleRate(),
+		FFTSize: analyzer.Size(), Window: string(spectrumWindow(s.activeWindow)), RemoveDC: analyzer.RemoveDC(),
 	}, nil
 }
 
@@ -96,7 +96,7 @@ func (m *Model) displayedSpectrumCSV() ([]byte, error) {
 	}
 	var out bytes.Buffer
 	cw := csv.NewWriter(&out)
-	rows := [][]string{{"parameter", "value"}, {"data_source", source}, {"channel", fmt.Sprintf("CH%d", s.channel+1)}, {"sample_rate_hz", spectrumFloat(s.analyzer.sampleRate)}, {"fft_size", strconv.Itoa(s.analyzer.size)}, {"window", string(spectrumWindow(s.activeWindow))}, {"remove_dc", strconv.FormatBool(s.activeRemoveDC)}, {"quantity", s.activeQuantity}, {"scale", s.activeScale}, {"linear_unit", unit}, {"value_unit", valueUnit}, {"db_reference", spectrumFloat(s.activeReference)}, {"average_target", strconv.Itoa(s.activeAverage)}, {"average_count", strconv.Itoa(s.averageCount)}, {"average_method", "cumulative_then_exponential"}, {"peak_hold", strconv.FormatBool(s.activeHold)}, {"peak_hold_definition", "per-bin historical maximum; bins may come from different frames"}, {"frequency_hz", "display_value"}}
+	rows := [][]string{{"parameter", "value"}, {"data_source", source}, {"channel", fmt.Sprintf("CH%d", s.channel+1)}, {"sample_rate_hz", spectrumFloat(s.analyzer.SampleRate())}, {"fft_size", strconv.Itoa(s.analyzer.Size())}, {"window", string(spectrumWindow(s.activeWindow))}, {"remove_dc", strconv.FormatBool(s.activeRemoveDC)}, {"quantity", s.activeQuantity}, {"scale", s.activeScale}, {"linear_unit", unit}, {"value_unit", valueUnit}, {"db_reference", spectrumFloat(s.activeReference)}, {"average_target", strconv.Itoa(s.activeAverage)}, {"average_count", strconv.Itoa(s.averageCount)}, {"average_method", "cumulative_then_exponential"}, {"peak_hold", strconv.FormatBool(s.activeHold)}, {"peak_hold_definition", "per-bin historical maximum; bins may come from different frames"}, {"frequency_hz", "display_value"}}
 	for _, row := range rows {
 		if err := cw.Write(row); err != nil {
 			return nil, err

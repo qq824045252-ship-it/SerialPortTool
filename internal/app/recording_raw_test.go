@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/servi/SerialPortTool/internal/recording"
+	"github.com/qq824045252-ship-it/SerialPortTool/internal/recording"
 )
 
 func TestRawReplayFeedsTerminal(t *testing.T) {

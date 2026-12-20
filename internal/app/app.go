@@ -8,8 +8,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
-	"github.com/servi/SerialPortTool/internal/serial"
-	"github.com/servi/SerialPortTool/internal/uikit"
+	"github.com/qq824045252-ship-it/SerialPortTool/internal/serial"
+	"github.com/qq824045252-ship-it/SerialPortTool/internal/uikit"
 )
 
 // Standard options for serial connection dropdowns.
@@ -258,7 +258,7 @@ func New(backend serial.Backend, updater func(func())) *Model {
 			if changed {
 				m.endTerminalLine()
 				m.ReplayStop()
-				if m.recording.active != nil && len(m.Decoder.buf) > 0 {
+				if m.recording.active != nil && m.Decoder.Buffered() > 0 {
 					m.recordingFail(m.recording.active, fmt.Errorf("connection changed with partial telemetry"))
 				}
 				if st == serial.StateDisconnected || st == serial.StateError {
@@ -304,7 +304,7 @@ func New(backend serial.Backend, updater func(func())) *Model {
 			if gap {
 				m.endTerminalLine()
 				m.Decoder.Reset()
-				m.Decoder.skipUntilNewline = last != '\n'
+				m.Decoder.SetSkipUntilNewline(last != '\n')
 				if !m.recording.replayDisplay {
 					m.ResetTelemetryContinuity()
 					m.arrival.reset()

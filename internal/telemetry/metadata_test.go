@@ -1,18 +1,18 @@
-package app
+package telemetry
 
 import (
 	"reflect"
 	"testing"
 )
 
-func TestExplicitTelemetryMetadata(t *testing.T) {
-	d := NewTelemetryDecoder(",")
-	if err := d.ConfigureMetadata(&TelemetryMetadataConfig{SequenceField: "seq", SequenceBits: 8, TimestampField: "clock", TimestampSecondsPerUnit: .001}); err != nil {
+func TestExplicitMetadata(t *testing.T) {
+	d := NewDecoder(",")
+	if err := d.ConfigureMetadata(&MetadataConfig{SequenceField: "seq", SequenceBits: 8, TimestampField: "clock", TimestampSecondsPerUnit: .001}); err != nil {
 		t.Fatal(err)
 	}
 	for _, line := range []string{"seq:7,clock:1250,value:3\n", "{\"seq\":7,\"clock\":1250,\"value\":3}\n"} {
 		p := d.Feed(line)
-		if len(p) != 1 || !reflect.DeepEqual(p[0].Names, []string{"value"}) || !reflect.DeepEqual(p[0].Values, []float64{3}) || p[0].Metadata != (TelemetryMetadata{Sequence: 7, HasSequence: true, TimestampSeconds: 1.25, HasTimestamp: true}) {
+		if len(p) != 1 || !reflect.DeepEqual(p[0].Names, []string{"value"}) || !reflect.DeepEqual(p[0].Values, []float64{3}) || p[0].Metadata != (Metadata{Sequence: 7, HasSequence: true, TimestampSeconds: 1.25, HasTimestamp: true}) {
 			t.Fatalf("%q: %+v", line, p)
 		}
 	}

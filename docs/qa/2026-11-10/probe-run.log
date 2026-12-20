@@ -92,10 +92,10 @@
     zz_probe_test.go:188: 导入后 SendNewline="LF"（视图“添加换行”勾选框 = (SendNewline==CRLF) = false，但 Send() 仍追加 LF）
 --- PASS: TestProbe_ImportConfigValidation (0.00s)
 FAIL
-FAIL	github.com/servi/SerialPortTool/internal/app	0.820s
+FAIL	github.com/qq824045252-ship-it/SerialPortTool/internal/app	0.820s
 testing: warning: no tests to run
 PASS
-ok  	github.com/servi/SerialPortTool/internal/recording	0.035s [no tests to run]
+ok  	github.com/qq824045252-ship-it/SerialPortTool/internal/recording	0.035s [no tests to run]
 === RUN   TestProbe_RXBufferOverflowSemantics
 --- PASS: TestProbe_RXBufferOverflowSemantics (0.00s)
 === RUN   TestProbe_ParseHexRules
@@ -105,8 +105,8 @@ ok  	github.com/servi/SerialPortTool/internal/recording	0.035s [no tests to run]
 === RUN   TestProbe_SendWhileOpening
 --- PASS: TestProbe_SendWhileOpening (0.00s)
 PASS
-ok  	github.com/servi/SerialPortTool/internal/serial	0.044s
+ok  	github.com/qq824045252-ship-it/SerialPortTool/internal/serial	0.044s
 testing: warning: no tests to run
 PASS
-ok  	github.com/servi/SerialPortTool/internal/uikit	0.048s [no tests to run]
+ok  	github.com/qq824045252-ship-it/SerialPortTool/internal/uikit	0.048s [no tests to run]
 FAIL

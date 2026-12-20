@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/servi/SerialPortTool/internal/serial"
+	"github.com/qq824045252-ship-it/SerialPortTool/internal/serial"
 )
 
 // RefreshPorts enumerates available serial devices.
@@ -192,7 +192,7 @@ func (m *Model) spectrumVirtualRate() {
 	m.selection.Clear()
 	m.arrival.reset()
 	m.rxLast = time.Time{}
-	if m.recording.active != nil && len(m.Decoder.buf) > 0 {
+	if m.recording.active != nil && m.Decoder.Buffered() > 0 {
 		m.recordingFail(m.recording.active, fmt.Errorf("sampling rate changed with partial telemetry"))
 	}
 	m.Decoder.Reset()

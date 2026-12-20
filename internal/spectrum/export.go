@@ -1,4 +1,4 @@
-package app
+package spectrum
 
 import (
 	"encoding/csv"
@@ -67,6 +67,12 @@ func WriteSpectrumCSV(w io.Writer, spectrum Spectrum, params SpectrumExportParam
 	cw.Flush()
 	return cw.Error()
 }
+
+// FormatFloat formats a spectrum value for CSV and UI display.
+func FormatFloat(v float64) string { return spectrumFloat(v) }
+
+// FiniteValue reports whether v is finite.
+func FiniteValue(v float64) bool { return finiteSpectrumValue(v) }
 
 func spectrumFloat(v float64) string     { return strconv.FormatFloat(v, 'g', -1, 64) }
 func finiteSpectrumValue(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }

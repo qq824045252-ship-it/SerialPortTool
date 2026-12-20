@@ -8,7 +8,7 @@
 > below ("nothing is committed", "left alone deliberately") describe that
 > earlier snapshot, not the current tree.
 
-**Repo:** `github.com/servi/SerialPortTool`
+**Repo:** `github.com/qq824045252-ship-it/SerialPortTool`
 **Verified:** 2026-10-19, 16:40
 **Host:** Windows, `GOOS=windows GOARCH=amd64`, Go 1.27.1
 **Scope:** S0 (contract) + S1 (serial service). `internal/serial` is the whole
@@ -39,16 +39,16 @@ PS> go build ./internal/serial   -> exit=0
 PS> go vet   ./internal/serial   -> exit=0
 
 PS> go test -count=1 ./...
-ok  	github.com/servi/SerialPortTool/internal/serial	1.102s
-?   	github.com/servi/SerialPortTool/internal/uikit	[no test files]   # see 1.6
+ok  	github.com/qq824045252-ship-it/SerialPortTool/internal/serial	1.102s
+?   	github.com/qq824045252-ship-it/SerialPortTool/internal/uikit	[no test files]   # see 1.6
 exit=0
 
 PS> $env:CGO_ENABLED=0; go test -count=1 ./...
-ok  	github.com/servi/SerialPortTool/internal/serial	1.104s
+ok  	github.com/qq824045252-ship-it/SerialPortTool/internal/serial	1.104s
 exit=0
 
 PS> go test -race -count=1 ./...
-ok  	github.com/servi/SerialPortTool/internal/serial	2.514s
+ok  	github.com/qq824045252-ship-it/SerialPortTool/internal/serial	2.514s
 exit=0
 ```
 
@@ -124,7 +124,7 @@ PS> mygo --version
 mygo 0.5.5
 
 PS> go list -m all
-github.com/servi/SerialPortTool
+github.com/qq824045252-ship-it/SerialPortTool
 github.com/ebitengine/purego v0.11.1
 github.com/egoist/mygo v0.5.5
 github.com/go-text/typesetting v0.3.5
