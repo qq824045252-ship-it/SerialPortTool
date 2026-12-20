@@ -9,36 +9,46 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/qq824045252-ship-it/SerialPortTool/internal/commands"
+	"github.com/qq824045252-ship-it/SerialPortTool/internal/framing"
 	"github.com/qq824045252-ship-it/SerialPortTool/internal/serial"
 )
 
 // ExportConfig exports current settings as JSON.
 func (m *Model) ExportConfig() ([]byte, error) {
 	cfg := AppConfig{
-		Port:               m.SelectedPort,
-		BaudRate:           m.SelectedBaud,
-		CustomBaud:         m.CustomBaud,
-		DataBits:           m.SelectedDataBits,
-		Parity:             m.SelectedParity,
-		StopBits:           m.SelectedStopBits,
-		FlowControl:        m.SelectedFlow,
-		HexMode:            m.HexMode,
-		ShowTimestamp:      m.ShowTimestamp,
-		Autoscroll:         m.Autoscroll,
-		SendFormat:         m.SendFormat,
-		SendNewline:        m.SendNewline,
-		SendInput:          m.SendInput,
-		TimedIntervalMs:    m.TimedSendIntervalMs,
-		SendHistory:        append([]string{}, m.SendHistory...),
-		ChartDelimiter:     m.Decoder.Delimiter,
-		ChartWindow:        strconv.Itoa(m.Chart.Window()),
-		RecordingMaxMB:     m.RecordingMaxMB,
-		RecordingRetention: m.RecordingRetention,
-		RecordingBatchRows: m.RecordingBatchRows,
-		RecordingBatchMs:   m.RecordingBatchMs,
-		RecordingSync:      m.RecordingSync,
-		TerminalLineRunes:  m.TerminalLineRunes,
-		TelemetryMetadata:  m.Decoder.Metadata,
+		ConfigVersion:           ConfigVersion,
+		Port:                    m.SelectedPort,
+		BaudRate:                m.SelectedBaud,
+		CustomBaud:              m.CustomBaud,
+		DataBits:                m.SelectedDataBits,
+		Parity:                  m.SelectedParity,
+		StopBits:                m.SelectedStopBits,
+		FlowControl:             m.SelectedFlow,
+		HexMode:                 m.HexMode,
+		ShowTimestamp:           m.ShowTimestamp,
+		Autoscroll:              m.Autoscroll,
+		SendFormat:              m.SendFormat,
+		SendNewline:             m.SendNewline,
+		SendInput:               m.SendInput,
+		TimedIntervalMs:         m.TimedSendIntervalMs,
+		SendHistory:             append([]string{}, m.SendHistory...),
+		ChartDelimiter:          m.Decoder.Delimiter,
+		ChartWindow:             strconv.Itoa(m.Chart.Window()),
+		RecordingMaxMB:          m.RecordingMaxMB,
+		RecordingRetention:      m.RecordingRetention,
+		RecordingBatchRows:      m.RecordingBatchRows,
+		RecordingBatchMs:        m.RecordingBatchMs,
+		RecordingSync:           m.RecordingSync,
+		TerminalLineRunes:       m.TerminalLineRunes,
+		TerminalEncoding:        m.TerminalEncoding,
+		FramingMode:             m.FramingMode,
+		FramingIdleMs:           m.FramingIdleMs,
+		FramingDelimiter:        m.FramingDelimiter,
+		FramingIncludeDelimiter: m.FramingIncludeDelimiter,
+		CommandPresets:          append([]commands.Preset(nil), m.CommandPresets...),
+		PresetQueueIntervalMs:   m.PresetQueueIntervalMs,
+		TelemetryMetadata:       m.Decoder.Metadata,
 	}
 	switch {
 	case cfg.ChartDelimiter == "\t":
@@ -47,6 +57,9 @@ func (m *Model) ExportConfig() ([]byte, error) {
 		cfg.ChartDelimiter, cfg.CustomDelimiter = "自定义", cfg.ChartDelimiter
 	}
 	if err := cfg.validateOptions(); err != nil {
+		return nil, err
+	}
+	if err := commands.ValidateAll(cfg.CommandPresets); err != nil {
 		return nil, err
 	}
 	if !m.supportsFlowControl(cfg.Port, cfg.FlowControl) {
@@ -147,6 +160,29 @@ func (m *Model) ImportConfig(data []byte) error {
 		m.TerminalLineRunes = cfg.TerminalLineRunes
 		m.Term.SetLineRuneLimit(int(cfg.TerminalLineRunes))
 	}
+	if cfg.FramingMode != "" {
+		m.FramingMode = cfg.FramingMode
+		m.FramingModeLabel = framingModeLabel(cfg.FramingMode)
+	}
+	if cfg.FramingIdleMs > 0 {
+		m.FramingIdleMs = cfg.FramingIdleMs
+	}
+	if cfg.FramingDelimiter != "" {
+		m.FramingDelimiter = cfg.FramingDelimiter
+	}
+	m.FramingIncludeDelimiter = cfg.FramingIncludeDelimiter
+	if cfg.TerminalEncoding != "" {
+		m.TerminalEncoding = cfg.TerminalEncoding
+		m.textDecoder.SetEncoding(m.TerminalEncoding)
+	}
+	if cfg.CommandPresets != nil {
+		m.CommandPresets = append([]commands.Preset(nil), cfg.CommandPresets...)
+	}
+	if cfg.PresetQueueIntervalMs > 0 {
+		m.PresetQueueIntervalMs = cfg.PresetQueueIntervalMs
+	}
+	m.ensurePresetSelection()
+	m.rebuildFramer()
 	return nil
 }
 
@@ -183,6 +219,28 @@ func (cfg *AppConfig) validateOptions() error {
 	}
 	if cfg.TerminalLineRunes < 0 {
 		return errors.New("终端单行上限不能为负数")
+	}
+	if cfg.TerminalEncoding != "" && !slices.Contains(TerminalEncodingOptions, cfg.TerminalEncoding) {
+		return fmt.Errorf("终端编码无效：%q", cfg.TerminalEncoding)
+	}
+	switch cfg.FramingMode {
+	case "", string(framing.RawChunk), string(framing.IdleTimeout), string(framing.Delimiter):
+	default:
+		return fmt.Errorf("分帧模式无效：%q", cfg.FramingMode)
+	}
+	if cfg.FramingIdleMs != 0 && (cfg.FramingIdleMs < 5 || cfg.FramingIdleMs > 200) {
+		return errors.New("静默超时须在 5–200 ms 之间")
+	}
+	if cfg.FramingDelimiter != "" {
+		if _, err := framing.ParseDelimiter(cfg.FramingDelimiter); err != nil {
+			return err
+		}
+	}
+	if err := commands.ValidateAll(cfg.CommandPresets); err != nil {
+		return err
+	}
+	if cfg.PresetQueueIntervalMs != 0 && !validTimedSendInterval(cfg.PresetQueueIntervalMs) {
+		return fmt.Errorf("快捷指令队列间隔必须在 1–%d ms 之间", maxTimedSendIntervalMs)
 	}
 	if cfg.BaudRate != "" && !slices.Contains(BaudRateOptions, cfg.BaudRate) {
 		cfg.BaudRate, cfg.CustomBaud = "自定义", cfg.BaudRate
@@ -262,6 +320,9 @@ func writeConfigFile(path string, data []byte) error {
 	}
 	defer os.Remove(file.Name())
 	_, writeErr := file.Write(data)
+	if writeErr == nil {
+		writeErr = file.Sync()
+	}
 	if err := errors.Join(writeErr, file.Close()); err != nil {
 		return err
 	}

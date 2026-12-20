@@ -185,6 +185,13 @@ which compiles SQLite to Go assembly and builds with `CGO_ENABLED=0`.
 | Timed sending (repeating auto-send loop with interval) | done |
 | File sending with packet size and interval, cancellable | done |
 | Native UI Terminal (`uikit.Terminal`) — virtualized rope buffer, autoscroll, pause, hex mode, timestamp, configurable per-line rune bound | done |
+| Receive framing (`internal/framing`) — RawChunk, IdleTimeout (5–200 ms), Delimiter (escapes or `hex:AA55`, include/exclude) | done; split/sticky/timeout unit tests |
+| Quick command presets + checksums (CRC-16/Modbus, CRC-8/SMBUS, XOR, Sum8) with one-click send and delayed checked queue | done; JSON `command_presets` |
+| Terminal search / regex / filtered view / 4 highlight groups / Ctrl+F next-prev | done; main rope is not copied for search or highlight |
+| Receive text encoding — UTF-8 / GBK / Latin-1 (stream-safe split multi-byte characters) | done |
+| Terminal export (text `.log` / 16-byte hex dump) and one-click clipboard copy | done |
+| Keyboard shortcuts + in-app shortcut panel (`Ctrl/Cmd+O/L/P/Enter/F/R//`) | done |
+| Config schema version (`config_version: 1`) + atomic temp-file/sync/rename write | done |
 | Native UI Chart (`uikit.Chart`) — 20-channel GPU polyline, MinMax downsampling, channel toggles | done |
 | Native UI Spectrum (`uikit.SpectrumPlot`) — FFT 4–2048, windows, averaging/peak hold, dB/linear, labeled Hz/kHz/MHz axis with wheel zoom, drag pan and double-click reset, spectrogram, selection analysis, CSV export | done |
 | Telemetry decoder (`app.TelemetryDecoder`) — CSV numbers, key:value, JSON format parsing | done |

@@ -22,6 +22,7 @@ func (m *Model) View(c *ui.Context) {
 	// below (header, sidebar, terminal, chart, file, config) runs inside this
 	// call, so they all share the installed palette and its dark variant.
 	theme.Apply(c)
+	m.installShortcuts(c)
 	t := c.Theme()
 
 	ui.Column(c).Fill().Background(t.Background).Children(func() {
@@ -388,78 +389,97 @@ func (m *Model) renderTerminalTab(c *ui.Context) {
 
 	ui.Column(c).Grow(1).Fill().Gap(8).Children(func() {
 		// 1. Terminal Container Card (Takes all remaining vertical space)
-		ui.Column(c).Grow(1).Fill().Background(t.Surface).
-			Border(1, t.Border).
-			Radius(10).Padding(6, 8, 6, 8).Gap(4).Children(func() {
-			// Terminal Toolbar. Onevra's controls are wider than MyGo's, so the
-			// row wraps on a narrow window instead of clipping the last action.
-			ui.Row(c).Padding(4, 10).Radius(6).Background(t.SurfaceHover).
+		ui.Row(c).Grow(1).Fill().Gap(8).Children(func() {
+			ui.Column(c).Grow(1).Fill().Background(t.Surface).
 				Border(1, t.Border).
-				AlignItems(ui.Center).Gap(10).Wrap().Children(func() {
-				components.Text(c, "显示模式:").FontSize(11).TextColor(t.TextMuted).SingleLine().Shrink(0)
-				// ASCII / HEX mode: a two-state choice bound to a persisted
-				// bool, shown with Onevra's chosen-segment and quiet faces.
-				if !m.HexMode {
-					components.Button(c, "ASCII", components.ButtonToolbar)
-					if components.Button(c, "HEX", components.ButtonGhost).Clicked() {
-						m.HexMode = true
+				Radius(10).Padding(6, 8, 6, 8).Gap(4).Children(func() {
+				// Terminal Toolbar. Onevra's controls are wider than MyGo's, so the
+				// row wraps on a narrow window instead of clipping the last action.
+				ui.Row(c).Padding(4, 10).Radius(6).Background(t.SurfaceHover).
+					Border(1, t.Border).
+					AlignItems(ui.Center).Gap(10).Wrap().Children(func() {
+					components.Text(c, "显示模式:").FontSize(11).TextColor(t.TextMuted).SingleLine().Shrink(0)
+					// ASCII / HEX mode: a two-state choice bound to a persisted
+					// bool, shown with Onevra's chosen-segment and quiet faces.
+					if !m.HexMode {
+						components.Button(c, "ASCII", components.ButtonToolbar)
+						if components.Button(c, "HEX", components.ButtonGhost).Clicked() {
+							m.HexMode = true
+						}
+					} else {
+						if components.Button(c, "ASCII", components.ButtonGhost).Clicked() {
+							m.HexMode = false
+						}
+						components.Button(c, "HEX", components.ButtonToolbar)
 					}
-				} else {
-					if components.Button(c, "ASCII", components.ButtonGhost).Clicked() {
-						m.HexMode = false
+
+					components.Text(c, "状态:").FontSize(11).TextColor(t.TextMuted).SingleLine().Shrink(0)
+					termStatus := "就绪"
+					if m.Session.State() == serial.StateConnected {
+						termStatus = "接收中"
 					}
-					components.Button(c, "HEX", components.ButtonToolbar)
-				}
+					if m.Paused {
+						termStatus = "已暂停"
+					}
+					components.Text(c, termStatus).FontSize(11).Bold().TextColor(t.Text).SingleLine()
 
-				components.Text(c, "状态:").FontSize(11).TextColor(t.TextMuted).SingleLine().Shrink(0)
-				termStatus := "就绪"
-				if m.Session.State() == serial.StateConnected {
-					termStatus = "接收中"
-				}
-				if m.Paused {
-					termStatus = "已暂停"
-				}
-				components.Text(c, termStatus).FontSize(11).Bold().TextColor(t.Text).SingleLine()
+					oldAuto := m.Autoscroll
+					components.Checkbox(c, &m.Autoscroll, "自动滚屏")
+					if m.Autoscroll != oldAuto {
+						m.Term.SetAutoscroll(m.Autoscroll)
+					}
 
-				oldAuto := m.Autoscroll
-				components.Checkbox(c, &m.Autoscroll, "自动滚屏")
-				if m.Autoscroll != oldAuto {
-					m.Term.SetAutoscroll(m.Autoscroll)
-				}
+					paused := m.Paused
+					components.Checkbox(c, &paused, "暂停接收")
+					if paused != m.Paused {
+						m.SetPause(paused)
+					}
 
-				paused := m.Paused
-				components.Checkbox(c, &paused, "暂停接收")
-				if paused != m.Paused {
-					m.SetPause(paused)
-				}
+					components.Checkbox(c, &m.ShowTimestamp, "显示时间戳")
+					components.Text(c, "单行上限").FontSize(11).TextColor(t.TextMuted).SingleLine().Shrink(0)
+					ui.NumberInput(c, &m.TerminalLineRunes, 256, 65536, 256).Width(90).Label("终端单行 rune 上限")
+					if m.TerminalLineRunes >= 256 && int(m.TerminalLineRunes) != m.Term.LineRuneLimit() {
+						m.Term.SetLineRuneLimit(int(m.TerminalLineRunes))
+					}
 
-				components.Checkbox(c, &m.ShowTimestamp, "显示时间戳")
-				components.Text(c, "单行上限").FontSize(11).TextColor(t.TextMuted).SingleLine().Shrink(0)
-				ui.NumberInput(c, &m.TerminalLineRunes, 256, 65536, 256).Width(90).Label("终端单行 rune 上限")
-				if m.TerminalLineRunes >= 256 && int(m.TerminalLineRunes) != m.Term.LineRuneLimit() {
-					m.Term.SetLineRuneLimit(int(m.TerminalLineRunes))
-				}
+					if m.HexMode {
+						components.Text(c, "每次读取显示一行").FontSize(10).TextColor(t.TextMuted).SingleLine()
+					}
+					ui.Spacer(c)
 
-				if m.HexMode {
-					components.Text(c, "每次读取显示一行").FontSize(10).TextColor(t.TextMuted).SingleLine()
-				}
-				ui.Spacer(c)
+					if components.Button(c, "快捷键", components.ButtonSecondary).Clicked() {
+						m.ShortcutsOpen = !m.ShortcutsOpen
+					}
+					if components.Button(c, "复制终端", components.ButtonSecondary).Clicked() {
+						c.WriteClipboard(m.Term.Text())
+						m.setActionResult("复制终端", nil)
+					}
+					if components.Button(c, settingsToggleLabel(m.TerminalSettingsOpen), components.ButtonSecondary).Clicked() {
+						m.TerminalSettingsOpen = !m.TerminalSettingsOpen
+					}
+					if components.Button(c, "清空终端", components.ButtonSecondary).Clicked() {
+						m.ClearTerminal()
+					}
+				})
 
-				if components.Button(c, "清空终端", components.ButtonSecondary).Clicked() {
-					m.ClearTerminal()
-				}
+				// Terminal Output Frame on the recessed theme surface (Grow 1, Fill).
+				// The frame keeps 6/8 px of inset so the first and last visible
+				// lines do not sit on the border: text touching a card edge reads
+				// as clipped even when the line is whole.
+				ui.Column(c).Grow(1).Fill().Background(t.Background).
+					Border(1, t.Border).
+					Radius(6).Padding(6, 8, 6, 8).Children(func() {
+					m.Term.View(c).Grow(1).Fill()
+				})
 			})
-
-			// Terminal Output Frame on the recessed theme surface (Grow 1, Fill).
-			// The frame keeps 6/8 px of inset so the first and last visible
-			// lines do not sit on the border: text touching a card edge reads
-			// as clipped even when the line is whole.
-			ui.Column(c).Grow(1).Fill().Background(t.Background).
-				Border(1, t.Border).
-				Radius(6).Padding(6, 8, 6, 8).Children(func() {
-				m.Term.View(c).Grow(1).Fill()
-			})
+			if m.TerminalSettingsOpen {
+				m.renderTerminalSettings(c)
+			}
 		})
+
+		if m.ShortcutsOpen {
+			m.renderShortcutsPanel(c)
+		}
 
 		// 2. Input Area Card (Fixed height, ALWAYS visible at the bottom)
 		ui.Column(c).Shrink(0).Background(t.Surface).
@@ -772,6 +792,7 @@ func (m *Model) renderConfigTab(c *ui.Context) {
 		components.Text(c, "预设包含串口、终端、发送、曲线数据点数量与遥测解析设置").FontSize(11).TextColor(t.TextMuted)
 
 		m.renderTelemetryMetadataSettings(c)
+		m.renderCommandPresets(c)
 
 		// Diagnostic Info Box
 		ui.Column(c).Background(t.Background).

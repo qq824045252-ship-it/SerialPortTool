@@ -369,6 +369,7 @@ func (m *Model) Close() error {
 
 func (m *Model) cancelSends() {
 	m.SetTimedSend(false)
+	m.SetPresetQueue(false)
 	m.cancelManualSend()
 	m.cancelFileSend(true)
 }

@@ -2,6 +2,8 @@ package uikit
 
 import (
 	"bytes"
+	"regexp"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -107,7 +109,38 @@ type Terminal struct {
 	// builds counts View calls. It exists for tests that assert a frame
 	// budget; the component itself never reads it.
 	builds int
+
+	// Search, filter and highlight state. The main rope is never copied for
+	// search or highlighting: only the line-index slice below is kept. A
+	// filtered view materializes a second buffer only while the user has
+	// explicitly turned filtering on.
+	searchQuery     string
+	searchRegex     bool
+	searchRe        *regexp.Regexp
+	searchErr       string
+	matchLines      []int
+	currentMatch    int
+	filterOn        bool
+	highlights      []Highlight
+	highlightRanges []ui.TextRange
+	viewBuf         *ui.TextBuffer
+	matchDirty      bool
+	lastMatchScan   time.Time
+	lines           ui.TextLines
 }
+
+// Highlight is one colored keyword or regular expression painted over the
+// terminal text. An invalid expression is ignored (and reported by
+// SetHighlights).
+type Highlight struct {
+	Pattern string
+	Color   ui.Color
+	Regex   bool
+}
+
+// searchHighlightColor marks search-query matches when no explicit highlight
+// color is given for them.
+var searchHighlightColor = ui.RGB(255, 214, 102)
 
 // NewTerminal returns a terminal keeping at most capacityLines lines of
 // received text. Lines are counted the way ui.TextBuffer counts them: a
@@ -130,6 +163,8 @@ func NewTerminal(capacityLines int) *Terminal {
 		lineRuneLimit: terminalLineRuneLimit,
 		auto:          true,
 		following:     true,
+		currentMatch:  -1,
+		viewBuf:       ui.NewTextBuffer(""),
 	}
 }
 
@@ -219,6 +254,9 @@ func (t *Terminal) Append(p []byte) {
 
 	if len(t.pendingText) >= terminalFlushBytes || time.Since(t.lastFlush) >= terminalFlushInterval {
 		t.flush()
+	}
+	if t.searchQuery != "" || len(t.highlights) > 0 {
+		t.matchDirty = true
 	}
 }
 
@@ -432,6 +470,19 @@ func (t *Terminal) View(c *ui.Context) ui.Element {
 	// The inset too: it is a themed spacing step, not a magic number.
 	th := c.Theme()
 
+	// Search/highlight scans are throttled while a stream is arriving: the
+	// rope is not copied, but scanning millions of runes every frame would
+	// still steal frame time. An explicit RefreshMatches bypasses this.
+	if t.matchDirty && (t.searchQuery != "" || len(t.highlights) > 0) {
+		if t.lastMatchScan.IsZero() || time.Since(t.lastMatchScan) >= 50*time.Millisecond {
+			t.RefreshMatches()
+		}
+	}
+	buf := t.buf
+	if t.filterOn && t.searchQuery != "" && t.viewBuf != nil {
+		buf = t.viewBuf
+	}
+
 	// ReadOnly is what a terminal wants: selectable and copyable, as
 	// ui's editor documents read-only as, but not editable — the user
 	// cannot type into the received stream, and a stray keystroke cannot
@@ -440,12 +491,14 @@ func (t *Terminal) View(c *ui.Context) ui.Element {
 	// proportional digits would make columns drift between refreshes.
 	// Label names the region for a screen reader, which otherwise meets
 	// an unlabelled field of monospaced bytes.
-	return t.updateScroll(ui.TextAreaBuffer(c, t.buf).
+	return t.updateScroll(ui.TextAreaBuffer(c, buf).
 		Font("monospace").
 		Grow(1).
 		Fill().
 		ReadOnly(true).
 		TrackScroll(&t.scroll).
+		TrackLines(&t.lines).
+		TextRanges(t.highlightRanges...).
 		Background(th.Background).
 		TextColor(th.Text).
 		Padding(th.Space(1.5)).
@@ -502,6 +555,13 @@ func (t *Terminal) Clear() {
 	t.scroll.MaxX, t.scroll.MaxY = 0, 0
 	t.following = true
 	t.caret = -1
+	t.matchLines = nil
+	t.currentMatch = -1
+	t.highlightRanges = nil
+	if t.viewBuf != nil {
+		t.viewBuf.Set("")
+	}
+	t.matchDirty = t.searchQuery != "" || len(t.highlights) > 0
 }
 
 // LineCount returns how many lines the buffer holds, in ui.TextBuffer's
@@ -521,6 +581,274 @@ func (t *Terminal) LineCount() int {
 // every Append.
 func (t *Terminal) Text() string {
 	t.flush()
+	return t.buf.String()
+}
+
+// SetSearch configures the keyword or regular-expression search. Plain
+// keywords match case-insensitively; regex follows Go syntax. An invalid
+// expression is reported without replacing the previous search.
+func (t *Terminal) SetSearch(query string, regex bool) error {
+	var re *regexp.Regexp
+	if regex && query != "" {
+		var err error
+		re, err = regexp.Compile(query)
+		if err != nil {
+			t.searchErr = err.Error()
+			return err
+		}
+	}
+	t.searchQuery, t.searchRegex, t.searchRe, t.searchErr = query, regex, re, ""
+	t.currentMatch = -1
+	t.RefreshMatches()
+	return nil
+}
+
+// SearchQuery returns the active search text.
+func (t *Terminal) SearchQuery() string { return t.searchQuery }
+
+// SearchRegex reports whether the search is a regular expression.
+func (t *Terminal) SearchRegex() bool { return t.searchRegex }
+
+// SearchError returns the last invalid regular-expression error, if any.
+func (t *Terminal) SearchError() string { return t.searchErr }
+
+// SearchMatchCount returns how many lines match the active search.
+func (t *Terminal) SearchMatchCount() int { return len(t.matchLines) }
+
+// SearchCurrent returns the 0-based index into the matching lines, or -1.
+func (t *Terminal) SearchCurrent() int { return t.currentMatch }
+
+// SearchLine returns the main-buffer line index of the current match, or -1.
+func (t *Terminal) SearchLine() int {
+	if t.currentMatch < 0 || t.currentMatch >= len(t.matchLines) {
+		return -1
+	}
+	return t.matchLines[t.currentMatch]
+}
+
+// SearchNext moves to the next matching line, wrapping at the end, and scrolls
+// the view to it. It reports whether a match was found.
+func (t *Terminal) SearchNext() bool {
+	if len(t.matchLines) == 0 {
+		return false
+	}
+	if t.currentMatch < 0 {
+		t.currentMatch = 0
+	} else {
+		t.currentMatch = (t.currentMatch + 1) % len(t.matchLines)
+	}
+	t.jumpToCurrentMatch()
+	return true
+}
+
+// SearchPrev moves to the previous matching line, wrapping at the start.
+func (t *Terminal) SearchPrev() bool {
+	if len(t.matchLines) == 0 {
+		return false
+	}
+	if t.currentMatch < 0 {
+		t.currentMatch = len(t.matchLines) - 1
+	} else {
+		t.currentMatch = (t.currentMatch - 1 + len(t.matchLines)) % len(t.matchLines)
+	}
+	t.jumpToCurrentMatch()
+	return true
+}
+
+func (t *Terminal) jumpToCurrentMatch() {
+	line := t.matchLines[t.currentMatch]
+	if t.filterOn && t.searchQuery != "" {
+		line = t.currentMatch
+	}
+	t.JumpToLine(line)
+}
+
+// JumpToLine scrolls the view so the given line is at the top of the area.
+func (t *Terminal) JumpToLine(line int) {
+	if line < 0 {
+		return
+	}
+	if n := t.lines.Count(); n > 0 && line >= n {
+		line = n - 1
+	}
+	y := t.lines.Top(line)
+	if y < 0 {
+		y = 0
+	}
+	t.scroll.Y = y
+	t.resume = false
+}
+
+// SetFilter turns the filtered view on or off. While on and a search query is
+// active, only matching lines are shown; the main rope is never modified.
+func (t *Terminal) SetFilter(on bool) {
+	t.filterOn = on
+	t.RefreshMatches()
+}
+
+// FilterOn reports whether the filtered view is active.
+func (t *Terminal) FilterOn() bool { return t.filterOn }
+
+// SetHighlights replaces the colored highlight patterns (typically 4-6
+// groups). Invalid regular expressions are rejected and leave the previous
+// set in place.
+func (t *Terminal) SetHighlights(terms []Highlight) error {
+	for _, h := range terms {
+		if h.Pattern == "" {
+			continue
+		}
+		if h.Regex {
+			if _, err := regexp.Compile(h.Pattern); err != nil {
+				return err
+			}
+		}
+	}
+	t.highlights = append(t.highlights[:0], terms...)
+	t.RefreshMatches()
+	return nil
+}
+
+// Highlights returns the active highlight patterns.
+func (t *Terminal) Highlights() []Highlight { return append([]Highlight(nil), t.highlights...) }
+
+// RefreshMatches recomputes the matching-line index and the highlight ranges
+// from the current text. It is called automatically on search changes and
+// throttled during streaming; tests and explicit UI actions can call it
+// directly.
+func (t *Terminal) RefreshMatches() {
+	t.flush()
+	t.matchDirty = false
+	t.lastMatchScan = time.Now()
+	snap := t.buf.Snapshot()
+	t.matchLines = t.matchLines[:0]
+	if t.searchQuery != "" {
+		for i, n := 0, snap.LineCount(); i < n; i++ {
+			if t.lineMatches(snap.Line(i)) {
+				t.matchLines = append(t.matchLines, i)
+			}
+		}
+	}
+	if len(t.matchLines) == 0 {
+		t.currentMatch = -1
+	} else if t.currentMatch < 0 {
+		t.currentMatch = 0
+	} else if t.currentMatch >= len(t.matchLines) {
+		t.currentMatch = len(t.matchLines) - 1
+	}
+
+	if t.filterOn && t.searchQuery != "" {
+		if t.viewBuf == nil {
+			t.viewBuf = ui.NewTextBuffer("")
+		}
+		var b strings.Builder
+		for i, line := range t.matchLines {
+			if i > 0 {
+				b.WriteByte('\n')
+			}
+			b.WriteString(snap.Line(line))
+		}
+		t.viewBuf.Set(b.String())
+	}
+
+	rangeSnap := snap
+	if t.filterOn && t.searchQuery != "" && t.viewBuf != nil {
+		rangeSnap = t.viewBuf.Snapshot()
+	}
+	t.highlightRanges = t.highlightRanges[:0]
+	t.computeRanges(rangeSnap)
+}
+
+func (t *Terminal) lineMatches(line string) bool {
+	if t.searchQuery == "" {
+		return false
+	}
+	if t.searchRe != nil {
+		return t.searchRe.MatchString(line)
+	}
+	return strings.Contains(strings.ToLower(line), strings.ToLower(t.searchQuery))
+}
+
+const maxHighlightRanges = 4000
+
+func (t *Terminal) computeRanges(snap ui.TextSnapshot) {
+	if len(t.highlights) == 0 && t.searchQuery == "" {
+		return
+	}
+	type matcher struct {
+		pattern string
+		re      *regexp.Regexp
+		color   ui.Color
+	}
+	var matchers []matcher
+	for _, h := range t.highlights {
+		if h.Pattern == "" {
+			continue
+		}
+		m := matcher{pattern: h.Pattern, color: h.Color}
+		if h.Regex {
+			re, err := regexp.Compile(h.Pattern)
+			if err != nil {
+				continue
+			}
+			m.re = re
+		}
+		matchers = append(matchers, m)
+	}
+	if t.searchQuery != "" {
+		matchers = append(matchers, matcher{pattern: t.searchQuery, re: t.searchRe, color: searchHighlightColor})
+	}
+	for i, n := 0, snap.LineCount(); i < n && len(t.highlightRanges) < maxHighlightRanges; i++ {
+		lineStart, _ := snap.LineRange(i)
+		line := snap.Line(i)
+		for _, m := range matchers {
+			for _, span := range findAllSpans(line, m.pattern, m.re) {
+				start := lineStart + utf8.RuneCountInString(line[:span[0]])
+				end := start + utf8.RuneCountInString(line[span[0]:span[1]])
+				if end > start {
+					t.highlightRanges = append(t.highlightRanges, ui.TextRange{Start: start, End: end, Color: m.color})
+					if len(t.highlightRanges) >= maxHighlightRanges {
+						return
+					}
+				}
+			}
+		}
+	}
+}
+
+func findAllSpans(line, pattern string, re *regexp.Regexp) [][2]int {
+	if pattern == "" {
+		return nil
+	}
+	if re != nil {
+		idx := re.FindAllStringIndex(line, -1)
+		spans := make([][2]int, 0, len(idx))
+		for _, s := range idx {
+			spans = append(spans, [2]int{s[0], s[1]})
+		}
+		return spans
+	}
+	needle := strings.ToLower(pattern)
+	haystack := strings.ToLower(line)
+	var spans [][2]int
+	for from := 0; from < len(haystack); {
+		i := strings.Index(haystack[from:], needle)
+		if i < 0 {
+			break
+		}
+		i += from
+		spans = append(spans, [2]int{i, i + len(needle)})
+		from = i + len(needle)
+	}
+	return spans
+}
+
+// FilteredText returns the text currently displayed: the filtered lines when
+// filtering is active, otherwise the whole terminal text.
+func (t *Terminal) FilteredText() string {
+	t.flush()
+	if t.filterOn && t.searchQuery != "" && t.viewBuf != nil {
+		return t.viewBuf.String()
+	}
 	return t.buf.String()
 }
 

@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/qq824045252-ship-it/SerialPortTool/internal/framing"
 	"github.com/qq824045252-ship-it/SerialPortTool/internal/serial"
 )
 
@@ -27,14 +28,43 @@ func (m *Model) handleRXAt(data []byte, received time.Time) {
 	if len(data) == 0 {
 		return
 	}
-	m.appendTerminalRX(data, received)
+	// RawChunk is the default and the hot path: skip the framer entirely so
+	// no per-read frame slice or byte copy is allocated.
+	if m.framer == nil || m.framer.Mode() == framing.RawChunk {
+		m.handleFrame(data, received)
+		return
+	}
+	for _, frame := range m.framingFeed(data, received) {
+		m.handleFrame(frame.Data, frame.At)
+	}
+}
+
+// handleFrame displays and decodes one framed chunk. With RawChunk framing
+// this is exactly one read, preserving the original behaviour; IdleTimeout and
+// Delimiter framing make the HEX view show one frame per line instead of one
+// line per 4096-byte read.
+func (m *Model) handleFrame(data []byte, received time.Time) {
+	if len(data) == 0 {
+		return
+	}
+	display := data
+	if m.TerminalEncoding != "" && m.TerminalEncoding != "UTF-8" {
+		display = m.textDecoder.Decode(data)
+	}
+	if len(display) > 0 {
+		m.appendTerminalRX(display, received)
+	}
 
 	// Replay owns the displayed telemetry until stopped.
 	if m.recording.replayDisplay {
-		m.Decoder.SetSkipUntilNewline(data[len(data)-1] != '\n')
+		if len(display) > 0 {
+			m.Decoder.SetSkipUntilNewline(display[len(display)-1] != '\n')
+		}
 		return
 	}
-	m.decodeAndPlot(data, received)
+	if len(display) > 0 {
+		m.decodeAndPlot(display, received)
+	}
 }
 
 // decodeAndPlot feeds received bytes through the telemetry decoder, chart and
@@ -80,6 +110,9 @@ func (m *Model) handleReplayRawChunk(data []byte, received time.Time) {
 }
 
 func (m *Model) appendTerminalRX(data []byte, received time.Time) {
+	if len(data) == 0 {
+		return
+	}
 	if m.HexMode {
 		text := m.terminalText[:0]
 		if m.terminalLineOpen {

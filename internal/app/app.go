@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/qq824045252-ship-it/SerialPortTool/internal/commands"
+	"github.com/qq824045252-ship-it/SerialPortTool/internal/framing"
 	"github.com/qq824045252-ship-it/SerialPortTool/internal/serial"
 	"github.com/qq824045252-ship-it/SerialPortTool/internal/uikit"
 )
@@ -101,6 +103,36 @@ type Model struct {
 	ShowTimestamp    bool
 	Autoscroll       bool
 	terminalLineOpen bool
+
+	// Phase 2: receive framing, text encoding, terminal search/filter/highlight
+	FramingMode             string
+	FramingModeLabel        string
+	FramingIdleMs           float64
+	FramingDelimiter        string
+	FramingIncludeDelimiter bool
+	framer                  *framing.Framer
+	framingTimer            *time.Timer
+	framingSeq              uint64
+	framingMu               sync.Mutex
+	TerminalEncoding        string
+	textDecoder             textDecoder
+	TerminalSettingsOpen    bool
+	terminalSettingsScroll  ui.ScrollState
+	TerminalSearch          string
+	TerminalSearchRegex     bool
+	TerminalFilter          bool
+	TerminalSearchError     string
+	TerminalSearchFocus     bool
+	TerminalHighlights      [4]string
+	ShortcutsOpen           bool
+
+	// Phase 2: quick command presets and their delayed queue
+	CommandPresets        []commands.Preset
+	PresetSelected        []bool
+	PresetQueueIntervalMs float64
+	PresetQueueRunning    bool
+	presetQueueCancel     context.CancelFunc
+	presetQueueMu         sync.Mutex
 
 	// Receive-path scratch buffers. handleRXAt runs on the UI thread and
 	// consumes each of these before the next read, so reusing them removes an
@@ -200,53 +232,63 @@ func New(backend serial.Backend, updater func(func())) *Model {
 	decoder := NewTelemetryDecoder(",")
 
 	m := &Model{
-		Backend:             backend,
-		Session:             session,
-		Updater:             updater,
-		Term:                term,
-		Chart:               chart,
-		Decoder:             decoder,
-		selection:           newSelectionCapture(selectionCaptureCapacity),
-		captureNames:        make(map[string]int),
-		SelectedBaud:        "115200",
-		CustomBaud:          "115200",
-		SelectedRate:        "50 Hz (20 ms - 标准)",
-		SelectedDataBits:    "8",
-		SelectedParity:      "None",
-		SelectedStopBits:    "1",
-		SelectedFlow:        "None",
-		SelectedInitialDTR:  "保持",
-		SelectedInitialRTS:  "保持",
-		HexMode:             false,
-		ShowTimestamp:       true,
-		Autoscroll:          true,
-		SendFormat:          "ASCII",
-		SendNewline:         "CRLF",
-		SendHistory:         []string{"AT", "AT+VERSION", "HELLO"},
-		TimedSendIntervalMs: 1000,
-		FileChunkSize:       256,
-		FileIntervalMs:      50,
-		ChartDelimiter:      ",",
-		CustomDelimiter:     "",
-		ChartWindow:         "2000",
-		ChartYAxisMode:      "自动缩放",
-		ChartYMin:           "0",
-		ChartYMax:           "100",
-		ChartLineWidth:      "2px",
-		ChartShowGrid:       true,
-		ChartShowPoints:     false,
-		ChartFPSLimit:       false,
-		ChartShowAxisValues: true,
-		ChartSmooth:         false,
-		ChartSmoothWindow:   "10",
-		RecordingBatchRows:  100,
-		RecordingBatchMs:    100,
-		RecordingSync:       "FULL",
-		TerminalLineRunes:   2048,
-		Tab:                 0,
+		Backend:               backend,
+		Session:               session,
+		Updater:               updater,
+		Term:                  term,
+		Chart:                 chart,
+		Decoder:               decoder,
+		selection:             newSelectionCapture(selectionCaptureCapacity),
+		captureNames:          make(map[string]int),
+		SelectedBaud:          "115200",
+		CustomBaud:            "115200",
+		SelectedRate:          "50 Hz (20 ms - 标准)",
+		SelectedDataBits:      "8",
+		SelectedParity:        "None",
+		SelectedStopBits:      "1",
+		SelectedFlow:          "None",
+		SelectedInitialDTR:    "保持",
+		SelectedInitialRTS:    "保持",
+		HexMode:               false,
+		ShowTimestamp:         true,
+		Autoscroll:            true,
+		FramingMode:           string(framing.RawChunk),
+		FramingModeLabel:      framingModeLabel(string(framing.RawChunk)),
+		FramingIdleMs:         20,
+		FramingDelimiter:      "\\n",
+		TerminalEncoding:      "UTF-8",
+		CommandPresets:        DefaultCommandPresets(),
+		PresetQueueIntervalMs: 1000,
+		SendFormat:            "ASCII",
+		SendNewline:           "CRLF",
+		SendHistory:           []string{"AT", "AT+VERSION", "HELLO"},
+		TimedSendIntervalMs:   1000,
+		FileChunkSize:         256,
+		FileIntervalMs:        50,
+		ChartDelimiter:        ",",
+		CustomDelimiter:       "",
+		ChartWindow:           "2000",
+		ChartYAxisMode:        "自动缩放",
+		ChartYMin:             "0",
+		ChartYMax:             "100",
+		ChartLineWidth:        "2px",
+		ChartShowGrid:         true,
+		ChartShowPoints:       false,
+		ChartFPSLimit:         false,
+		ChartShowAxisValues:   true,
+		ChartSmooth:           false,
+		ChartSmoothWindow:     "10",
+		RecordingBatchRows:    100,
+		RecordingBatchMs:      100,
+		RecordingSync:         "FULL",
+		TerminalLineRunes:     2048,
+		Tab:                   0,
 	}
 
 	m.spectrumInit()
+	m.textDecoder.SetEncoding(m.TerminalEncoding)
+	m.rebuildFramer()
+	m.ensurePresetSelection()
 
 	session.OnStateChangeWithGeneration(func(st serial.State, generation uint64) {
 		m.Updater(func() {
@@ -276,6 +318,7 @@ func New(backend serial.Backend, updater func(func())) *Model {
 				m.StatusIsError = true
 			}
 			if changed {
+				m.FlushFraming(time.Now())
 				m.endTerminalLine()
 				m.ReplayStop()
 				if m.recording.active != nil && m.Decoder.Buffered() > 0 {
@@ -286,6 +329,8 @@ func New(backend serial.Backend, updater func(func())) *Model {
 				}
 				m.resetCapture()
 				m.Decoder.Reset()
+				m.resetFraming()
+				m.textDecoder.Reset()
 				m.arrival.reset()
 				m.rxLast = time.Time{}
 			}
