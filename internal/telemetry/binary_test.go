@@ -99,6 +99,31 @@ func TestModbusRTUDecoder(t *testing.T) {
 	if len(pkts) != 0 || !discarded {
 		t.Fatalf("wrong slave pkts=%v discarded=%v", pkts, discarded)
 	}
+
+	// A misaligned noise byte with the high bit set must not swallow the next
+	// real response: the exception branch CRC-fails and resynchronises.
+	noise := []byte{0x00, 0x80}
+	pkts, discarded = d.Feed(append(noise, resp...))
+	if len(pkts) != 1 || pkts[0].Values[0] != 0x1234 {
+		t.Fatalf("resync after exception-like noise pkts=%v discarded=%v", pkts, discarded)
+	}
+
+	// count is a number of VALUES, so 32-bit types need count*2 registers.
+	d32, err := NewBinaryDecoder(BinaryConfig{Protocol: ProtocolModbusRTU, Modbus: ModbusConfig{
+		Slave: 1, Function: 3, DataType: "f32", Count: 2,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	short := EncodeModbusResponse(1, 3, []uint16{0x3FC0, 0x0000}) // only one f32 value
+	if pkts, discarded := d32.Feed(short); len(pkts) != 0 || !discarded {
+		t.Fatalf("short 32-bit response pkts=%v discarded=%v, want rejected", pkts, discarded)
+	}
+	full := EncodeModbusResponse(1, 3, []uint16{0x3FC0, 0x0000, 0x4000, 0x0000}) // 1.5 and 2.0
+	pkts, discarded = d32.Feed(full)
+	if len(pkts) != 1 || discarded || len(pkts[0].Values) != 2 || pkts[0].Values[0] != 1.5 || pkts[0].Values[1] != 2 {
+		t.Fatalf("32-bit count response pkts=%v discarded=%v", pkts, discarded)
+	}
 }
 
 func TestBinaryTemplateDecoder(t *testing.T) {

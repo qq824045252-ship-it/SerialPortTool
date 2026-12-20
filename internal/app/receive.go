@@ -2,7 +2,6 @@ package app
 
 import (
 	"bytes"
-	"strconv"
 	"time"
 
 	"github.com/qq824045252-ship-it/SerialPortTool/internal/framing"
@@ -48,7 +47,9 @@ func (m *Model) handleFrame(data []byte, received time.Time) {
 		return
 	}
 	display := data
-	if m.TerminalEncoding != "" && m.TerminalEncoding != "UTF-8" {
+	// HEX mode always shows the raw wire bytes, and binary protocols are not
+	// text: neither may go through the GBK/Latin-1 text decoder.
+	if !m.HexMode && !m.binaryActive() && m.TerminalEncoding != "" && m.TerminalEncoding != "UTF-8" {
 		display = m.textDecoder.Decode(data)
 	}
 	if len(display) > 0 {
@@ -84,33 +85,33 @@ func (m *Model) decodeAndPlot(data []byte, received time.Time) {
 	// the previous read instead, and measure the cadence from the result.
 	times := m.packetTimes(len(packets), received)
 	for i, pkt := range packets {
-		m.recordingReceive(pkt, times[i])
-		m.receiveTelemetryPacket(pkt, times[i])
-		if m.ChartPaused {
-			continue
-		}
-		// Update channel names if newly discovered
-		for i, name := range pkt.Names {
-			if i < m.Chart.ChannelCount() && name != "" {
-				ch := m.Chart.Channel(i)
-				custom := i < len(m.chartCustomNames) && m.chartCustomNames[i] != ""
-				if !custom && (ch.Name() == "CH"+strconv.Itoa(i+1) || ch.Name() == "") {
-					ch.SetName(name)
-				}
-			}
-		}
-		m.Chart.Push(pkt.Values...)
+		m.emitTelemetryPacket(pkt, times[i])
 	}
 	m.lockCadence()
 }
 
-// handleReplayRawChunk replays one captured raw chunk on the UI thread.
+// handleReplayRawChunk replays one captured raw chunk on the UI thread. It
+// follows the same terminal-encoding and binary-protocol rules as live
+// receive, so a raw recording of JustFloat/Modbus/Template data replays into
+// the chart and spectrum.
 func (m *Model) handleReplayRawChunk(data []byte, received time.Time) {
 	if len(data) == 0 {
 		return
 	}
-	m.appendTerminalRX(data, received)
-	m.decodeAndPlot(data, received)
+	display := data
+	if !m.HexMode && !m.binaryActive() && m.TerminalEncoding != "" && m.TerminalEncoding != "UTF-8" {
+		display = m.textDecoder.Decode(data)
+	}
+	if len(display) > 0 {
+		m.appendTerminalRX(display, received)
+	}
+	if m.binaryActive() {
+		m.decodeBinary(data, received)
+		return
+	}
+	if len(display) > 0 {
+		m.decodeAndPlot(display, received)
+	}
 }
 
 func (m *Model) appendTerminalRX(data []byte, received time.Time) {

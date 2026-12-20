@@ -26,6 +26,8 @@ func (m *Model) ExportConfig() ([]byte, error) {
 		Parity:                  m.SelectedParity,
 		StopBits:                m.SelectedStopBits,
 		FlowControl:             m.SelectedFlow,
+		InitialDTR:              m.SelectedInitialDTR,
+		InitialRTS:              m.SelectedInitialRTS,
 		HexMode:                 m.HexMode,
 		ShowTimestamp:           m.ShowTimestamp,
 		Autoscroll:              m.Autoscroll,
@@ -125,6 +127,12 @@ func (m *Model) ImportConfig(data []byte) error {
 	if cfg.FlowControl != "" {
 		m.SelectedFlow = cfg.FlowControl
 	}
+	if cfg.InitialDTR != "" {
+		m.SelectedInitialDTR = cfg.InitialDTR
+	}
+	if cfg.InitialRTS != "" {
+		m.SelectedInitialRTS = cfg.InitialRTS
+	}
 	m.HexMode = cfg.HexMode
 	m.ShowTimestamp = cfg.ShowTimestamp
 	m.Autoscroll = cfg.Autoscroll
@@ -219,6 +227,8 @@ func (cfg *AppConfig) validateOptions() error {
 		{cfg.Parity, "校验位", ParityOptions},
 		{cfg.StopBits, "停止位", StopBitsOptions},
 		{cfg.FlowControl, "流控", FlowOptions},
+		{cfg.InitialDTR, "初始 DTR", InitialLineOptions},
+		{cfg.InitialRTS, "初始 RTS", InitialLineOptions},
 		{cfg.SendFormat, "发送格式", SendFormatOptions},
 		{cfg.SendNewline, "发送换行符", SendNewlineOptions},
 	} {

@@ -21,7 +21,7 @@
 gofmt -l .                                   -> empty
 go vet ./...                                 -> exit 0
 go tool mygo vet .                           -> exit 0
-CGO_ENABLED=0 go test -count=1 ./...         -> all packages ok (415 top-level tests)
+CGO_ENABLED=0 go test -count=1 ./...         -> all packages ok (418 top-level tests)
 go test -race -count=1 ./...                 -> all packages ok, 0 races
 go tool mygo build                           -> build/linux-amd64/{serialassistant, .deb, .tar.gz}
 ```
@@ -82,7 +82,27 @@ plus `.deb` and `.tar.gz`). Launched the actual binary under
 Both runs were terminated by the harness timeout (`exit=124`), which is the
 expected result of a smoke run that keeps the window open.
 
-## 4. Boundary statement
+## 4. v0.4.1 follow-up fixes (final seal)
+
+Post-review fixes applied after v0.4.0:
+
+- HEX mode always displays raw wire bytes, even when the terminal encoding is
+  GBK or Latin-1; binary protocols bypass the text decoder entirely.
+- Raw-byte replay now applies the terminal encoding and routes through the
+  active binary decoder (JustFloat / Modbus RTU / template), so raw recordings
+  of binary streams restore chart and spectrum.
+- `main.go` starts the port watcher only after the window is created (no
+  pre-window race / off-UI-thread updater), and `-h` / `--help` exits 0.
+- Modbus RTU `count` is validated as `count * width` registers for 32-bit data
+  types; exception-response CRC failures resynchronise one byte instead of
+  swallowing five.
+- Initial DTR/RTS (`initial_dtr`, `initial_rts`) persisted in `AppConfig` and
+  documented in `docs/DATA_FORMAT.md` (optional fields, no version bump).
+- README cleaned of personal Windows paths / old NSIS instructions; CI top-level
+  permission narrowed to `contents: read`, with `contents: write` only on the
+  release job.
+
+## 5. Boundary statement
 
 No physical serial hardware was attached to this host. Enumeration returned an
 empty list and all real-driver coverage uses Linux `/dev/ptmx` pseudo-terminals

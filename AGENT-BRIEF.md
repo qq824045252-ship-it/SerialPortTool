@@ -2,7 +2,7 @@
 
 > 2026-12-20 wrap-up: Phases 0–3 are complete (v0.1.0–v0.4.0). The module is
 > `github.com/qq824045252-ship-it/SerialPortTool`; the Linux build is verified
-> on this host with 415 top-level tests. Phase 0 split `internal/telemetry` /
+> on this host with 418 top-level tests. Phase 0 split `internal/telemetry` /
 > `internal/spectrum`; Phase 1 added StableID, StateReconnecting auto-reconnect,
 > DTR/RTS initial levels, baud 50..12M, ghost ttyS filter, permission/busy
 > hints, port watcher and CLI flags; Phase 2 added `internal/framing`,
@@ -55,4 +55,4 @@ docs/mygo-native-ui-assessment.md (S0-S7). Delivered:
 - S4: Native Terminal (internal/uikit/terminal.go)
 - S5: Realtime Waveform Chart (internal/uikit/chart.go, app/telemetry.go)
 - S6: Full interactions (Timed send, File transfer, Config import/export, Stats)
-- S7: Build & Packaging (mygo build -> SerialAssistant.exe + Setup NSIS installer)
+- S7: Build & Packaging (historical Windows exe/NSIS; current Linux release uses `go tool mygo build`)

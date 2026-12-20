@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"flag"
 	"log"
 	"os"
 
@@ -14,6 +16,9 @@ import (
 func main() {
 	opts, err := app.ParseCLI(os.Args[1:], os.Stderr)
 	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			os.Exit(0)
+		}
 		log.Fatal(err)
 	}
 
@@ -33,7 +38,6 @@ func main() {
 	}
 
 	watchCtx, watchCancel := context.WithCancel(context.Background())
-	model.StartPortWatcher(watchCtx)
 
 	mygo.App.WhenReady(func() {
 		win = mygo.NewWindow(mygo.WindowOptions{
@@ -45,6 +49,9 @@ func main() {
 			StateKey:  "serial_assistant_main",
 			Content:   ui.View(model.View),
 		})
+		// Start polling only after the window exists: the watcher publishes
+		// through win.Update, which must run on the UI thread.
+		model.StartPortWatcher(watchCtx)
 
 		model.ConfigFileDialog = func(export bool) (string, error) {
 			filters := []mygo.FileFilter{{Name: "JSON", Extensions: []string{"json"}}}

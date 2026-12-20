@@ -8,11 +8,11 @@ A cross-platform serial (COM) debugging tool: enumerate ports, open them at a
 chosen baud rate, send ASCII or HEX, watch a scrolling terminal and a live
 multi-channel chart.
 
-> **Status: Native rebuild completed.** The tool has been rewritten as a high-performance **native Go desktop
-> app** using [MyGo](https://github.com/egoist/mygo). The serial core, UI components (virtualized terminal,
-> 20-channel GPU chart, spectrum plot), application shell, and standalone NSIS installer build are all delivered
-> and verified against the mock backend and the built-in simulator. See [Feature status](#feature-status) and
-> [`docs/acceptance-s0-s1.md`](docs/acceptance-s0-s1.md).
+> **Status: MyGo wrap-up v0.4.x (Linux-first).** The tool is a high-performance **native Go desktop
+> app** using [MyGo](https://github.com/egoist/mygo) v0.5.5. The serial core, UI components (virtualized terminal,
+> 20-channel GPU chart, spectrum plot), framing/binary protocol decoders, application shell and Linux packaging
+> are delivered and verified against the mock backend, Linux PTYs and the built-in simulators. See
+> [`docs/acceptance-wrapup.md`](docs/acceptance-wrapup.md) and [`docs/DATA_FORMAT.md`](docs/DATA_FORMAT.md).
 
 ## Why the rebuild
 
@@ -37,44 +37,34 @@ The plan and its reasoning are in
 | | |
 |---|---|
 | Go | 1.27.1 |
-| MyGo | 0.5.5 |
+| MyGo | 0.5.5 (pinned as a Go tool in `go.mod`) |
 | Onevra | 0.2026.13 |
 | Serial driver | `go.bug.st/serial` v1.8.0 (pure Go, no cgo) |
+| Storage | `github.com/liustack/sqlite` v0.11.0, `parquet-go` v0.34.0 (no cgo) |
 
-On this machine `go` and `mygo` are **not on `PATH`**. Prefix your shell with:
-
-```powershell
-$env:PATH="C:\Users\servi\AppData\Local\Programs\Go\bin;C:\Users\servi\go\bin;$env:PATH"
-```
-
-or call them by absolute path:
-
-- go — `C:\Users\servi\AppData\Local\Programs\Go\bin\go.exe`
-- mygo — `C:\Users\servi\go\bin\mygo.exe`
-
-`mygo doctor` should report 6/6 green before you start.
+On Linux, `go` is expected on `PATH`; MyGo is invoked through the Go tool
+mechanism (`go tool mygo`). The build needs no cgo and no Node/browser runtime.
 
 ## Build, test, run
 
-```powershell
+```sh
 # everything that exists and builds — all green
 go build ./...
 go vet ./...
-gofmt -l .                                    # empty == good
-go test -count=1 ./...                        # internal/{serial,uikit,app,recording}
-$env:CGO_ENABLED=0; go test -count=1 ./...   # matches the native, no-cgo build
-go test -race -count=1 ./...                  # clean
+gofmt -l .                                  # empty == good
+CGO_ENABLED=0 go test -count=1 ./...        # matches the native, no-cgo build
+go test -race -count=1 ./...                # clean
 
 # MyGo
-mygo vet                                      # go vet + MyGo ui-lifetime checks
-mygo dev                                      # dev build with live reload
-mygo build                                    # production exe + NSIS installer
+go tool mygo vet .                          # go vet + MyGo ui-lifetime checks
+go tool mygo build                          # Linux binary + .deb + .tar.gz
 ```
 
-The full suite — serial core, terminal, chart, app shell and model — is green
-under `vet`, `gofmt`, `-race` and `CGO_ENABLED=0`.
+The full suite — serial core, framing/commands, telemetry/binary protocols,
+recording, terminal, chart, spectrum, app shell and model — is green under
+`vet`, `gofmt`, `-race` and `CGO_ENABLED=0`.
 
-On Linux, `go tool mygo build` produces the native app and packages:
+`go tool mygo build` produces the Linux native app and packages:
 
 ```sh
 go tool mygo build
@@ -96,24 +86,18 @@ Hyprland/terminal aliases:
 - `--connect` opens the selected port once the window is ready.
 
 Output lands in `build/linux-amd64/`:
-- `serialassistant` (~16.7 MB standalone executable, SQLite driver included)
-- `serialassistant_0.1.0_amd64.deb` (~6.6 MB)
-- `serialassistant-0.1.0-linux-amd64.tar.gz` (~6.6 MB)
+- `serialassistant` (~20.7 MB standalone executable, SQLite driver included)
+- `serialassistant_0.4.1_amd64.deb` (~8.1 MB)
+- `serialassistant-0.4.1-linux-amd64.tar.gz` (~8.1 MB)
 
-On Windows, `mygo build` compiles the standalone binary and NSIS installer:
-
-```powershell
-& "C:\Users\servi\go\bin\mygo.exe" build
-```
-
-Output lands in `build/windows-amd64/`:
-- `SerialAssistant.exe` (~10.1 MB standalone executable)
-- `SerialAssistant Setup 0.1.0 amd64.exe` (~3.4 MB NSIS installer)
+Windows/macOS builds are not part of this Linux-first release.
 
 ### A note on `go tool mygo`
 
-`go.mod` includes the `tool github.com/egoist/mygo/cmd/mygo` directive. Both
-`go tool mygo vet .` and standalone `mygo vet` run cleanly.
+`go.mod` includes the `tool github.com/egoist/mygo/cmd/mygo` directive, so
+`go tool mygo vet .` and `go tool mygo build` run without a separate `mygo`
+binary. If a fresh checkout reports `go: no such tool "mygo"`, restore it with
+`go get -tool github.com/egoist/mygo/cmd/mygo@v0.5.5`.
 
 ## Recording storage (SQLite, no cgo)
 
@@ -197,11 +181,10 @@ which compiles SQLite to Go assembly and builds with `CGO_ENABLED=0`.
 | Binary protocols (`internal/telemetry`) — JustFloat (VOFA+), Modbus RTU 03/04 register extraction, declarative JSON frame template with length/checksum/channels | done |
 | Binary simulator `VIRTUAL_IOT_BIN` + full chain test (JustFloat → chart/FFT → SQLite → Parquet) | done |
 | Data format contract for the next Rust/GPUI generation | [`docs/DATA_FORMAT.md`](docs/DATA_FORMAT.md) |
-| Telemetry decoder (`app.TelemetryDecoder`) — CSV numbers, key:value, JSON format parsing | done |
+| Telemetry decoder (`internal/telemetry`) — CSV numbers, key:value, JSON format parsing | done |
 | Recording / replay — SQLite database (WAL, FULL/NORMAL/OFF, configurable batch rows/ms), dynamic channel growth, gap-marked decoder loss, decoded telemetry or raw byte chunks, pause/seek/selection, return to live, CSV / Parquet / raw `.bin` export, size-cap rotation and retention, recorded-time pacing for telemetry and raw replay | done |
 | App Shell & Layout (`app.Model`, `view.go`) — header, sidebar, 5 tabs (Terminal, Chart, Spectrum, File, Config); the spectrum follows the chart so both instrument views read as one group | done |
 | Headless UI testing with `ui.NewTester` | done |
-| Standalone Windows AMD64 build + NSIS installer packaging | done |
 | Linux AMD64 build — binary, `.deb`, `.tar.gz` (`go tool mygo build`) | done |
 
 ### Not implemented, on purpose
@@ -265,9 +248,11 @@ internal/serial/        the serial core — hardware-independent contract
 internal/framing/        RawChunk / IdleTimeout / Delimiter framing
 internal/commands/       quick command presets and checksums
 internal/telemetry/      text decoder, metadata, JustFloat/Modbus/binary template decoders
-internal/recording/     SQLite recorder/replay (liustack/sqlite, WAL, batched commits)
-internal/uikit/         terminal, 20-channel chart, spectrum plot
-internal/app/           model, view (5 tabs), telemetry decoder, spectrum, config
+internal/spectrum/       FFT analyzer, capture ring, measurement and export (no UI)
+internal/recording/      SQLite recorder/replay (liustack/sqlite, WAL, batched commits)
+internal/perf/           headless runtime/performance checks
+internal/uikit/          terminal, 20-channel chart, spectrum plot
+internal/app/            model, view (5 tabs), framing/encoding glue, config
 diagrams/               self-contained SVG architecture/UI diagrams
 docs/                   assessment, acceptance evidence, hardware checklist,
                         screenshots used by the acceptance notes

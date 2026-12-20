@@ -28,8 +28,8 @@ This release is developed and verified on Linux (Go 1.27.x, amd64). `go` is on
 | go | `go` (on PATH) | go1.27.x linux/amd64 |
 | mygo | `go tool mygo` | mygo 0.5.5 |
 
-The historical Windows paths (`C:\Users\servi\...`) only apply to the old
-Windows checkout; nothing in the build requires them on Linux.
+The historical Windows-only setup notes were removed for the Linux-first
+release; nothing in the build requires them.
 
 Module: `github.com/qq824045252-ship-it/SerialPortTool`, `go 1.27.1`.
 Dependencies (`go list -m all`, verified): `github.com/egoist/mygo v0.5.5`,
@@ -51,7 +51,7 @@ go tool mygo vet .                          # go vet + MyGo ui-lifetime checks
 go tool mygo build                          # Linux binary + .deb + .tar.gz
 ```
 
-All of the above are green as of the v0.4.0 wrap-up (415 top-level test
+All of the above are green as of the v0.4.1 wrap-up (418 top-level test
 functions); `gofmt -l .` is empty.
 
 ### `go tool mygo`

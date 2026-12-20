@@ -380,15 +380,20 @@ func (d *BinaryDecoder) feedModbus() ([]Packet, bool) {
 		}
 		slave, function := d.buf[0], d.buf[1]
 		if function&0x80 != 0 {
-			// Exception response: slave, func|0x80, code, crc16.
+			// Exception response: slave, func|0x80, code, crc16. A CRC mismatch
+			// means this is not a real exception frame (or the stream is
+			// misaligned), so step one byte and resynchronise instead of
+			// swallowing five bytes of the next response.
 			if len(d.buf) < 5 {
 				break
 			}
 			frame := d.buf[:5]
-			d.buf = append(d.buf[:0], d.buf[5:]...)
 			if modbusCRC(frame[:3]) != binary.LittleEndian.Uint16(frame[3:]) {
+				d.buf = append(d.buf[:0], d.buf[1:]...)
 				discarded = true
+				continue
 			}
+			d.buf = append(d.buf[:0], d.buf[5:]...)
 			discarded = true
 			continue
 		}
@@ -431,7 +436,7 @@ func (d *BinaryDecoder) feedModbus() ([]Packet, bool) {
 		for i := range regs {
 			regs[i] = binary.BigEndian.Uint16(frame[3+i*2:])
 		}
-		if d.modbus.Count > 0 && len(regs) < d.modbus.Count {
+		if d.modbus.Count > 0 && len(regs) < d.modbus.Count*modbusWidth(d.modbus.DataType) {
 			discarded = true
 			continue
 		}
@@ -445,6 +450,15 @@ func (d *BinaryDecoder) feedModbus() ([]Packet, bool) {
 	return packets, discarded
 }
 
+func modbusWidth(typ string) int {
+	switch typ {
+	case "u32", "i32", "f32":
+		return 2
+	default:
+		return 1
+	}
+}
+
 func decodeModbusRegisters(regs []uint16, cfg ModbusConfig) (Packet, bool) {
 	scale := cfg.Scale
 	if scale == 0 {
@@ -454,11 +468,7 @@ func decodeModbusRegisters(regs []uint16, cfg ModbusConfig) (Packet, bool) {
 	if typ == "" {
 		typ = "u16"
 	}
-	width := 1
-	switch typ {
-	case "u32", "i32", "f32":
-		width = 2
-	}
+	width := modbusWidth(typ)
 	count := len(regs) / width
 	if cfg.Count > 0 && cfg.Count < count {
 		count = cfg.Count

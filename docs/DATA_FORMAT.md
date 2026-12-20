@@ -106,7 +106,8 @@ destination directory is written, fsynced, closed and `os.Rename`d over the
 target.
 
 Core fields: `port`, `baud_rate`, `custom_baud`, `data_bits`, `parity`,
-`stop_bits`, `flow_control`, `hex_mode`, `show_timestamp`, `autoscroll`,
+`stop_bits`, `flow_control`, `initial_dtr`, `initial_rts` (`保持` / `低` / `高`),
+`hex_mode`, `show_timestamp`, `autoscroll`,
 `send_format`, `send_newline`, `send_input`, `timed_interval_ms`,
 `send_history`, `chart_delimiter`, `custom_delimiter`, `chart_window`,
 `recording_max_mb`, `recording_retention`, `recording_batch_rows`,

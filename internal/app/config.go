@@ -23,6 +23,8 @@ type AppConfig struct {
 	Parity                  string                   `json:"parity"`
 	StopBits                string                   `json:"stop_bits"`
 	FlowControl             string                   `json:"flow_control"`
+	InitialDTR              string                   `json:"initial_dtr,omitempty"`
+	InitialRTS              string                   `json:"initial_rts,omitempty"`
 	HexMode                 bool                     `json:"hex_mode"`
 	ShowTimestamp           bool                     `json:"show_timestamp"`
 	Autoscroll              bool                     `json:"autoscroll"`
@@ -62,6 +64,8 @@ func DefaultConfig() AppConfig {
 		Parity:                "None",
 		StopBits:              "1",
 		FlowControl:           "None",
+		InitialDTR:            "保持",
+		InitialRTS:            "保持",
 		HexMode:               false,
 		ShowTimestamp:         true,
 		Autoscroll:            true,

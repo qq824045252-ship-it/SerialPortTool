@@ -15,7 +15,45 @@ import (
 	"github.com/qq824045252-ship-it/SerialPortTool/internal/recording"
 	"github.com/qq824045252-ship-it/SerialPortTool/internal/serial"
 	"github.com/qq824045252-ship-it/SerialPortTool/internal/telemetry"
+	"golang.org/x/text/encoding/simplifiedchinese"
 )
+
+func TestRawReplayUsesBinaryDecoderAndTerminalEncoding(t *testing.T) {
+	m, _ := newTestModel(t)
+	m.HexMode = true
+	m.ShowTimestamp = false
+	if err := m.SetBinaryProtocol("justfloat", telemetry.BinaryConfig{
+		JustFloat: telemetry.JustFloatConfig{Names: []string{"温度", "压力"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	frame := telemetry.AppendJustFloatFrame(nil, []float32{3.5, 4.5})
+	m.handleReplayRawChunk(frame, time.Unix(10, 0))
+	if m.Chart.Samples() != 1 {
+		t.Fatalf("raw replay binary chart samples = %d, want 1", m.Chart.Samples())
+	}
+	if m.captureValues[0] != 3.5 || m.captureValues[1] != 4.5 {
+		t.Fatalf("raw replay binary values = %v", m.captureValues[:2])
+	}
+	if !strings.Contains(m.Term.Text(), "00 00 60 40") {
+		t.Fatalf("raw replay HEX did not show raw frame bytes: %q", m.Term.Text())
+	}
+
+	// Text raw replay applies the selected terminal encoding (GBK here).
+	m2, _ := newTestModel(t)
+	m2.ShowTimestamp = false
+	if err := m2.SetTerminalEncoding("GBK"); err != nil {
+		t.Fatal(err)
+	}
+	gbk, err := simplifiedchinese.GBK.NewEncoder().Bytes([]byte("温度\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m2.handleReplayRawChunk(gbk, time.Unix(11, 0))
+	if !strings.Contains(m2.Term.Text(), "温度") {
+		t.Fatalf("raw replay GBK text = %q, want 温度", m2.Term.Text())
+	}
+}
 
 func TestBinaryProtocolJustFloatAndModbusIntegration(t *testing.T) {
 	m, _ := newTestModel(t)

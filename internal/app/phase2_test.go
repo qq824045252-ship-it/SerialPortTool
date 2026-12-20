@@ -85,6 +85,23 @@ func TestFramingValidation(t *testing.T) {
 	}
 }
 
+func TestHexModeShowsRawBytesUnderNonUTF8Encoding(t *testing.T) {
+	for _, enc := range []string{"GBK", "Latin-1"} {
+		m, _ := newTestModel(t)
+		m.HexMode = true
+		m.ShowTimestamp = false
+		if err := m.SetTerminalEncoding(enc); err != nil {
+			t.Fatal(err)
+		}
+		// 0xCE 0xC2 is GBK for 温; in HEX mode the raw wire bytes must show,
+		// never the UTF-8 transcoding (E6 B8 A9).
+		m.handleRXAt([]byte{0xCE, 0xC2}, time.Unix(1, 0))
+		if got := strings.TrimSpace(m.Term.Text()); got != "CE C2" {
+			t.Fatalf("%s HEX mode displayed %q, want raw CE C2", enc, got)
+		}
+	}
+}
+
 func TestGBKAndLatin1Decoding(t *testing.T) {
 	gbk, err := simplifiedchinese.GBK.NewEncoder().Bytes([]byte("温度:24.5\n"))
 	if err != nil {

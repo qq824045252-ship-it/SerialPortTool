@@ -932,6 +932,10 @@ func (m *Model) ReplayRecording(path string, consume func(recording.Metadata, re
 	m.spectrum.paused = false
 	m.selection.Clear()
 	m.Chart.Clear()
+	m.textDecoder.Reset()
+	if m.binaryDecoder != nil {
+		m.binaryDecoder.Reset()
+	}
 	if m.Decoder.Buffered() > 0 {
 		m.Decoder.DiscardPartialLine()
 	}
@@ -1330,6 +1334,10 @@ func (m *Model) leaveReplayDisplay() {
 		m.selection.Clear()
 		m.Chart.Clear()
 		m.resetChartChannelNames()
+		m.textDecoder.Reset()
+		if m.binaryDecoder != nil {
+			m.binaryDecoder.Reset()
+		}
 		partial := m.Decoder.SkipUntilNewline()
 		if m.virtualDeviceLive() {
 			m.spectrumVirtualRate()

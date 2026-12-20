@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"flag"
 	"os"
 	"path/filepath"
 	"strings"
@@ -68,6 +69,12 @@ func TestCLIParseAndApply(t *testing.T) {
 	if _, err := ParseCLI([]string{"--baud", "12000001"}, nil); err == nil {
 		t.Fatal("ParseCLI accepted out-of-range baud 12000001")
 	}
+	if _, err := ParseCLI([]string{"-h"}, nil); !errors.Is(err, flag.ErrHelp) {
+		t.Fatalf("ParseCLI(-h) error = %v, want flag.ErrHelp", err)
+	}
+	if _, err := ParseCLI([]string{"--help"}, nil); !errors.Is(err, flag.ErrHelp) {
+		t.Fatalf("ParseCLI(--help) error = %v, want flag.ErrHelp", err)
+	}
 	if _, err := ParseCLI([]string{"extra"}, nil); err == nil {
 		t.Fatal("ParseCLI accepted a positional argument")
 	}
@@ -97,6 +104,28 @@ func TestCLIParseAndApply(t *testing.T) {
 	s, err := m.BuildSettings()
 	if err != nil || s.BaudRate != 250000 {
 		t.Fatalf("BuildSettings = %+v, %v", s, err)
+	}
+}
+
+func TestInitialDTRRTSConfigRoundTrip(t *testing.T) {
+	m, _ := newTestModel(t)
+	m.SelectedInitialDTR, m.SelectedInitialRTS = "高", "低"
+	data, err := m.ExportConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"initial_dtr": "高"`) || !strings.Contains(string(data), `"initial_rts": "低"`) {
+		t.Fatalf("config lacks initial DTR/RTS:\n%s", data)
+	}
+	m2, _ := newTestModel(t)
+	if err := m2.ImportConfig(data); err != nil {
+		t.Fatal(err)
+	}
+	if m2.SelectedInitialDTR != "高" || m2.SelectedInitialRTS != "低" {
+		t.Fatalf("restored lines = %q/%q", m2.SelectedInitialDTR, m2.SelectedInitialRTS)
+	}
+	if err := m2.ImportConfig([]byte(`{"initial_dtr":"bogus"}`)); err == nil {
+		t.Fatal("invalid initial_dtr accepted")
 	}
 }
 
