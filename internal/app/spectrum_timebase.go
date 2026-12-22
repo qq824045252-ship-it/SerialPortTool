@@ -25,14 +25,16 @@ const (
 // robust against a stalled or duplicated frame. base/epoch define the current
 // continuous segment, and next is the next uniform grid index to emit.
 type spectrumDeviceTiming struct {
-	rate    cadence
-	hasLast bool
-	last    float64
-	base    float64
-	epoch   time.Time
-	prevT   float64
-	prevV   float64
-	next    int
+	rate       cadence
+	hasLast    bool
+	last       float64
+	base       float64
+	epoch      time.Time
+	prevT      float64
+	prevV      float64
+	prevValues []float64
+	scratch    []float64
+	next       int
 }
 
 func (d *spectrumDeviceTiming) reset() { *d = spectrumDeviceTiming{} }
@@ -83,9 +85,13 @@ func (m *Model) spectrumDefaultSource() string {
 // linearly resampled onto a grid anchored at the first sample of a continuous
 // segment. A non-increasing timestamp or a gap restarts the segment instead of
 // folding invented samples into the next frame.
-func (m *Model) spectrumReceiveDevice(value float64, received time.Time, meta TelemetryMetadata) {
+func (m *Model) spectrumReceiveDevice(values []float64, received time.Time, meta TelemetryMetadata) {
 	s := &m.spectrum
 	d := &s.device
+	value := math.NaN()
+	if s.channel >= 0 && s.channel < len(values) {
+		value = values[s.channel]
+	}
 	ts := meta.TimestampSeconds
 	if received.IsZero() {
 		received = time.Now()
@@ -113,8 +119,9 @@ func (m *Model) spectrumReceiveDevice(value float64, received time.Time, meta Te
 	if !d.hasLast {
 		d.base, d.epoch = ts, received
 		d.prevT, d.prevV = ts, value
+		d.prevValues = append(d.prevValues[:0], values...)
 		d.hasLast, d.last, d.next = true, ts, 0
-		m.spectrumPushSample(value, d.epoch)
+		m.spectrumPushValues(values, d.epoch)
 		return
 	}
 
@@ -126,8 +133,9 @@ func (m *Model) spectrumReceiveDevice(value float64, received time.Time, meta Te
 		s.spectrumRestartWindow()
 		d.base, d.epoch = ts, received
 		d.prevT, d.prevV = ts, value
+		d.prevValues = append(d.prevValues[:0], values...)
 		d.last, d.next = ts, 0
-		m.spectrumPushSample(value, d.epoch)
+		m.spectrumPushValues(values, d.epoch)
 		return
 	}
 	expected := s.interval.Seconds()
@@ -137,8 +145,9 @@ func (m *Model) spectrumReceiveDevice(value float64, received time.Time, meta Te
 		s.spectrumRestartWindow()
 		d.base, d.epoch = ts, received
 		d.prevT, d.prevV = ts, value
+		d.prevValues = append(d.prevValues[:0], values...)
 		d.last, d.next = ts, 0
-		m.spectrumPushSample(value, d.epoch)
+		m.spectrumPushValues(values, d.epoch)
 		return
 	}
 	if expected <= 0 {
@@ -161,11 +170,44 @@ func (m *Model) spectrumReceiveDevice(value float64, received time.Time, meta Te
 		// Duration arithmetic keeps every grid timestamp exactly one interval
 		// apart, which the analyzer's continuity check requires.
 		at := d.epoch.Add(time.Duration(d.next) * s.interval)
-		m.spectrumPushSample(sample, at)
+		d.scratch = resampleSpectrumValues(d.prevValues, values, fraction, s.channel, sample, d.scratch)
+		m.spectrumPushValues(d.scratch, at)
 		d.next++
 	}
 	d.prevT, d.prevV = ts, value
+	d.prevValues = append(d.prevValues[:0], values...)
 	d.last = ts
+}
+
+// resampleSpectrumValues interpolates every channel between the previous and
+// current device sample, with the primary channel using the already-computed
+// scalar sample. Missing overlay endpoints stay NaN.
+func resampleSpectrumValues(prev, cur []float64, fraction float64, primary int, primaryValue float64, dst []float64) []float64 {
+	n := max(len(prev), len(cur))
+	if cap(dst) < n {
+		dst = make([]float64, n)
+	} else {
+		dst = dst[:n]
+	}
+	for j := 0; j < n; j++ {
+		if j == primary {
+			dst[j] = primaryValue
+			continue
+		}
+		a, b := math.NaN(), math.NaN()
+		if j < len(prev) {
+			a = prev[j]
+		}
+		if j < len(cur) {
+			b = cur[j]
+		}
+		if math.IsNaN(a) || math.IsNaN(b) || math.IsInf(a, 0) || math.IsInf(b, 0) {
+			dst[j] = math.NaN()
+			continue
+		}
+		dst[j] = a + (b-a)*fraction
+	}
+	return dst
 }
 
 // spectrumTimeBaseText reports the measured rate, source, gap count, stability

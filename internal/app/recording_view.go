@@ -7,7 +7,6 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/oneo-me/onevra/source/components"
 	"github.com/qq824045252-ship-it/SerialPortTool/internal/recording"
-	"github.com/qq824045252-ship-it/SerialPortTool/internal/uikit"
 )
 
 // RecordingControls renders the native recording and replay controls.
@@ -161,22 +160,26 @@ func (m *Model) recordingReplaySample(meta recording.Metadata, sample recording.
 		m.selection.Clear()
 		m.Chart.Clear()
 	}
-	values := make([]float64, uikit.DefaultChannels)
+	m.Chart.SetChannelCount(len(meta.Channels))
+	m.ensureChannelCustomNames(len(meta.Channels))
+	clear(m.captureNames)
+	m.captureOrder = m.captureOrder[:0]
+	values := make([]float64, len(meta.Channels))
 	for i := range values {
 		values[i] = math.NaN()
 	}
 	for i, ch := range meta.Channels {
-		if i >= len(values) {
-			break
-		}
 		if i < m.Chart.ChannelCount() {
 			m.Chart.Channel(i).SetName(ch.Name)
 		}
 		m.captureNames[ch.Name] = i
+		m.captureOrder = append(m.captureOrder, ch.Name)
 		if i < len(sample.Values) && sample.Values[i] != nil {
 			values[i] = *sample.Values[i]
 		}
 	}
+	m.growCaptureValues(len(m.captureOrder))
+	copy(m.captureValues, values)
 	m.spectrumReceive(values, sample.Time)
 	if !m.ChartPaused {
 		m.Chart.Push(values...)

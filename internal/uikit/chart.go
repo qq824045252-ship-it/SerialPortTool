@@ -327,9 +327,49 @@ func (c *Chart) Clear() {
 // ChannelCount returns how many channels the chart has.
 func (c *Chart) ChannelCount() int { return len(c.channels) }
 
-// Channel returns channel i, or nil if i is out of range. The pointer
-// stays valid for the life of the Chart, so a settings panel can keep
-// it and call SetName on it each time the user edits.
+// SetChannelCount grows or shrinks the chart to n channels. Existing
+// channels keep their names, colors, visibility and samples; newly added
+// channels start visible with palette colors and no history (NaN), so a
+// channel discovered mid-stream does not paint a fake line through the
+// past. n may be zero.
+func (c *Chart) SetChannelCount(n int) {
+	if n < 0 {
+		n = 0
+	}
+	if n == len(c.channels) {
+		return
+	}
+	old := len(c.channels)
+	if n > old {
+		for k := old; k < n; k++ {
+			row := make([]float32, c.window)
+			for i := range row {
+				row[i] = float32(math.NaN())
+			}
+			c.channels = append(c.channels, Channel{
+				name:    "CH" + strconv.Itoa(k+1),
+				visible: true,
+				color:   palette(k),
+			})
+			c.data = append(c.data, row)
+			c.ys = append(c.ys, make([]float32, c.window))
+			c.bucketX = append(c.bucketX, nil)
+			c.bucketY = append(c.bucketY, nil)
+			c.points = append(c.points, nil)
+		}
+	} else {
+		c.channels = c.channels[:n]
+		c.data = c.data[:n]
+		c.ys = c.ys[:n]
+		c.bucketX = c.bucketX[:n]
+		c.bucketY = c.bucketY[:n]
+		c.points = c.points[:n]
+	}
+	c.dirty = true
+}
+
+// Channel returns channel i, or nil if i is out of range. The pointer is
+// valid until SetChannelCount changes the channel set.
 func (c *Chart) Channel(i int) *Channel {
 	if i < 0 || i >= len(c.channels) {
 		return nil

@@ -19,17 +19,17 @@ type captureState struct {
 // space, tracks telemetry continuity, and hands the vector to the spectrum.
 // Selection samples are appended by the spectrum's own grid in
 // spectrumPushSample, so both instruments always share one time base.
-func (m *Model) receiveTelemetryPacket(pkt TelemetryPacket, received time.Time) {
+func (m *Model) receiveTelemetryPacket(pkt TelemetryPacket, received time.Time) []float64 {
 	if m.spectrum.analyzer == nil {
 		// Before the analyzer exists the ring is stamped with arrival times, so
 		// a zero or backwards reception cannot be placed. Rejecting it before
 		// continuity tracking keeps a dropped line from looking like a gap the
 		// device never sent.
 		if received.IsZero() {
-			return
+			return nil
 		}
 		if last, ok := m.selection.Last(); ok && received.Before(last.Time) {
-			return
+			return nil
 		}
 	}
 	hadDeviceTime := m.spectrum.source == spectrumSourceDevice
@@ -45,7 +45,14 @@ func (m *Model) receiveTelemetryPacket(pkt TelemetryPacket, received time.Time) 
 			m.spectrum.Message = spectrumDeviceFallbackMessage
 		}
 	}
-	values := m.captureValues[:]
+	for i := range pkt.Values {
+		if i >= len(pkt.Names) {
+			break
+		}
+		m.captureIndex(pkt.Names[i])
+	}
+	m.growCaptureValues(len(m.captureOrder))
+	values := m.captureValues
 	for i := range values {
 		values[i] = math.NaN()
 	}
@@ -53,36 +60,73 @@ func (m *Model) receiveTelemetryPacket(pkt TelemetryPacket, received time.Time) 
 		if i >= len(pkt.Names) {
 			break
 		}
-		name := pkt.Names[i]
-		index, ok := m.captureNames[name]
-		if !ok {
-			if len(m.captureNames) >= len(values) {
-				continue
-			}
-			index = len(m.captureNames)
-			m.captureNames[name] = index
-		}
+		index := m.captureNames[pkt.Names[i]]
 		if !math.IsInf(value, 0) {
 			values[index] = value
 		}
 	}
-	m.spectrumReceive(values, received, pkt.Metadata)
-	if m.spectrum.analyzer == nil && m.spectrum.channel < len(values) {
+	mapped := values
+	m.spectrumReceive(mapped, received, pkt.Metadata)
+	if m.spectrum.analyzer == nil && m.spectrum.channel < len(mapped) {
 		// Before the analyzer exists there is no grid to stamp samples on, so the
 		// retained samples use the packet's own arrival time. Starting the
 		// analyzer clears the ring and switches it to the analyzer's grid.
-		m.selection.Push(received, values[m.spectrum.channel])
+		m.selection.Push(received, mapped[m.spectrum.channel])
 	}
+	return mapped
+}
+
+// resetCaptureNames clears the stable name-to-channel mapping shared by the
+// chart, spectrum and recorder, and drops the chart back to one placeholder
+// channel until the next device names its channels.
+func (m *Model) resetCaptureNames() {
+	clear(m.captureNames)
+	m.captureOrder = m.captureOrder[:0]
+	m.captureValues = m.captureValues[:0]
+	m.Chart.SetChannelCount(1)
+	m.resetChartChannelNames()
+	m.spectrum.OverlayChannels = nil
+	m.spectrum.overlays = nil
+	m.resetMergeState()
+}
+
+// growCaptureValues resizes the reused mapped-values scratch buffer.
+func (m *Model) growCaptureValues(n int) {
+	if n <= 0 {
+		m.captureValues = m.captureValues[:0]
+		return
+	}
+	if cap(m.captureValues) < n {
+		m.captureValues = make([]float64, n)
+		return
+	}
+	m.captureValues = m.captureValues[:n]
+}
+
+// captureIndex returns the stable slot for a parsed channel name, assigning the
+// next free slot on first sight and growing the chart to match.
+func (m *Model) captureIndex(name string) int {
+	if index, ok := m.captureNames[name]; ok {
+		return index
+	}
+	index := len(m.captureOrder)
+	m.captureNames[name] = index
+	m.captureOrder = append(m.captureOrder, name)
+	m.ensureChannelCustomNames(len(m.captureOrder))
+	m.Chart.SetChannelCount(len(m.captureOrder))
+	return index
 }
 
 // resetCapture starts a new capture at a connection boundary: continuity
-// tracking, the retained selection samples, the analyzer window and the channel
-// mapping all belong to the previous session.
+// tracking, the retained selection samples, the analyzer window, the channel
+// mapping and the chart all belong to the previous session.
 func (m *Model) resetCapture() {
 	m.capture.metadata.reset()
 	m.spectrumClear()
 	m.selection.Clear()
-	clear(m.captureNames)
+	m.resetCaptureNames()
+	m.resetChartChannelNames()
+	m.Chart.Clear()
 	m.selectionMsg = ""
 	m.spectrum.paused = false
 }

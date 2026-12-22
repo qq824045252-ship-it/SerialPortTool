@@ -74,13 +74,34 @@ func (m *Model) applyChartParser() error {
 	m.Decoder.Delimiter = delimiter
 	m.Chart.Clear()
 	m.resetChartChannelNames()
+	m.resetCaptureNames()
 	m.ResetTelemetryContinuity()
 	m.arrival.reset()
 	m.rxLast = time.Time{}
 	return nil
 }
 
+// ensureChannelCustomNames keeps the per-channel rename form and applied-name
+// storage at least as long as the dynamic channel list. One slot always exists
+// so an idle channel-1 rename remains addressable before data arrives.
+func (m *Model) ensureChannelCustomNames(n int) {
+	if n < 1 {
+		n = 1
+	}
+	if len(m.ChannelCustomNames) < n {
+		grown := make([]string, n)
+		copy(grown, m.ChannelCustomNames)
+		m.ChannelCustomNames = grown
+	}
+	if len(m.chartCustomNames) < n {
+		grown := make([]string, n)
+		copy(grown, m.chartCustomNames)
+		m.chartCustomNames = grown
+	}
+}
+
 func (m *Model) resetChartChannelNames() {
+	m.ensureChannelCustomNames(m.Chart.ChannelCount())
 	for i := 0; i < m.Chart.ChannelCount(); i++ {
 		name := "CH" + strconv.Itoa(i+1)
 		if i < len(m.chartCustomNames) && m.chartCustomNames[i] != "" {
@@ -159,7 +180,17 @@ func (m *Model) applyChartChannels() {
 	if m.recording.replayDisplay {
 		return
 	}
-	for i := 0; i < m.Chart.ChannelCount() && i < len(m.ChannelCustomNames); i++ {
+	n := m.Chart.ChannelCount()
+	for i := range m.ChannelCustomNames {
+		if i >= n && strings.TrimSpace(m.ChannelCustomNames[i]) != "" {
+			n = i + 1
+		}
+	}
+	m.ensureChannelCustomNames(n)
+	if n > m.Chart.ChannelCount() {
+		m.Chart.SetChannelCount(n)
+	}
+	for i := 0; i < m.Chart.ChannelCount(); i++ {
 		name := strings.TrimSpace(m.ChannelCustomNames[i])
 		if name == m.chartCustomNames[i] {
 			continue

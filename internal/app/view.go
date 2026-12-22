@@ -269,7 +269,7 @@ func (m *Model) renderSidebar(c *ui.Context) {
 						compact("初始 DTR", &m.SelectedInitialDTR, InitialLineOptions)
 						compact("初始 RTS", &m.SelectedInitialRTS, InitialLineOptions)
 					})
-					components.Text(c, "Keep 保持驱动默认；部分 USB 串口打开瞬间仍可能有硬件毛刺").FontSize(9).TextColor(t.TextMuted).SingleLine()
+					components.Text(c, "Keep 保持默认；USB 口打开瞬间可能有毛刺").FontSize(9).TextColor(t.TextMuted).SingleLine()
 
 					// Connect / Disconnect Action Button (Full width, bold, never truncated)
 					switch {
@@ -547,7 +547,7 @@ func (m *Model) renderTerminalTab(c *ui.Context) {
 					Disabled(m.manualSendCancel != nil).Clicked() {
 					m.sendFromUI()
 				}
-				if components.Button(c, "清空", components.ButtonSecondary).Width(60).Clicked() {
+				if components.Button(c, "清空", components.ButtonSecondary).Width(72).Clicked() {
 					m.SendInput = ""
 				}
 			})
@@ -555,8 +555,8 @@ func (m *Model) renderTerminalTab(c *ui.Context) {
 	})
 }
 
-// renderChartTab renders the 20-channel telemetry waveform chart with the same
-// settings rail as the other instruments.
+// renderChartTab renders the telemetry waveform chart with the same settings
+// rail as the other instruments; its channel count follows the parsed stream.
 func (m *Model) renderChartTab(c *ui.Context) {
 	t := c.Theme()
 
@@ -660,6 +660,8 @@ func (m *Model) renderChartSettings(c *ui.Context) {
 			})
 		})
 		settingsSection(c, "通道", "勾选即显示；名称应用后生效", func() {
+			m.ensureChannelCustomNames(m.Chart.ChannelCount())
+			settingsNote(c, fmt.Sprintf("按接收数据自动解析，当前 %d 个通道", m.Chart.ChannelCount()))
 			ui.Row(c).Gap(8).Children(func() {
 				if components.Button(c, "全选", components.ButtonSecondary).Width(128).Clicked() {
 					m.SelectAllChannels(true)

@@ -38,7 +38,7 @@ func (m *Model) ConfigureTelemetryMetadata(config *TelemetryMetadataConfig) erro
 	// not be interpreted under the new mapping.
 	m.Chart.Clear()
 	m.resetChartChannelNames()
-	clear(m.captureNames)
+	m.resetCaptureNames()
 	if m.Decoder.Buffered() > 0 {
 		m.Decoder.DiscardPartialLine()
 	}

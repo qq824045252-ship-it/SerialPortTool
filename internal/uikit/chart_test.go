@@ -769,3 +769,37 @@ func BenchmarkChartRenderIdle(b *testing.B) {
 		tt.Frame()
 	}
 }
+
+func TestChartSetChannelCountGrowsAndShrinks(t *testing.T) {
+	c := NewChart(2, 8)
+	c.Channel(0).SetName("温度")
+	c.SetVisible(1, false)
+	c.Push(1, 2)
+
+	c.SetChannelCount(4)
+	if c.ChannelCount() != 4 {
+		t.Fatalf("ChannelCount = %d, want 4", c.ChannelCount())
+	}
+	if c.Channel(0).Name() != "温度" || c.Visible(0) != true || c.Visible(1) != false {
+		t.Fatalf("existing channels changed: name0=%q visible=%v/%v", c.Channel(0).Name(), c.Visible(0), c.Visible(1))
+	}
+	if c.Channel(2).Name() != "CH3" || c.Channel(3).Name() != "CH4" {
+		t.Fatalf("new channel names = %q/%q", c.Channel(2).Name(), c.Channel(3).Name())
+	}
+	if !math.IsNaN(float64(c.data[2][0])) || !math.IsNaN(float64(c.data[3][0])) {
+		t.Fatal("new channels should start with no history (NaN)")
+	}
+	c.Push(3, 4, 5, 6)
+	if c.data[2][1] != 5 || c.data[3][1] != 6 {
+		t.Fatalf("new channel samples = %v/%v", c.data[2][1], c.data[3][1])
+	}
+
+	c.SetChannelCount(0)
+	if c.ChannelCount() != 0 || c.Channel(0) != nil {
+		t.Fatalf("shrink to zero: count=%d channel0=%v", c.ChannelCount(), c.Channel(0))
+	}
+	c.SetChannelCount(2)
+	if c.ChannelCount() != 2 || c.Channel(0).Name() != "CH1" || c.Channel(1).Name() != "CH2" {
+		t.Fatalf("regrow: count=%d names=%q/%q", c.ChannelCount(), c.Channel(0).Name(), c.Channel(1).Name())
+	}
+}

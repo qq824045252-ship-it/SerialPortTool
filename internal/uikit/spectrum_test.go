@@ -468,3 +468,42 @@ func BenchmarkSpectrumHeatmapStatic(b *testing.B) {
 func BenchmarkSpectrumHeatmapStreaming(b *testing.B) {
 	benchmarkSpectrumHeatmap(b, true)
 }
+
+func TestSpectrumPlotOverlaysAreCopiedAndIncludedInBounds(t *testing.T) {
+	p := NewSpectrumPlot()
+	p.SetSpectrum([]float64{0, 1, 0}, 10)
+	src := []float64{0, 0, 5}
+	// SpectrumOverlay color is only for drawing; any valid color works.
+	p.SetOverlays([]SpectrumOverlay{{Amplitudes: src, MaxHz: 10, Color: ui.RGB(1, 2, 3)}})
+	src[2] = 999
+	if p.OverlayCount() != 1 || p.overlays[0].Amplitudes[2] != 5 {
+		t.Fatalf("overlay not copied: count=%d %v", p.OverlayCount(), p.overlays)
+	}
+	if _, hi := p.lineBounds(); math.Abs(hi-5*1.05) > 1e-9 {
+		t.Fatalf("overlay not included in bounds: hi=%g", hi)
+	}
+}
+
+func TestSpectrumPlotRendersMultipleHeatmapSeries(t *testing.T) {
+	s := NewSpectrumPlot()
+	s.SetHistory([][]float64{{0, 1, 0}}, 100, 1)
+	s.SetHeatLabel("CH1 · a")
+	s.SetHeatExtras([]SpectrumHeatLayer{{
+		Label:           "CH2 · b",
+		History:         [][]float64{{0, 0, 1}},
+		MaxHz:           100,
+		IntervalSeconds: 1,
+	}})
+	s.SetMode(SpectrumHeatmap)
+	tt := ui.NewTester(func(ctx *ui.Context) { s.View(ctx) }, 900, 600)
+	tt.Frame()
+	if s.HeatExtraCount() != 1 {
+		t.Fatalf("heat extra count = %d, want 1", s.HeatExtraCount())
+	}
+	if !tt.HasText("CH1 · a") || !tt.HasText("CH2 · b") {
+		t.Fatalf("heatmap series labels missing: %v", tt.Texts())
+	}
+	if !tt.HasText("Time-frequency heatmap") {
+		t.Fatalf("heatmap plot missing: %v", tt.Texts())
+	}
+}

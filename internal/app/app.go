@@ -60,6 +60,17 @@ type Model struct {
 	selectionMsg string
 	capture      captureState
 	captureNames map[string]int
+	captureOrder []string
+
+	// Line-format grouping (see line_merge.go): devices that print one
+	// measurement cycle across several complementary log lines.
+	mergeMode         bool
+	mergePending      TelemetryPacket
+	mergePendingAt    time.Time
+	mergePendingSet   bool
+	mergeLastNames    []string
+	mergeLastAt       time.Time
+	mergeLastMergedAt time.Time
 
 	arrival      cadence
 	rxLast       time.Time
@@ -87,9 +98,10 @@ type Model struct {
 	ShowAllPorts bool
 
 	// Model mutex
-	mu        sync.RWMutex
-	rxMu      sync.Mutex
-	rxPending int
+	mu           sync.RWMutex
+	stateApplyMu sync.Mutex
+	rxMu         sync.Mutex
+	rxPending    int
 
 	// Connection & Modem state
 	State           serial.State
@@ -147,7 +159,7 @@ type Model struct {
 	// arrival times) and one per packet (the captured channel values).
 	terminalText  []byte
 	rxTimes       []time.Time
-	captureValues [uikit.DefaultChannels]float64
+	captureValues []float64
 
 	// Send options
 	SendInput           string
@@ -186,8 +198,8 @@ type Model struct {
 	ChartShowAxisValues bool   // default true
 	ChartSmooth         bool   // default false
 	ChartSmoothWindow   string // default "10"
-	ChannelCustomNames  [20]string
-	chartCustomNames    [20]string
+	ChannelCustomNames  []string
+	chartCustomNames    []string
 	ChartSettingsOpen   bool
 	chartSettingsScroll ui.ScrollState
 	ChartPaused         bool
@@ -235,7 +247,9 @@ func New(backend serial.Backend, updater func(func())) *Model {
 
 	session := serial.NewSession(backend)
 	term := uikit.NewTerminal(uikit.DefaultTerminalCapacity)
-	chart := uikit.NewChart(uikit.DefaultChannels, uikit.DefaultPointsPerChannel)
+	// One placeholder channel until the stream names its channels; the chart
+	// grows and shrinks to the channels actually parsed from the data.
+	chart := uikit.NewChart(1, uikit.DefaultPointsPerChannel)
 	decoder := NewTelemetryDecoder(",")
 
 	m := &Model{
@@ -245,6 +259,8 @@ func New(backend serial.Backend, updater func(func())) *Model {
 		Term:                  term,
 		Chart:                 chart,
 		Decoder:               decoder,
+		ChannelCustomNames:    make([]string, 1),
+		chartCustomNames:      make([]string, 1),
 		selection:             newSelectionCapture(selectionCaptureCapacity),
 		captureNames:          make(map[string]int),
 		SelectedBaud:          "115200",
@@ -300,6 +316,10 @@ func New(backend serial.Backend, updater func(func())) *Model {
 
 	session.OnStateChangeWithGeneration(func(st serial.State, generation uint64) {
 		m.Updater(func() {
+			// Production serializes updaters on the UI thread; tests with a
+			// direct updater can deliver an open and close state concurrently.
+			m.stateApplyMu.Lock()
+			defer m.stateApplyMu.Unlock()
 			if generation != session.Generation() {
 				return
 			}

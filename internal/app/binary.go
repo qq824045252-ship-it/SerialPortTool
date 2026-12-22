@@ -2,7 +2,6 @@ package app
 
 import (
 	"fmt"
-	"strconv"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -52,7 +51,7 @@ func (m *Model) SetBinaryProtocol(protocol string, cfg telemetry.BinaryConfig) e
 	}
 	m.Chart.Clear()
 	m.resetChartChannelNames()
-	clear(m.captureNames)
+	m.resetCaptureNames()
 	m.Decoder.Reset()
 	m.ResetTelemetryContinuity()
 	return nil
@@ -86,21 +85,44 @@ func (m *Model) decodeBinary(data []byte, received time.Time) {
 // chart. Both text and binary decoders share it so they behave identically.
 func (m *Model) emitTelemetryPacket(pkt TelemetryPacket, at time.Time) {
 	m.recordingReceive(pkt, at)
-	m.receiveTelemetryPacket(pkt, at)
-	if m.ChartPaused {
+	values := m.receiveTelemetryPacket(pkt, at)
+	if m.ChartPaused || values == nil {
 		return
 	}
-	for i, name := range pkt.Names {
+	if len(pkt.Names) == 1 && len(pkt.Values) > 0 {
+		// A one-value line is channel 0 regardless of its changing label; the
+		// spectrum mapping above still treats a renamed line as a missing sample.
+		name := pkt.Names[0]
+		if name != "" && (len(m.chartCustomNames) == 0 || m.chartCustomNames[0] == "") {
+			if ch := m.Chart.Channel(0); ch != nil && ch.Name() != name {
+				ch.SetName(name)
+			}
+		}
+		m.Chart.Push(pkt.Values[0])
+		return
+	}
+	m.syncChartChannelNames()
+	m.Chart.Push(values...)
+}
+
+// syncChartChannelNames follows the channel names parsed from the stream,
+// unless the user applied a rename for that slot. The chart shares the
+// capture's stable name-to-slot mapping, so heterogeneous log lines (e.g.
+// "SetVoltage: ..." and "DAC8563 TX: ...") accumulate their own channels
+// instead of overwriting each other positionally.
+func (m *Model) syncChartChannelNames() {
+	for i, name := range m.captureOrder {
 		if i >= m.Chart.ChannelCount() || name == "" {
 			continue
 		}
+		if i < len(m.chartCustomNames) && m.chartCustomNames[i] != "" {
+			continue
+		}
 		ch := m.Chart.Channel(i)
-		custom := i < len(m.chartCustomNames) && m.chartCustomNames[i] != ""
-		if !custom && (ch.Name() == "CH"+strconv.Itoa(i+1) || ch.Name() == "") {
+		if ch.Name() != name {
 			ch.SetName(name)
 		}
 	}
-	m.Chart.Push(pkt.Values...)
 }
 
 // renderBinaryProtocolSettings is the Config tab card for the receive

@@ -932,6 +932,7 @@ func (m *Model) ReplayRecording(path string, consume func(recording.Metadata, re
 	m.spectrum.paused = false
 	m.selection.Clear()
 	m.Chart.Clear()
+	m.resetCaptureNames()
 	m.textDecoder.Reset()
 	if m.binaryDecoder != nil {
 		m.binaryDecoder.Reset()
@@ -1334,6 +1335,7 @@ func (m *Model) leaveReplayDisplay() {
 		m.selection.Clear()
 		m.Chart.Clear()
 		m.resetChartChannelNames()
+		m.resetCaptureNames()
 		m.textDecoder.Reset()
 		if m.binaryDecoder != nil {
 			m.binaryDecoder.Reset()

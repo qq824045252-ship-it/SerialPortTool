@@ -18,15 +18,48 @@ const (
 	SpectrumHeatmap
 )
 
+// SpectrumOverlay is one extra line spectrum drawn over the primary trace.
+// Amplitudes are copied by SetOverlays.
+type SpectrumOverlay struct {
+	Amplitudes []float64
+	MaxHz      float64
+	Color      ui.Color
+}
+
+// SpectrumHeatLayer is one extra time-frequency history drawn in heatmap mode.
+// The caller owns History and must not mutate its rows while the plot may draw
+// them (the live spectrum replaces whole rows).
+type SpectrumHeatLayer struct {
+	Label           string
+	History         [][]float64
+	MaxHz           float64
+	IntervalSeconds float64
+}
+
+// spectrumHeatSeries is an extra heatmap layer with its own raster cache.
+type spectrumHeatSeries struct {
+	label       string
+	history     [][]float64
+	historyBins int
+	maxHz       float64
+	interval    float64
+	heat        spectrumHeatRaster
+	heatLo      []float64
+	heatHi      []float64
+}
+
 // SpectrumPlot displays uniformly spaced one-sided linear amplitudes. Mutate it
 // on the UI thread, and request a redraw after changing data. Its zero value is
 // usable. It does not calculate an FFT.
 type SpectrumPlot struct {
 	mode                    SpectrumMode
 	amplitudes              []float64
+	overlays                []SpectrumOverlay
 	referenceBins           []float64
 	referenceMaxHz          float64
 	history                 [][]float64
+	heatLabel               string
+	heatExtras              []spectrumHeatSeries
 	historyOrigin           time.Time
 	maxHz, interval         float64
 	db, logFrequency        bool
@@ -94,6 +127,33 @@ func (s *SpectrumPlot) SetSpectrum(amplitudes []float64, maxHz float64) {
 	s.maxHz = spectrumPositive(maxHz)
 }
 
+// SetOverlays replaces the extra line spectra drawn with the primary trace.
+// Invalid scale values drop that overlay; the slice and bins are copied.
+func (s *SpectrumPlot) SetOverlays(curves []SpectrumOverlay) {
+	s.overlays = s.overlays[:0]
+	for _, curve := range curves {
+		maxHz := spectrumPositive(curve.MaxHz)
+		if len(curve.Amplitudes) == 0 || maxHz == 0 {
+			continue
+		}
+		s.overlays = append(s.overlays, SpectrumOverlay{
+			Amplitudes: append([]float64(nil), curve.Amplitudes...),
+			MaxHz:      maxHz,
+			Color:      curve.Color,
+		})
+	}
+}
+
+// OverlayCount reports how many extra line spectra are configured.
+func (s *SpectrumPlot) OverlayCount() int { return len(s.overlays) }
+
+// HeatExtraCount reports how many extra heatmap histories are configured.
+func (s *SpectrumPlot) HeatExtraCount() int { return len(s.heatExtras) }
+
+// SeriesColor returns the chart palette color for channel index i, so an
+// overlay spectrum matches the same channel's trace in the chart.
+func SeriesColor(i int) ui.Color { return palette(i) }
+
 // SetReference copies a frozen line spectrum with its own frequency scale.
 // Pass nil or an invalid maxHz to clear it. Reference bins follow the same
 // validity rules as SetSpectrum and are shown only in line mode.
@@ -112,6 +172,34 @@ func (s *SpectrumPlot) CaptureReference() { s.SetReference(s.amplitudes, s.maxHz
 
 // ClearReference removes the frozen curve.
 func (s *SpectrumPlot) ClearReference() { s.SetReference(nil, 0) }
+
+// SetHeatLabel names the primary heatmap series in multi-channel heatmap mode.
+func (s *SpectrumPlot) SetHeatLabel(label string) { s.heatLabel = label }
+
+// SetHeatExtras replaces the extra heatmap series shown beside the primary
+// history. Histories are referenced, not copied: the caller must replace them
+// rather than mutate rows in place.
+func (s *SpectrumPlot) SetHeatExtras(extras []SpectrumHeatLayer) {
+	s.heatExtras = s.heatExtras[:0]
+	for _, extra := range extras {
+		maxHz := spectrumPositive(extra.MaxHz)
+		if len(extra.History) == 0 || maxHz == 0 {
+			continue
+		}
+		bins := 0
+		for _, row := range extra.History {
+			bins = max(bins, len(row))
+		}
+		s.heatExtras = append(s.heatExtras, spectrumHeatSeries{
+			label:       extra.Label,
+			history:     extra.History,
+			historyBins: bins,
+			maxHz:       maxHz,
+			interval:    spectrumPositive(extra.IntervalSeconds),
+		})
+	}
+	s.version++
+}
 
 // SetHistory copies equally spaced slices ordered oldest to newest. Each row
 // spans DC through maxHz, inclusive; rows may have different bin counts.
@@ -467,8 +555,12 @@ func (s *SpectrumPlot) amplitudeTicks(lo, hi float64) []chart.Tick {
 // precision follows the span, so a long capture does not repeat milliseconds
 // and a short one does not repeat the same second.
 func (s *SpectrumPlot) timeTicks(xMax float64) []chart.Tick {
+	return s.timeTicksFor(len(s.history), xMax)
+}
+
+func (s *SpectrumPlot) timeTicksFor(samples int, xMax float64) []chart.Tick {
 	switch {
-	case len(s.history) == 1:
+	case samples == 1:
 		return []chart.Tick{{At: 0.5, Label: "0（中心）"}}
 	case xMax <= 0:
 		return nil
@@ -562,20 +654,22 @@ func (s *SpectrumPlot) lineBounds() (float64, float64) {
 	}
 	lo, hi := s.frequencyBounds()
 	minValue, maxValue := math.Inf(1), math.Inf(-1)
-	for _, curve := range []struct {
-		bins  []float64
-		maxHz float64
-	}{{s.amplitudes, s.maxHz}, {s.referenceBins, s.referenceMaxHz}} {
-		for i, v := range curve.bins {
+	scan := func(bins []float64, maxHz float64) {
+		for i, v := range bins {
 			hz := 0.0
-			if len(curve.bins) > 1 {
-				hz = float64(i) * curve.maxHz / float64(len(curve.bins)-1)
+			if len(bins) > 1 {
+				hz = float64(i) * maxHz / float64(len(bins)-1)
 			}
 			if hi == 0 || hz < lo || hz > hi || !spectrumValid(v) {
 				continue
 			}
 			minValue, maxValue = math.Min(minValue, v), math.Max(maxValue, v)
 		}
+	}
+	scan(s.amplitudes, s.maxHz)
+	scan(s.referenceBins, s.referenceMaxHz)
+	for _, curve := range s.overlays {
+		scan(curve.Amplitudes, curve.MaxHz)
 	}
 	if math.IsInf(minValue, 1) {
 		return 0, 1
@@ -621,10 +715,21 @@ func (s *SpectrumPlot) View(ctx *ui.Context) ui.Element {
 	var left, bottom []chart.Tick
 	if heat {
 		peak = s.heatmapPeak()
-		xMax = float64(max(0, len(s.history)-1)) * s.interval
-		left, bottom = s.frequencyTicks(), s.timeTicks(xMax)
+		n := len(s.history)
+		for i := range s.heatExtras {
+			if m := len(s.heatExtras[i].history); m > n {
+				n = m
+			}
+		}
+		xMax = float64(max(0, n-1)) * s.interval
+		left, bottom = s.frequencyTicks(), s.timeTicksFor(n, xMax)
 	} else {
 		peak = spectrumMax([][]float64{s.amplitudes, s.referenceBins})
+		for _, curve := range s.overlays {
+			if v := spectrumMax([][]float64{curve.Amplitudes}); v > peak {
+				peak = v
+			}
+		}
 		lineMin, lineMax = s.lineBounds()
 		left, bottom = s.amplitudeTicks(lineMin, lineMax), s.frequencyTicks()
 	}
@@ -645,20 +750,51 @@ func (s *SpectrumPlot) View(ctx *ui.Context) ui.Element {
 				components.Text(ctx, "显示 "+spectrumFrequencyLabel(lo)+" – "+spectrumFrequencyLabel(hi)).FontSize(10).TextColor(th.TextMuted).SingleLine()
 			}
 		})
-		chart.Plot(ctx, chart.Axes{
-			Left:   left,
-			Bottom: bottom,
-			Label: func(_ chart.Side, tick chart.Tick) {
-				components.Text(ctx, tick.Label).FontSize(10).TextColor(th.TextMuted).NoWrap()
-			},
-		}, func(area ui.Element) {
-			area.Label(label).Description(description).
-				HandleInput(s.spectrumInput()).
-				Draw(func(p *ui.Painter, r ui.Rect) {
-					s.plotWidth, s.plotHeight = r.W, r.H
-					s.drawSpectrum(p, r, th, left, bottom, lineMin, lineMax, scalePeak)
-				})
-		}).Grow(1).Fill()
+		axesLabel := func(_ chart.Side, tick chart.Tick) {
+			components.Text(ctx, tick.Label).FontSize(10).TextColor(th.TextMuted).NoWrap()
+		}
+		plotPanel := func(panelLeft, panelBottom []chart.Tick, draw func(p *ui.Painter, r ui.Rect)) ui.Element {
+			return chart.Plot(ctx, chart.Axes{Left: panelLeft, Bottom: panelBottom, Label: axesLabel}, func(area ui.Element) {
+				area.Label(label).Description(description).
+					HandleInput(s.spectrumInput()).
+					Draw(func(p *ui.Painter, r ui.Rect) {
+						s.plotWidth, s.plotHeight = r.W, r.H
+						draw(p, r)
+					})
+			}).Grow(1).Fill()
+		}
+		if heat && len(s.heatExtras) > 0 {
+			ui.Column(ctx).Grow(1).Fill().Gap(6).Children(func() {
+				panels := 1 + len(s.heatExtras)
+				for k := 0; k < panels; k++ {
+					panelBottom := []chart.Tick(nil)
+					if k == panels-1 {
+						panelBottom = bottom
+					}
+					panelLabel := s.heatLabel
+					var ex *spectrumHeatSeries
+					if k == 0 {
+						if panelLabel == "" {
+							panelLabel = "CH1"
+						}
+					} else {
+						ex = &s.heatExtras[k-1]
+						panelLabel = ex.label
+					}
+					if panelLabel != "" {
+						components.Text(ctx, panelLabel).FontSize(10).Bold().TextColor(th.TextMuted).SingleLine()
+					}
+					series := ex
+					plotPanel(left, panelBottom, func(p *ui.Painter, r ui.Rect) {
+						s.drawHeatPanel(p, r, th, scalePeak, series)
+					})
+				}
+			})
+		} else {
+			plotPanel(left, bottom, func(p *ui.Painter, r ui.Rect) {
+				s.drawSpectrum(p, r, th, left, bottom, lineMin, lineMax, scalePeak)
+			})
+		}
 		ui.Row(ctx).AlignItems(ui.Center).Children(func() {
 			ui.Spacer(ctx)
 			components.Text(ctx, xLabel).FontSize(10).TextColor(th.TextMuted).SingleLine()
@@ -698,6 +834,29 @@ func (s *SpectrumPlot) View(ctx *ui.Context) ui.Element {
 	})
 }
 
+// drawHeatPanel paints one heatmap series panel with its selection cursor and
+// frame. A nil series denotes the primary history.
+func (s *SpectrumPlot) drawHeatPanel(p *ui.Painter, r ui.Rect, th *ui.Theme, peak float64, ex *spectrumHeatSeries) {
+	p.Fill(r, th.Background, 0)
+	if ex == nil {
+		s.drawHeat(p, r, peak)
+	} else {
+		s.drawHeatSeries(p, r, peak, ex)
+	}
+	if s.selected {
+		at := s.frequencyPosition(s.selectedHz)
+		if at >= 0 && at <= 1 {
+			y := chart.Y(r, float32(at))
+			p.Line(r.X, y, r.X+r.W, y, 1, th.Accent)
+		}
+	}
+	axisColor := th.Border.Mix(th.Text, 0.35)
+	p.Line(r.X, r.Y, r.X, r.Y+r.H, 1.5, axisColor)
+	p.Line(r.X, r.Y+r.H, r.X+r.W, r.Y+r.H, 1.5, axisColor)
+	p.Line(r.X, r.Y, r.X+r.W, r.Y, 1, th.Border)
+	p.Line(r.X+r.W, r.Y, r.X+r.W, r.Y+r.H, 1, th.Border)
+}
+
 // drawSpectrum paints the grid, the trace or raster, the selection cursor and a
 // crisp frame inside the area chart.Plot reserves for the data.
 func (s *SpectrumPlot) drawSpectrum(p *ui.Painter, r ui.Rect, th *ui.Theme, left, bottom []chart.Tick, lineMin, lineMax, peak float64) {
@@ -715,6 +874,9 @@ func (s *SpectrumPlot) drawSpectrum(p *ui.Painter, r ui.Rect, th *ui.Theme, left
 			p.Line(x, r.Y, x, r.Y+r.H, 1, th.Border)
 		}
 		s.drawLine(p, r, lineMin, lineMax, s.referenceBins, s.referenceMaxHz, ui.RGB(230, 140, 35))
+		for _, curve := range s.overlays {
+			s.drawLine(p, r, lineMin, lineMax, curve.Amplitudes, curve.MaxHz, curve.Color)
+		}
 		s.drawLine(p, r, lineMin, lineMax, s.amplitudes, s.maxHz, th.Accent)
 	}
 	if s.selected {
@@ -1004,7 +1166,14 @@ func spectrumCellRange(lo, hi float64, count int) (int, int) {
 
 // spectrumHeatPeak returns the highest valid bin overlapping a frequency cell.
 func (s *SpectrumPlot) spectrumHeatPeak(row []float64, flo, fhi float64) float64 {
-	start, end := spectrumCellRange(flo/s.maxHz, fhi/s.maxHz, len(row))
+	return s.spectrumHeatPeakAt(row, flo, fhi, s.maxHz)
+}
+
+func (s *SpectrumPlot) spectrumHeatPeakAt(row []float64, flo, fhi, maxHz float64) float64 {
+	if maxHz <= 0 || len(row) == 0 {
+		return -1
+	}
+	start, end := spectrumCellRange(flo/maxHz, fhi/maxHz, len(row))
 	if s.logFrequency && start == 0 {
 		start = min(1, end)
 	}
@@ -1018,8 +1187,8 @@ func (s *SpectrumPlot) spectrumHeatPeak(row []float64, flo, fhi float64) float64
 }
 
 // heatmapPeak returns the highest valid bin inside the visible frequency
-// window. It is cached by version: a cursor-only redraw reuses the previous
-// scan instead of walking every history row.
+// window across the primary and every extra heatmap series. It is cached by
+// version: a cursor-only redraw reuses the previous scan.
 func (s *SpectrumPlot) heatmapPeak() float64 {
 	if s.heatPeakValid && s.heatPeakVersion == s.version {
 		return s.heatPeak
@@ -1028,40 +1197,41 @@ func (s *SpectrumPlot) heatmapPeak() float64 {
 	lo, hi := s.frequencyBounds()
 	if hi > lo {
 		for _, row := range s.history {
-			peak = math.Max(peak, s.spectrumHeatPeak(row, lo, hi))
+			peak = math.Max(peak, s.spectrumHeatPeakAt(row, lo, hi, s.maxHz))
+		}
+		for i := range s.heatExtras {
+			ex := &s.heatExtras[i]
+			for _, row := range ex.history {
+				peak = math.Max(peak, s.spectrumHeatPeakAt(row, lo, hi, ex.maxHz))
+			}
 		}
 	}
 	s.heatPeakVersion, s.heatPeak, s.heatPeakValid = s.version, peak, true
 	return peak
 }
 
-// heatLevels returns the cached normalized level of every heatmap cell in
-// row-major order, with -1 for a blank cell. The cache is keyed by the plot's
-// data/settings version, the plot geometry, and the peak that normalizes color.
-// Reusing it turns every redraw that changes only the selection cursor into a
-// cheap draw pass instead of a full bin rescan.
-func (s *SpectrumPlot) heatLevels(r ui.Rect, scale float32, peak float64) (int, int, []float64) {
-	n := len(s.history)
-	if n == 0 || r.W <= 0 || r.H <= 0 || s.maxHz <= 0 {
+// heatLevelsFor is the shared raster cache for one heatmap history.
+func (s *SpectrumPlot) heatLevelsFor(history [][]float64, historyBins int, maxHz float64, cache *spectrumHeatRaster, heatLo, heatHi *[]float64, r ui.Rect, scale float32, peak float64) (int, int, []float64) {
+	n := len(history)
+	if n == 0 || r.W <= 0 || r.H <= 0 || maxHz <= 0 {
 		return 0, 0, nil
 	}
 	cols := min(n, max(1, int(math.Ceil(float64(r.W*scale)))))
-	rows := min(s.historyBins, max(1, int(math.Ceil(float64(r.H*scale)))))
+	rows := min(historyBins, max(1, int(math.Ceil(float64(r.H*scale)))))
 	if rows == 0 {
 		return 0, 0, nil
 	}
-	cache := &s.heat
 	if cache.valid && cache.version == s.version && cache.width == r.W && cache.height == r.H && cache.scale == scale && cache.peak == peak && cache.cols == cols && cache.rows == rows {
 		return cols, rows, cache.levels
 	}
-	if cap(s.heatLo) < rows {
-		s.heatLo = make([]float64, rows)
-		s.heatHi = make([]float64, rows)
+	if cap(*heatLo) < rows {
+		*heatLo = make([]float64, rows)
+		*heatHi = make([]float64, rows)
 	}
-	heatLo, heatHi := s.heatLo[:rows], s.heatHi[:rows]
+	lo, hi := (*heatLo)[:rows], (*heatHi)[:rows]
 	for y := range rows {
 		ylo, yhi := spectrumCellBounds(y, rows)
-		heatLo[y], heatHi[y] = s.frequencyAt(ylo), s.frequencyAt(yhi)
+		lo[y], hi[y] = s.frequencyAt(ylo), s.frequencyAt(yhi)
 	}
 	levels := cache.levels[:0]
 	if cap(levels) < cols*rows {
@@ -1071,11 +1241,11 @@ func (s *SpectrumPlot) heatLevels(r ui.Rect, scale float32, peak float64) (int, 
 		xlo, xhi := spectrumCellBounds(x, cols)
 		first, last := spectrumCellRange(xlo, xhi, n)
 		for y := 0; y < rows; y++ {
-			flo, fhi := heatLo[y], heatHi[y]
+			flo, fhi := lo[y], hi[y]
 			best := -1.0
 			if fhi > flo {
 				for i := first; i < last; i++ {
-					best = math.Max(best, s.spectrumHeatPeak(s.history[i], flo, fhi))
+					best = math.Max(best, s.spectrumHeatPeakAt(history[i], flo, fhi, maxHz))
 				}
 			}
 			if best < 0 {
@@ -1089,8 +1259,15 @@ func (s *SpectrumPlot) heatLevels(r ui.Rect, scale float32, peak float64) (int, 
 	return cols, rows, levels
 }
 
-func (s *SpectrumPlot) drawHeat(p *ui.Painter, r ui.Rect, peak float64) {
-	cols, rows, levels := s.heatLevels(r, p.Scale(), peak)
+func (s *SpectrumPlot) heatLevels(r ui.Rect, scale float32, peak float64) (int, int, []float64) {
+	return s.heatLevelsFor(s.history, s.historyBins, s.maxHz, &s.heat, &s.heatLo, &s.heatHi, r, scale, peak)
+}
+
+func (s *SpectrumPlot) heatLevelsSeries(ex *spectrumHeatSeries, r ui.Rect, scale float32, peak float64) (int, int, []float64) {
+	return s.heatLevelsFor(ex.history, ex.historyBins, ex.maxHz, &ex.heat, &ex.heatLo, &ex.heatHi, r, scale, peak)
+}
+
+func (s *SpectrumPlot) drawHeatRaster(p *ui.Painter, r ui.Rect, cols, rows int, levels []float64) {
 	if cols == 0 || rows == 0 {
 		return
 	}
@@ -1117,4 +1294,14 @@ func (s *SpectrumPlot) drawHeat(p *ui.Painter, r ui.Rect, peak float64) {
 			}
 		}
 	})
+}
+
+func (s *SpectrumPlot) drawHeat(p *ui.Painter, r ui.Rect, peak float64) {
+	cols, rows, levels := s.heatLevels(r, p.Scale(), peak)
+	s.drawHeatRaster(p, r, cols, rows, levels)
+}
+
+func (s *SpectrumPlot) drawHeatSeries(p *ui.Painter, r ui.Rect, peak float64, ex *spectrumHeatSeries) {
+	cols, rows, levels := s.heatLevelsSeries(ex, r, p.Scale(), peak)
+	s.drawHeatRaster(p, r, cols, rows, levels)
 }

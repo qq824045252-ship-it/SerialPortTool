@@ -215,6 +215,30 @@ func TestDecoderJSONObjectOrder(t *testing.T) {
 	}
 }
 
+func TestDecoderNamedLogPrefixesAndHex(t *testing.T) {
+	td := NewDecoder(",")
+	pkts := td.Feed("SetVoltage: CH=1, V=, Range=[, ], Ratio=, DAC=0x0E14\r\n" +
+		"DAC8563 TX: CMD=0x18, DATA=0x0E14, STATUS=0\r\n" +
+		"0-20V CH: V\r\n")
+	if len(pkts) != 2 {
+		t.Fatalf("got %d packets, want 2: %+v", len(pkts), pkts)
+	}
+	wantNames0 := []string{"CH", "V", "Range", "CH4", "Ratio", "DAC"}
+	if !reflect.DeepEqual(pkts[0].Names, wantNames0) {
+		t.Fatalf("names = %v, want %v", pkts[0].Names, wantNames0)
+	}
+	if pkts[0].Values[0] != 1 || !math.IsNaN(pkts[0].Values[1]) || pkts[0].Values[5] != 0x0E14 {
+		t.Fatalf("values = %v", pkts[0].Values)
+	}
+	wantNames1 := []string{"CMD", "DATA", "STATUS"}
+	if !reflect.DeepEqual(pkts[1].Names, wantNames1) {
+		t.Fatalf("names = %v, want %v", pkts[1].Names, wantNames1)
+	}
+	if !reflect.DeepEqual(pkts[1].Values, []float64{0x18, 0x0E14, 0}) {
+		t.Fatalf("values = %v", pkts[1].Values)
+	}
+}
+
 func TestDecoderNoiseAndReset(t *testing.T) {
 	td := NewDecoder(",")
 	pkts := td.Feed("BOOTING SYSTEM...\n\n   \nREADY\n")

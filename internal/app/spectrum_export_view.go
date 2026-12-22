@@ -30,8 +30,12 @@ func (m *Model) spectrumExportSnapshot() (Spectrum, SpectrumExportParams, error)
 	r.RMS = append([]float64(nil), r.RMS...)
 	r.PSD = append([]float64(nil), r.PSD...)
 	r.ASD = append([]float64(nil), r.ASD...)
+	channel := fmt.Sprintf("CH%d", s.channel+1)
+	if s.channel >= 0 && s.channel < len(m.captureOrder) && m.captureOrder[s.channel] != "" {
+		channel += " · " + m.captureOrder[s.channel]
+	}
 	return r, SpectrumExportParams{
-		Channel: fmt.Sprintf("CH%d", s.channel+1), SampleRateHz: analyzer.SampleRate(),
+		Channel: channel, SampleRateHz: analyzer.SampleRate(),
 		FFTSize: analyzer.Size(), Window: string(spectrumWindow(s.activeWindow)), RemoveDC: analyzer.RemoveDC(),
 	}, nil
 }

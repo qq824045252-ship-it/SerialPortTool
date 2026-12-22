@@ -107,7 +107,7 @@ func TestChartUIAppliesOnlyTheSelectedGroup(t *testing.T) {
 		t.Fatal("display apply lost samples or committed a pending channel name")
 	}
 	m.ChartWindow = "100"
-	tt.Scroll(1010, 550, 0, 1200)
+	tt.Scroll(1010, 550, 0, 300)
 	tt.Frame()
 	if err := tt.Click("应用通道设置"); err != nil {
 		t.Fatal(err)

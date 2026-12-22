@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -19,7 +20,25 @@ const (
 	// maxSpectrumWholeFrameSize is the largest padded FFT a whole-selection
 	// analysis may use. It covers any selection the spectrum ring can retain.
 	maxSpectrumWholeFrameSize = 16384
+	// maxSpectrumOverlayChannels bounds the extra line spectra drawn beside the
+	// primary channel so one window cannot multiply FFT cost without limit.
+	maxSpectrumOverlayChannels = 8
 )
+
+// spectrumOverlayState is one extra channel analysed on the same live grid as
+// the primary channel. Selection and measurement stay on the primary.
+type spectrumOverlayState struct {
+	channel      int
+	liveValues   []float64
+	last         Spectrum
+	averaged     []float64
+	held         []float64
+	display      []float64
+	history      [][]float64
+	historyTimes []time.Time
+	count        int
+	window       []float64
+}
 
 // spectrumState is owned by the UI thread, as is the retained selection
 // capture. FFT work and history are bounded to keep each update small.
@@ -32,6 +51,8 @@ type spectrumState struct {
 	DisplayError                                                                     string
 	RemoveDC, Hold, Advanced, Interpolate                                            bool
 	paused                                                                           bool
+	OverlayChannels                                                                  []int
+	overlays                                                                         []spectrumOverlayState
 	settingsScroll                                                                   ui.ScrollState
 	activeQuantity, activeScale, activeWindow                                        string
 	activeAverage                                                                    int
@@ -136,16 +157,121 @@ func (m *Model) SpectrumTogglePause() {
 func (m *Model) spectrumClear() {
 	s := &m.spectrum
 	s.spectrumDropHistory()
+	s.resetOverlayCapture()
 	s.continuous = 0
 	s.liveStart, s.liveCount = 0, 0
 	s.liveNext, s.liveArrival = time.Time{}, time.Time{}
 	s.interrupted = false
 	s.plot.SetSpectrum(nil, 0)
+	s.plot.SetOverlays(nil)
 	s.since = 0
 	s.device.reset()
 	s.source = ""
 	s.alias = ""
 	s.Message = "等待连续样本"
+}
+
+// resetOverlayCapture clears the live overlay rings and their plotted results
+// without changing which channels the user selected.
+func (s *spectrumState) resetOverlayCapture() {
+	for i := range s.overlays {
+		ov := &s.overlays[i]
+		if len(ov.liveValues) != s.size {
+			ov.liveValues = make([]float64, s.size)
+		}
+		for j := range ov.liveValues {
+			ov.liveValues[j] = math.NaN()
+		}
+		ov.last = Spectrum{}
+		ov.averaged, ov.held, ov.display, ov.window = nil, nil, nil, nil
+		ov.history, ov.historyTimes = nil, nil
+		ov.count = 0
+	}
+}
+
+// spectrumSyncOverlayStates keeps the live overlay states aligned with the
+// selected channel list and the active FFT size.
+func (s *spectrumState) spectrumSyncOverlayStates() {
+	old := s.overlays
+	next := make([]spectrumOverlayState, 0, len(s.OverlayChannels))
+	for _, ch := range s.OverlayChannels {
+		if ch < 0 || ch == s.channel {
+			continue
+		}
+		var state spectrumOverlayState
+		found := false
+		for i := range old {
+			if old[i].channel == ch {
+				state, found = old[i], true
+				break
+			}
+		}
+		state.channel = ch
+		if !found || len(state.liveValues) != s.size {
+			state.liveValues = make([]float64, s.size)
+			for j := range state.liveValues {
+				state.liveValues[j] = math.NaN()
+			}
+			state.last = Spectrum{}
+			state.averaged, state.held, state.display, state.window = nil, nil, nil, nil
+			state.count = 0
+		}
+		next = append(next, state)
+	}
+	s.overlays = next
+}
+
+func (m *Model) spectrumOverlaySelected(channel int) bool {
+	for _, ch := range m.spectrum.OverlayChannels {
+		if ch == channel {
+			return true
+		}
+	}
+	return false
+}
+
+// setSpectrumOverlay toggles an overlay channel immediately. The same channel
+// cannot be both primary and overlay, and the list is capped and deduplicated.
+func (m *Model) setSpectrumOverlay(channel int, on bool) {
+	s := &m.spectrum
+	if channel < 0 || channel >= len(m.captureOrder) {
+		return
+	}
+	next := make([]int, 0, len(s.OverlayChannels)+1)
+	for _, ch := range s.OverlayChannels {
+		if ch != channel {
+			next = append(next, ch)
+		}
+	}
+	if on && channel != s.channel {
+		if len(next) >= maxSpectrumOverlayChannels {
+			s.Message = fmt.Sprintf("最多叠加 %d 个通道", maxSpectrumOverlayChannels)
+			return
+		}
+		next = append(next, channel)
+	}
+	s.OverlayChannels = next
+	s.spectrumSyncOverlayStates()
+	m.spectrumSyncPlotOverlays()
+	s.plot.SetHeatExtras(m.spectrumHeatExtras())
+}
+
+// normalizeOverlayChannels removes the primary, out-of-range and duplicate
+// entries, keeping at most maxSpectrumOverlayChannels overlays.
+func normalizeOverlayChannels(channels []int, primary, maxChannel int) []int {
+	out := make([]int, 0, len(channels))
+	seen := map[int]bool{}
+	for _, ch := range channels {
+		if ch < 0 || ch >= maxChannel || ch == primary || seen[ch] {
+			continue
+		}
+		seen[ch] = true
+		out = append(out, ch)
+		if len(out) >= maxSpectrumOverlayChannels {
+			break
+		}
+	}
+	return out
 }
 
 // spectrumDropHistory forgets the windows that would join an incompatible
@@ -162,7 +288,83 @@ func (s *spectrumState) spectrumDropHistory() {
 	s.averaged, s.held = nil, nil
 	s.averageCount = 0
 	s.Measurement = ""
+	for i := range s.overlays {
+		ov := &s.overlays[i]
+		ov.history, ov.historyTimes = nil, nil
+		ov.last = Spectrum{}
+		ov.averaged, ov.held, ov.display = nil, nil, nil
+		ov.count = 0
+	}
 	s.plot.SetHistory(nil, 0, 0)
+	s.plot.SetHeatExtras(nil)
+}
+
+// spectrumStart starts live analysis from the toolbar. A real serial line has
+// no simulator rate, so before the user types one the toolbar uses the measured
+// arrival cadence (falling back to 100 Hz until frames arrive) instead of
+// failing with an empty rate field.
+func (m *Model) spectrumStart() {
+	s := &m.spectrum
+	if !m.virtualDeviceLive() && strings.TrimSpace(s.Rate) == "" {
+		rate := m.arrival.rate()
+		if rate <= 0 {
+			rate = 100
+		}
+		s.Rate = strconv.FormatFloat(rate, 'g', 6, 64)
+	}
+	m.spectrumApply()
+}
+
+// spectrumChannelOptions lists the channels parsed from the current stream for
+// the spectrum picker. Before any data arrives there is one placeholder slot.
+func (m *Model) spectrumChannelOptions() []string {
+	if len(m.captureOrder) == 0 {
+		return []string{"1"}
+	}
+	options := make([]string, len(m.captureOrder))
+	for i, name := range m.captureOrder {
+		options[i] = fmt.Sprintf("%d · %s", i+1, name)
+	}
+	return options
+}
+
+// spectrumChannelValue maps the stored channel index (or an older label) to
+// the current picker option, falling back to the first channel.
+func (m *Model) spectrumChannelValue(value string) string {
+	options := m.spectrumChannelOptions()
+	index, ok := spectrumChannelIndex(value)
+	if !ok || index > len(options) {
+		index = 1
+	}
+	return options[index-1]
+}
+
+// spectrumChannelLabel names the selected channel for the header and export:
+// CH<n> plus the parsed label when one exists.
+func (m *Model) spectrumChannelLabel(index int) string {
+	label := fmt.Sprintf("CH%d", index+1)
+	if index >= 0 && index < len(m.captureOrder) && m.captureOrder[index] != "" {
+		label += " · " + m.captureOrder[index]
+	}
+	return label
+}
+
+// spectrumChannelIndex parses both the legacy numeric value ("2") and a picker
+// label ("2 · 湿度").
+func spectrumChannelIndex(value string) (int, bool) {
+	value = strings.TrimSpace(value)
+	digits := 0
+	for digits < len(value) && value[digits] >= '0' && value[digits] <= '9' {
+		digits++
+	}
+	if digits == 0 {
+		return 0, false
+	}
+	n, err := strconv.Atoi(value[:digits])
+	if err != nil || n < 1 {
+		return 0, false
+	}
+	return n, true
 }
 
 func (m *Model) spectrumApply() {
@@ -172,15 +374,19 @@ func (m *Model) spectrumApply() {
 	if virtual {
 		rateText = strconv.FormatFloat(1/streamingInterval(m.SelectedRate).Seconds(), 'f', -1, 64)
 	}
-	channel, e1 := strconv.Atoi(s.Channel)
+	channel, okChannel := spectrumChannelIndex(s.Channel)
 	size, e2 := strconv.Atoi(s.Size)
 	rate, err := strconv.ParseFloat(rateText, 64)
 	if err != nil || math.IsNaN(rate) || math.IsInf(rate, 0) || rate < .001 || rate > 1000000 {
 		s.Message = "请输入 0.001–1000000 Hz 的采样率并应用"
 		return
 	}
-	if e1 != nil || channel < 1 || channel > uikit.DefaultChannels || e2 != nil || size < 4 || size > 2048 || size&(size-1) != 0 {
-		s.Message = "通道须为 1–20；点数须为 4–2048 的 2 的幂"
+	maxChannel := len(m.captureOrder)
+	if maxChannel < 1 {
+		maxChannel = 1
+	}
+	if !okChannel || channel < 1 || channel > maxChannel || e2 != nil || size < 4 || size > 2048 || size&(size-1) != 0 {
+		s.Message = fmt.Sprintf("通道须为 1–%d；点数须为 4–2048 的 2 的幂", maxChannel)
 		return
 	}
 	overlapPercent, overlapErr := strconv.ParseFloat(s.Overlap, 64)
@@ -213,6 +419,8 @@ func (m *Model) spectrumApply() {
 	s.channel, s.size, s.interval = channel-1, size, interval
 	s.configuredInterval = interval
 	s.analyzer = analyzer
+	s.OverlayChannels = normalizeOverlayChannels(s.OverlayChannels, s.channel, maxChannel)
+	s.spectrumSyncOverlayStates()
 	m.spectrumDisplay()
 	m.spectrumClear()
 	s.source = spectrumSourceForm
@@ -329,7 +537,7 @@ func (m *Model) spectrumReceive(values []float64, received time.Time, metadata .
 		meta = metadata[0]
 	}
 	if spectrumDeviceTimeAvailable(meta) {
-		m.spectrumReceiveDevice(values[s.channel], received, meta)
+		m.spectrumReceiveDevice(values, received, meta)
 		return
 	}
 	// A device timestamp may disappear mid-stream. Drop the partial device
@@ -352,7 +560,7 @@ func (m *Model) spectrumReceive(values []float64, received time.Time, metadata .
 			s.source = spectrumSourceArrival
 		}
 	}
-	m.spectrumReceiveHost(values[s.channel], received)
+	m.spectrumReceiveHost(values, received)
 	if fallback {
 		s.Message = spectrumDeviceFallbackMessage + "；" + s.Message
 	}
@@ -362,7 +570,7 @@ func (m *Model) spectrumReceive(values []float64, received time.Time, metadata .
 // uniformly spaced samples, so live frames sit on that grid; a real interruption
 // restarts the window at the arrival instead of folding the gap into a
 // full-length frame that never existed.
-func (m *Model) spectrumReceiveHost(value float64, received time.Time) {
+func (m *Model) spectrumReceiveHost(values []float64, received time.Time) {
 	s := &m.spectrum
 	if !s.liveArrival.IsZero() && !received.IsZero() {
 		gap := received.Sub(s.liveArrival)
@@ -384,7 +592,7 @@ func (m *Model) spectrumReceiveHost(value float64, received time.Time) {
 	at := s.liveNext
 	s.liveNext = s.liveNext.Add(s.interval)
 	s.liveArrival = received
-	m.spectrumPushSample(value, at)
+	m.spectrumPushValues(values, at)
 }
 
 // spectrumRestartWindow drops the partial live window after a time-base change
@@ -396,21 +604,45 @@ func (s *spectrumState) spectrumRestartWindow() {
 	s.since = 0
 }
 
-// spectrumPushSample appends one sample on a uniformly spaced grid and analyzes
-// the completed live window. Both the host-arrival path and the resampled device
-// timestamp path share it so their overlap and history behavior stay identical.
-func (m *Model) spectrumPushSample(value float64, at time.Time) {
+// spectrumPushValues appends one sample vector on a uniformly spaced grid and
+// analyzes the completed live window. Both the host-arrival path and the
+// resampled device timestamp path share it so their overlap and history
+// behavior stay identical.
+func (m *Model) spectrumPushValues(values []float64, at time.Time) {
 	s := &m.spectrum
+	primary := math.NaN()
+	if s.channel >= 0 && s.channel < len(values) {
+		primary = values[s.channel]
+	}
 	// Retain the sample on the analyzer's own grid: the 选区 indexes refer to
 	// this ring, so a selected range is uniformly spaced by construction.
-	m.selection.Push(at, value)
+	m.selection.Push(at, primary)
+	var slot int
 	if s.liveCount < s.size {
-		i := (s.liveStart + s.liveCount) % s.size
-		s.liveValues[i], s.liveTimes[i] = value, at
+		slot = (s.liveStart + s.liveCount) % s.size
+		s.liveValues[slot], s.liveTimes[slot] = primary, at
 		s.liveCount++
 	} else {
-		s.liveValues[s.liveStart], s.liveTimes[s.liveStart] = value, at
+		slot = s.liveStart
+		s.liveValues[slot], s.liveTimes[slot] = primary, at
 		s.liveStart = (s.liveStart + 1) % s.size
+	}
+	for i := range s.overlays {
+		ov := &s.overlays[i]
+		if len(ov.liveValues) != s.size {
+			ov.liveValues = make([]float64, s.size)
+			for j := range ov.liveValues {
+				ov.liveValues[j] = math.NaN()
+			}
+		}
+		value := math.NaN()
+		if ov.channel >= 0 && ov.channel < len(values) {
+			v := values[ov.channel]
+			if !math.IsNaN(v) && !math.IsInf(v, 0) {
+				value = v
+			}
+		}
+		ov.liveValues[slot] = value
 	}
 	s.since++
 	if s.liveCount < s.size {
@@ -436,6 +668,130 @@ func (m *Model) spectrumPushSample(value float64, at time.Time) {
 		s.liveWindowValues[i], s.liveWindowTimes[i] = s.liveValues[source], s.liveTimes[source]
 	}
 	m.spectrumAnalyzeSamples(s.liveWindowValues, s.liveWindowTimes, s.analyzer, 0, true)
+	if len(s.history) > 0 {
+		m.spectrumAnalyzeOverlays(s.analyzer)
+	}
+}
+
+// spectrumResultValues selects the active displayed quantity from one FFT
+// result without copying.
+func spectrumResultValues(r Spectrum, quantity string) []float64 {
+	switch quantity {
+	case "RMS":
+		return r.RMS
+	case "PSD":
+		return r.PSD
+	case "ASD":
+		return r.ASD
+	default:
+		return r.Amplitudes
+	}
+}
+
+// spectrumAnalyzeOverlays runs the same analyzer over each selected overlay
+// channel's live window. A channel with a missing sample in the window has no
+// valid spectrum for that frame; its curve is dropped until the next complete
+// window instead of inventing zeros.
+func (m *Model) spectrumAnalyzeOverlays(analyzer *SpectrumAnalyzer) {
+	s := &m.spectrum
+	if analyzer == nil || len(s.overlays) == 0 {
+		return
+	}
+	center := spectrumSampleCenter(s.liveWindowTimes)
+	for i := range s.overlays {
+		ov := &s.overlays[i]
+		if cap(ov.window) < s.size {
+			ov.window = make([]float64, s.size)
+		}
+		window := ov.window[:s.size]
+		valid := true
+		for j := 0; j < s.size; j++ {
+			source := (s.liveStart + j) % s.size
+			v := ov.liveValues[source]
+			if math.IsNaN(v) || math.IsInf(v, 0) {
+				valid = false
+				break
+			}
+			window[j] = v
+		}
+		var display []float64
+		if valid {
+			if result, err := analyzer.Analyze(window); err == nil {
+				ov.last = result
+				m.updateOverlayDisplay(ov, result)
+				display = append([]float64(nil), ov.display...)
+			}
+		}
+		if display == nil {
+			ov.last = Spectrum{}
+			ov.averaged, ov.held, ov.display = nil, nil, nil
+			ov.count = 0
+		}
+		ov.history = append(ov.history, display)
+		ov.historyTimes = append(ov.historyTimes, center)
+		if len(ov.history) > maxSpectrumHistoryWindows {
+			ov.history = ov.history[len(ov.history)-maxSpectrumHistoryWindows:]
+			ov.historyTimes = ov.historyTimes[len(ov.historyTimes)-maxSpectrumHistoryWindows:]
+		}
+	}
+	m.spectrumSyncPlotOverlays()
+	if len(s.history) > 0 {
+		m.spectrumSetHistory()
+	}
+}
+
+// updateOverlayDisplay mirrors the primary channel's average and peak-hold
+// semantics for one overlay result.
+func (m *Model) updateOverlayDisplay(ov *spectrumOverlayState, result Spectrum) {
+	s := &m.spectrum
+	values := spectrumResultValues(result, s.activeQuantity)
+	n := s.activeAverage
+	if n < 1 || n > 1024 {
+		n = 1
+	}
+	if len(ov.averaged) != len(values) {
+		ov.averaged = append([]float64(nil), values...)
+		ov.count = 1
+	} else {
+		ov.count = min(ov.count+1, n)
+		for i, v := range values {
+			ov.averaged[i] += (v - ov.averaged[i]) / float64(ov.count)
+		}
+	}
+	display := ov.averaged
+	if s.activeHold {
+		display = append([]float64(nil), ov.averaged...)
+		if len(ov.held) != len(display) {
+			ov.held = append([]float64(nil), display...)
+		}
+		for i, v := range display {
+			ov.held[i] = math.Max(ov.held[i], v)
+			display[i] = ov.held[i]
+		}
+	} else {
+		ov.held = nil
+	}
+	ov.display = display
+}
+
+// spectrumSyncPlotOverlays publishes every analyzed overlay curve to the plot.
+func (m *Model) spectrumSyncPlotOverlays() {
+	s := &m.spectrum
+	curves := make([]uikit.SpectrumOverlay, 0, len(s.overlays))
+	if s.Mode != "时频图" {
+		for i := range s.overlays {
+			ov := &s.overlays[i]
+			if len(ov.last.Frequencies) < 2 || len(ov.display) == 0 {
+				continue
+			}
+			curves = append(curves, uikit.SpectrumOverlay{
+				Amplitudes: ov.display,
+				MaxHz:      ov.last.Frequencies[len(ov.last.Frequencies)-1],
+				Color:      uikit.SeriesColor(ov.channel),
+			})
+		}
+	}
+	s.plot.SetOverlays(curves)
 }
 
 func (m *Model) spectrumAnalyze(frames []selectionCaptureFrame, live bool) {
@@ -498,7 +854,7 @@ func (m *Model) spectrumAnalyzeSamples(values []float64, times []time.Time, anal
 			s.historyTimes = s.historyTimes[len(s.historyTimes)-maxSpectrumHistoryWindows:]
 		}
 		s.historyRaw = false
-		s.spectrumSetHistory()
+		m.spectrumSetHistory()
 	}
 	peakIndex := 0
 	for i := 1; i < len(result.Amplitudes); i++ {
@@ -582,6 +938,8 @@ func (m *Model) spectrumLockRateFrom(interval time.Duration, source string) {
 	s.interrupted = false
 	s.alias = ""
 	s.plot.SetHistory(nil, 0, 0)
+	s.resetOverlayCapture()
+	s.plot.SetOverlays(nil)
 	m.selection.Clear()
 	m.selectionMsg = fmt.Sprintf("采样率已按%s锁定，保留样本重新采集", source)
 	s.Message = fmt.Sprintf("采样率已按%s锁定为 %.6g Hz；时频历史按新时间基准重新采集", source, 1/interval.Seconds())
@@ -635,7 +993,11 @@ func (m *Model) spectrumSelection() {
 	s.historyRaw = false
 	s.averaged, s.held = nil, nil
 	s.averageCount = 0
+	for i := range s.overlays {
+		s.overlays[i].history, s.overlays[i].historyTimes = nil, nil
+	}
 	s.plot.SetHistory(nil, 0, 0)
+	s.plot.SetHeatExtras(nil)
 	if whole {
 		// Zero-padding the whole selection keeps every selected sample in one
 		// window; padding narrows the bin spacing but does not add resolution.
@@ -673,7 +1035,7 @@ func (m *Model) spectrumSelection() {
 			}
 		}
 		s.historyRaw = true
-		s.spectrumSetHistory()
+		m.spectrumSetHistory()
 		s.Mode = "时频图"
 		s.spectrumStatus(fmt.Sprintf("分窗时频：选区 %d 窗，显示最近 %d 窗", len(results), len(s.history)))
 	} else {
@@ -698,13 +1060,49 @@ func spectrumSampleCenter(times []time.Time) time.Time {
 	return times[0].Add(times[len(times)-1].Sub(times[0]) / 2)
 }
 
+// spectrumHeatExtras describes the overlay channels' heatmap histories for the
+// plot's multi-channel heatmap panels.
+func (m *Model) spectrumHeatExtras() []uikit.SpectrumHeatLayer {
+	s := &m.spectrum
+	if len(s.overlays) == 0 || s.interval <= 0 {
+		return nil
+	}
+	maxHz := 0.5 / s.interval.Seconds()
+	step := float64(s.size-s.overlap) * s.interval.Seconds()
+	extras := make([]uikit.SpectrumHeatLayer, 0, len(s.overlays))
+	for i := range s.overlays {
+		ov := &s.overlays[i]
+		if len(ov.history) == 0 {
+			continue
+		}
+		label := fmt.Sprintf("CH%d", ov.channel+1)
+		if ov.channel >= 0 && ov.channel < len(m.captureOrder) && m.captureOrder[ov.channel] != "" {
+			label += " · " + m.captureOrder[ov.channel]
+		}
+		extras = append(extras, uikit.SpectrumHeatLayer{
+			Label:           label,
+			History:         ov.history,
+			MaxHz:           maxHz,
+			IntervalSeconds: step,
+		})
+	}
+	return extras
+}
+
 // spectrumSetHistory publishes the retained windows on the plot's time axis;
 // the settings rail owns the explanation of how they were produced.
-func (s *spectrumState) spectrumSetHistory() {
-	s.plot.SetHistoryView(s.history, 0.5/s.interval.Seconds(), float64(s.size-s.overlap)*s.interval.Seconds())
+func (m *Model) spectrumSetHistory() {
+	s := &m.spectrum
+	maxHz := 0.0
+	if s.interval > 0 {
+		maxHz = 0.5 / s.interval.Seconds()
+	}
+	s.plot.SetHistoryView(s.history, maxHz, float64(s.size-s.overlap)*s.interval.Seconds())
 	if len(s.historyTimes) > 0 {
 		s.plot.SetHistoryTiming(s.historyTimes[0])
 	}
+	s.plot.SetHeatLabel(m.spectrumChannelLabel(s.channel))
+	s.plot.SetHeatExtras(m.spectrumHeatExtras())
 }
 
 func spectrumWindow(name string) SpectrumWindow {
@@ -759,6 +1157,11 @@ func (m *Model) spectrumUpdatePlot(result Spectrum, live bool) {
 		s.held = nil
 	}
 	s.plot.SetSpectrum(display, result.Frequencies[len(result.Frequencies)-1])
+	if live {
+		m.spectrumSyncPlotOverlays()
+	} else {
+		s.plot.SetOverlays(nil)
+	}
 }
 
 func (s *spectrumState) spectrumDisplayBins() []float64 {

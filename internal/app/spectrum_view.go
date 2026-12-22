@@ -25,10 +25,10 @@ func (m *Model) renderSpectrumTab(c *ui.Context) {
 			// Axis controls sit beside the plot they act on: the same window can
 			// also be zoomed with the wheel, panned by dragging and reset by a
 			// double click, and every route writes the 显示 fields.
-			if components.Button(c, "缩小", components.ButtonSecondary).Width(56).Clicked() {
+			if components.Button(c, "缩小", components.ButtonSecondary).Width(72).Clicked() {
 				m.spectrumZoom(1.6)
 			}
-			if components.Button(c, "放大", components.ButtonSecondary).Width(56).Clicked() {
+			if components.Button(c, "放大", components.ButtonSecondary).Width(72).Clicked() {
 				m.spectrumZoom(1 / 1.6)
 			}
 			if components.Button(c, "全带宽", components.ButtonSecondary).Width(72).Clicked() {
@@ -37,7 +37,7 @@ func (m *Model) renderSpectrumTab(c *ui.Context) {
 			ui.Spacer(c)
 			if s.analyzer == nil {
 				if components.Button(c, "启动频谱分析", components.ButtonSecondary).Clicked() {
-					m.spectrumApply()
+					m.spectrumStart()
 				}
 			}
 			if components.Button(c, settingsToggleLabel(s.Advanced), components.ButtonSecondary).Clicked() {
@@ -71,6 +71,22 @@ func (m *Model) renderSpectrumTab(c *ui.Context) {
 					x, y := s.spectrumAxisLabels()
 					s.plot.SetAxisLabels(x, y)
 					s.plot.View(c).Grow(1).Fill()
+					if s.Mode != "时频图" && len(s.overlays) > 0 {
+						ui.Row(c).Wrap().Gap(10).AlignItems(ui.Center).Children(func() {
+							for i := range s.overlays {
+								channel := s.overlays[i].channel
+								label := fmt.Sprintf("CH%d", channel+1)
+								if channel >= 0 && channel < len(m.captureOrder) {
+									label += " · " + m.captureOrder[channel]
+								}
+								color := uikit.SeriesColor(channel)
+								ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+									ui.Box(c).Size(10, 10).Radius(2).Background(color)
+									components.Text(c, label).FontSize(10).TextColor(t.Text).SingleLine()
+								})
+							}
+						})
+					}
 					// The reading stays with the curve it describes: inside the chart
 					// card it is read right after the trace, and the page header keeps
 					// only what explains the axes.
@@ -99,7 +115,7 @@ func (m *Model) spectrumParamText() string {
 		rate += "（假定）"
 	}
 	parts := []string{
-		fmt.Sprintf("CH%d", s.channel+1),
+		m.spectrumChannelLabel(s.channel),
 		rate,
 		fmt.Sprintf("频点间隔 %.4g Hz", s.analyzer.SampleRate()/float64(s.analyzer.Size())),
 		s.activeWindow,
@@ -115,6 +131,9 @@ func (m *Model) spectrumParamText() string {
 	}
 	if s.activeQuantity != "峰值" {
 		parts = append(parts, s.activeQuantity)
+	}
+	if len(s.overlays) > 0 {
+		parts = append(parts, fmt.Sprintf("叠加 %d 通道", len(s.overlays)))
 	}
 	if s.lastPadded > 0 {
 		parts = append(parts, fmt.Sprintf("%d 点零填充", s.lastPadded))
@@ -162,8 +181,29 @@ func (m *Model) renderSpectrumSettings(c *ui.Context) {
 			}
 		}
 		settingsSection(c, "采集与分析", "应用后重启分析", func() {
+			s.Channel = m.spectrumChannelValue(s.Channel)
+			settingsSelect(c, "通道", "频谱通道", &s.Channel, m.spectrumChannelOptions(), settingsControlWidth)
+			if len(m.captureOrder) > 1 {
+				primaryPending, _ := spectrumChannelIndex(s.Channel)
+				if primaryPending < 1 {
+					primaryPending = 1
+				}
+				settingsLabel(c, "多通道叠加（可多选）")
+				for i, name := range m.captureOrder {
+					if i+1 == primaryPending {
+						continue
+					}
+					on := m.spectrumOverlaySelected(i)
+					old := on
+					components.Checkbox(c, &on, fmt.Sprintf("%d · %s", i+1, name))
+					if on != old {
+						m.setSpectrumOverlay(i, on)
+					}
+				}
+			} else {
+				settingsNote(c, "连接后按解析通道选择多通道叠加")
+			}
 			ui.Row(c).Gap(8).Children(func() {
-				settingsField(c, "通道", "频谱通道", &s.Channel, 60)
 				settingsField(c, "FFT 点数", "频谱点数", &s.Size, 82)
 				settingsField(c, "重叠 %", "频谱重叠率百分比", &s.Overlap, 70)
 			})

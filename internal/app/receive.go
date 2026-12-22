@@ -79,13 +79,27 @@ func (m *Model) decodeAndPlot(data []byte, received time.Time) {
 	if discarded && m.recording.active != nil {
 		m.recordingDiscard(m.recording.active, "telemetry line discarded or decoder buffer overflow")
 	}
+	// In grouped-line mode the logical sample is the whole cycle, so the raw
+	// line spacing must not drive the arrival cadence.
+	if m.mergeMode {
+		for _, pkt := range packets {
+			m.accumulateMergedPacket(pkt, received)
+		}
+		m.lockCadence()
+		return
+	}
 	// One read can carry many telemetry lines. Giving them all the same
 	// timestamp makes a burst look like a single instant: the instruments stack the
 	// samples and the spectrum cannot measure anything. Split the interval since
 	// the previous read instead, and measure the cadence from the result.
 	times := m.packetTimes(len(packets), received)
 	for i, pkt := range packets {
+		if m.mergeMode {
+			m.accumulateMergedPacket(pkt, times[i])
+			continue
+		}
 		m.emitTelemetryPacket(pkt, times[i])
+		m.observePacketSchema(pkt, times[i])
 	}
 	m.lockCadence()
 }

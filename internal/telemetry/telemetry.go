@@ -226,23 +226,48 @@ func parseFields(parts []string) (Packet, bool) {
 // parseField parses one field at channel position index: an optional
 // "name:value" or "name=value" prefix, a value that may be missing or invalid
 // (NaN in the packet), and the channel's name, which is kept even when the
-// value is not a number.
+// value is not a number. A "label: KEY=value" prefix uses the key after the
+// label, so log-style lines keep their field names instead of the line label.
 func parseField(index int, part string) (name string, value float64, valid bool) {
 	token := strings.TrimSpace(part)
 	value = math.NaN()
-	if sepIdx := strings.IndexAny(token, ":="); sepIdx > 0 {
-		if named := strings.TrimSpace(token[:sepIdx]); named != "" {
+	if colon := strings.IndexByte(token, ':'); colon > 0 {
+		if strings.IndexByte(token[colon+1:], '=') >= 0 {
+			token = strings.TrimSpace(token[colon+1:])
+		} else if named := strings.TrimSpace(token[:colon]); named != "" {
 			name = named
-			token = strings.TrimSpace(token[sepIdx+1:])
+			token = strings.TrimSpace(token[colon+1:])
+		}
+	}
+	if name == "" {
+		if eq := strings.IndexByte(token, '='); eq > 0 {
+			if named := strings.TrimSpace(token[:eq]); named != "" {
+				name = named
+				token = strings.TrimSpace(token[eq+1:])
+			}
 		}
 	}
 	if name == "" {
 		name = defaultChannelName(index)
 	}
-	if v, err := strconv.ParseFloat(token, 64); err == nil {
+	if v, ok := parseNumeric(token); ok {
 		return name, v, true
 	}
 	return name, value, false
+}
+
+// parseNumeric accepts decimal floating point and 0x-prefixed integers (common
+// in device debug logs such as DAC register dumps).
+func parseNumeric(token string) (float64, bool) {
+	if v, err := strconv.ParseFloat(token, 64); err == nil {
+		return v, true
+	}
+	if strings.HasPrefix(token, "0x") || strings.HasPrefix(token, "0X") {
+		if u, err := strconv.ParseUint(token[2:], 16, 64); err == nil {
+			return float64(u), true
+		}
+	}
+	return 0, false
 }
 
 func (td *Decoder) tryParseJSON(s string) (Packet, bool) {
