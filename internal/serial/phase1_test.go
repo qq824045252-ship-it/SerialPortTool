@@ -2,6 +2,7 @@ package serial
 
 import (
 	"errors"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -41,9 +42,19 @@ func TestRealBackendInitialDTRRTSLevels(t *testing.T) {
 				t.Fatalf("calls = DTR %d RTS %d, want %d", fake.dtrCalls, fake.rtsCalls, tc.calls)
 			}
 			if got, ok := p.(interface{ InitialModemLines() (bool, bool) }); ok {
+				// The go.bug.st/serial Windows backend asserts DTR and RTS on
+				// open, so Keep reports that asserted startup state there even
+				// though the fake driver records no SetDTR/SetRTS call.
+				wantDTR, wantRTS := tc.wantDTR, tc.wantRTS
+				if tc.dtr == ModemKeep && runtime.GOOS == "windows" {
+					wantDTR = true
+				}
+				if tc.rts == ModemKeep && runtime.GOOS == "windows" {
+					wantRTS = true
+				}
 				dtr, rts := got.InitialModemLines()
-				if dtr != tc.wantDTR || rts != tc.wantRTS {
-					t.Fatalf("InitialModemLines = %v/%v, want %v/%v", dtr, rts, tc.wantDTR, tc.wantRTS)
+				if dtr != wantDTR || rts != wantRTS {
+					t.Fatalf("InitialModemLines = %v/%v, want %v/%v", dtr, rts, wantDTR, wantRTS)
 				}
 			}
 		})

@@ -28,24 +28,33 @@ func TestWALStaysBoundedAndCheckpointsOnClose(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	db := openTestDB(t, path)
-	deadline := time.Now().Add(10 * time.Second)
+	// Wait for the writer to drain and commit without opening a concurrent
+	// read connection: a polling reader can hold a read mark while a commit's
+	// PASSIVE auto-checkpoint runs, preventing the WAL reset this test checks.
+	// The WAL changing size is the only activity signal needed here; the full
+	// replay below verifies every chunk was committed.
+	deadline := time.Now().Add(30 * time.Second)
+	lastSize := int64(-1)
+	stableSince := time.Now()
 	for {
-		var n int
-		err := db.QueryRow(`SELECT COUNT(*) FROM raw_chunks`).Scan(&n)
-		if err == nil && n == chunks {
+		walSize := int64(0)
+		if info, err := os.Stat(path + "-wal"); err == nil {
+			walSize = info.Size()
+		}
+		now := time.Now()
+		if walSize != lastSize {
+			lastSize = walSize
+			stableSince = now
+		}
+		if len(w.queue) == 0 && walSize > 0 && now.Sub(stableSince) >= time.Second {
 			break
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("only %d/%d chunks committed (err=%v)", n, chunks, err)
+		if now.After(deadline) {
+			t.Fatalf("recording writer did not settle (queue=%d wal=%d)", len(w.queue), walSize)
 		}
-		time.Sleep(5 * time.Millisecond)
+		time.Sleep(20 * time.Millisecond)
 	}
-	_ = db.Close()
-	walSize := int64(0)
-	if info, err := os.Stat(path + "-wal"); err == nil {
-		walSize = info.Size()
-	}
+	walSize := lastSize
 	if walSize >= chunks*chunkBytes {
 		t.Fatalf("WAL grew to %d bytes for %d bytes of data; auto-checkpoint did not run", walSize, chunks*chunkBytes)
 	}

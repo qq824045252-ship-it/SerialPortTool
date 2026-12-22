@@ -197,6 +197,10 @@ func TestRecordingRotatesSegmentsAndRetainsNewest(t *testing.T) {
 	}
 	// Wait until the oldest segment has actually been deleted by retention:
 	// that proves at least three segments were created and the policy ran.
+	// A segment rotates lazily on the next sample, so keep the stream alive
+	// while the writer catches up; a finite burst can otherwise fill the
+	// queue before the size-cap signal is observed on a slower disk.
+	next := 60
 	for {
 		select {
 		case f := <-updates:
@@ -209,6 +213,8 @@ func TestRecordingRotatesSegmentsAndRetainsNewest(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatalf("no rotation observed: %q", m.RecordingMessage())
 		}
+		m.recordingReceive(TelemetryPacket{Names: []string{"a"}, Values: []float64{float64(next)}}, at.Add(time.Duration(next)*time.Millisecond))
+		next++
 		time.Sleep(time.Millisecond)
 	}
 	m.RecordingStop()
@@ -275,15 +281,24 @@ func TestRawRecordingRotatesSegmentsAndRetainsNewest(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	for !strings.Contains(m.RecordingMessage(), "卷") {
+	// Rotation is lazy on the next chunk, so keep feeding until retention has
+	// deleted the oldest segment; a finite burst is not enough when the disk
+	// writer is slower than the producer.
+	next := 20
+	for {
 		select {
 		case f := <-updates:
 			f()
 		default:
 		}
+		if _, err := os.Stat(path); os.IsNotExist(err) {
+			break
+		}
 		if time.Now().After(deadline) {
 			t.Fatalf("raw rotation not observed: %q", m.RecordingMessage())
 		}
+		r.enqueue([]byte{byte(next)}, time.Unix(int64(next), 0), false, 0)
+		next++
 		time.Sleep(time.Millisecond)
 	}
 	m.RecordingStop()
