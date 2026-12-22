@@ -38,7 +38,7 @@ func renderSectionCard(c *ui.Context, title string, children func()) {
 		Border(1, t.Border).
 		Radius(t.Radius).
 		Padding(7, 8).
-		Gap(4).
+		Gap(3).
 		Children(func() {
 			renderSectionHeader(c, title)
 			children()

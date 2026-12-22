@@ -72,7 +72,9 @@ func (m *Model) ApplyFramingSettings() error {
 	if err != nil {
 		return err
 	}
+	m.framerMu.Lock()
 	m.framer = f
+	m.framerMu.Unlock()
 	return nil
 }
 
@@ -84,20 +86,23 @@ func (m *Model) rebuildFramer() {
 	if err != nil {
 		// Keep the receive path alive even if a hand-edited config slipped
 		// through: fall back to raw chunks and surface the problem.
-		m.framer, _ = framing.New(framing.Config{Mode: framing.RawChunk})
+		f, _ = framing.New(framing.Config{Mode: framing.RawChunk})
 		m.StatusMessage = "分帧设置无效，已回退到原始块：" + err.Error()
 		m.StatusIsError = true
-		return
 	}
+	m.framerMu.Lock()
 	m.framer = f
+	m.framerMu.Unlock()
 }
 
 // resetFraming drops pending bytes at a connection boundary.
 func (m *Model) resetFraming() {
 	m.stopFramingTimer()
+	m.framerMu.Lock()
 	if m.framer != nil {
 		m.framer.Reset()
 	}
+	m.framerMu.Unlock()
 }
 
 func (m *Model) stopFramingTimer() {
@@ -111,12 +116,18 @@ func (m *Model) stopFramingTimer() {
 }
 
 func (m *Model) framingFeed(data []byte, at time.Time) []framing.Frame {
+	m.framerMu.Lock()
 	if m.framer == nil {
+		m.framerMu.Unlock()
 		m.rebuildFramer()
+		m.framerMu.Lock()
 	}
 	frames := m.framer.Feed(data, at)
-	if m.framer.Mode() == framing.IdleTimeout && m.framer.Pending() {
-		m.scheduleFramingFlush(m.framer.Idle())
+	needFlush := m.framer.Mode() == framing.IdleTimeout && m.framer.Pending()
+	idle := m.framer.Idle()
+	m.framerMu.Unlock()
+	if needFlush {
+		m.scheduleFramingFlush(idle)
 	}
 	return frames
 }
@@ -149,10 +160,18 @@ func (m *Model) scheduleFramingFlush(d time.Duration) {
 // It is called by the idle timer and on connection changes; tests can call it
 // with a chosen timestamp.
 func (m *Model) FlushFraming(at time.Time) {
+	m.framerMu.Lock()
 	if m.framer == nil {
+		m.framerMu.Unlock()
 		return
 	}
-	for _, f := range m.framer.Flush(at) {
+	frames := m.framer.Flush(at)
+	pending := m.framer.Pending()
+	m.framerMu.Unlock()
+	if !pending {
+		m.stopFramingTimer()
+	}
+	for _, f := range frames {
 		m.handleFrame(f.Data, f.At)
 	}
 }

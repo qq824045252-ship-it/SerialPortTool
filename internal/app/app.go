@@ -112,6 +112,7 @@ type Model struct {
 	FramingDelimiter        string
 	FramingIncludeDelimiter bool
 	framer                  *framing.Framer
+	framerMu                sync.Mutex
 	framingTimer            *time.Timer
 	framingSeq              uint64
 	framingMu               sync.Mutex

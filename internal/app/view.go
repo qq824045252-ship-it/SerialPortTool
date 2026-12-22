@@ -203,14 +203,12 @@ func (m *Model) renderSidebar(c *ui.Context) {
 					// could never take effect. It is listed only while the
 					// virtual device is the selected port.
 					if m.SelectedPort == serial.VirtualIOTPortName || m.SelectedPort == serial.VirtualIOTBinPortName {
-						ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-							components.Text(c, "虚拟设备采样率").FontSize(10).TextColor(t.TextMuted).SingleLine().Shrink(0)
-							oldRate := m.SelectedRate
-							selectField(c, &m.SelectedRate, optionsWithCurrent(StreamingRateOptions, m.SelectedRate), "虚拟设备采样率").Width(124)
-							if m.SelectedRate != oldRate {
-								m.SetStreamingRate(m.SelectedRate)
-							}
-						})
+						components.Text(c, "虚拟设备采样率").FontSize(10).TextColor(t.TextMuted).SingleLine()
+						oldRate := m.SelectedRate
+						selectField(c, &m.SelectedRate, optionsWithCurrent(StreamingRateOptions, m.SelectedRate), "虚拟设备采样率").Width(200)
+						if m.SelectedRate != oldRate {
+							m.SetStreamingRate(m.SelectedRate)
+						}
 						ui.Row(c).Gap(4).Children(func() {
 							components.TextBox(c, &m.CustomStreamingRate, components.TextBoxOptions{}).Width(140).Placeholder("自定义 1–1000 Hz").Label("自定义虚拟采样率 Hz")
 							if components.Button(c, "设置", components.ButtonSecondary).Clicked() {
@@ -231,7 +229,7 @@ func (m *Model) renderSidebar(c *ui.Context) {
 							components.Text(c, "无效输入：请输入 1–1000 Hz").FontSize(10).Bold().TextColor(t.Danger).SingleLine()
 						}
 						rateLabel := "连接后使用"
-						if isConnected && m.Session.Settings().Port == serial.VirtualIOTPortName {
+						if isConnected && (m.Session.Settings().Port == serial.VirtualIOTPortName || m.Session.Settings().Port == serial.VirtualIOTBinPortName) {
 							rateLabel = "当前生效"
 						}
 						components.Text(c, fmt.Sprintf("%s：%.6g Hz", rateLabel, 1/streamingInterval(m.SelectedRate).Seconds())).FontSize(9).Bold().TextColor(t.TextMuted).SingleLine()
@@ -244,21 +242,21 @@ func (m *Model) renderSidebar(c *ui.Context) {
 					ui.Box(c).Height(1).Background(t.Border)
 					components.Text(c, "帧格式 (Framing)").FontSize(10).Bold().TextColor(t.TextMuted).SingleLine()
 
-					// Data bits, parity, stop bits and flow control share two
-					// compact rows: four full-width fields would push the
-					// statistics card below the fold on a 760-point window.
+					// Data bits, parity, stop bits, flow control and initial DTR/RTS
+					// use two columns per row so the values (None, RTS/CTS, 保持) are
+					// never truncated.
 					compact := func(label string, value *string, options []string) {
-						ui.Column(c).Width(64).Gap(1).Children(func() {
+						ui.Column(c).Width(96).Gap(1).Children(func() {
 							components.Text(c, label).FontSize(10).TextColor(t.TextMuted).SingleLine()
-							selectField(c, value, options, label).Width(64).Disabled(formLocked)
+							selectField(c, value, options, label).Width(96).Disabled(formLocked)
 						})
 					}
-					ui.Row(c).Gap(4).Children(func() {
+					ui.Row(c).Gap(8).Children(func() {
 						compact("数据位", &m.SelectedDataBits, DataBitsOptions)
 						compact("校验位", &m.SelectedParity, ParityOptions)
-						compact("停止位", &m.SelectedStopBits, StopBitsOptions)
 					})
-					ui.Row(c).Gap(4).Children(func() {
+					ui.Row(c).Gap(8).Children(func() {
+						compact("停止位", &m.SelectedStopBits, StopBitsOptions)
 						flowOptions := make([]string, 0, len(FlowOptions))
 						for _, option := range FlowOptions {
 							if m.supportsFlowControl(m.SelectedPort, option) {
@@ -266,6 +264,8 @@ func (m *Model) renderSidebar(c *ui.Context) {
 							}
 						}
 						compact("流控", &m.SelectedFlow, flowOptions)
+					})
+					ui.Row(c).Gap(8).Children(func() {
 						compact("初始 DTR", &m.SelectedInitialDTR, InitialLineOptions)
 						compact("初始 RTS", &m.SelectedInitialRTS, InitialLineOptions)
 					})

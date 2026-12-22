@@ -16,7 +16,8 @@ import (
 )
 
 func TestFramingIdleTimeoutSplitsHexLines(t *testing.T) {
-	m, _ := newTestModel(t)
+	m, _ := queuedModel(serial.NewMockBackend(serial.PortInfo{Name: "COM1"}))
+	defer m.stopFramingTimer()
 	m.HexMode = true
 	m.ShowTimestamp = false
 	m.FramingMode = "idle"
