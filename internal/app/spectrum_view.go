@@ -73,6 +73,10 @@ func (m *Model) renderSpectrumTab(c *ui.Context) {
 					s.plot.View(c).Grow(1).Fill()
 					if s.Mode != "时频图" && len(s.overlays) > 0 {
 						ui.Row(c).Wrap().Gap(10).AlignItems(ui.Center).Children(func() {
+							ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+								ui.Box(c).Size(10, 10).Radius(2).Background(t.Accent)
+								components.Text(c, m.spectrumChannelLabel(s.channel)).FontSize(10).TextColor(t.Text).SingleLine()
+							})
 							for i := range s.overlays {
 								channel := s.overlays[i].channel
 								label := fmt.Sprintf("CH%d", channel+1)
@@ -182,26 +186,10 @@ func (m *Model) renderSpectrumSettings(c *ui.Context) {
 		}
 		settingsSection(c, "采集与分析", "应用后重启分析", func() {
 			s.Channel = m.spectrumChannelValue(s.Channel)
+			oldChannel := s.Channel
 			settingsSelect(c, "通道", "频谱通道", &s.Channel, m.spectrumChannelOptions(), settingsControlWidth)
-			if len(m.captureOrder) > 1 {
-				primaryPending, _ := spectrumChannelIndex(s.Channel)
-				if primaryPending < 1 {
-					primaryPending = 1
-				}
-				settingsLabel(c, "多通道叠加（可多选）")
-				for i, name := range m.captureOrder {
-					if i+1 == primaryPending {
-						continue
-					}
-					on := m.spectrumOverlaySelected(i)
-					old := on
-					components.Checkbox(c, &on, fmt.Sprintf("%d · %s", i+1, name))
-					if on != old {
-						m.setSpectrumOverlay(i, on)
-					}
-				}
-			} else {
-				settingsNote(c, "连接后按解析通道选择多通道叠加")
+			if s.Channel != oldChannel && s.analyzer != nil {
+				m.spectrumApply()
 			}
 			ui.Row(c).Gap(8).Children(func() {
 				settingsField(c, "FFT 点数", "频谱点数", &s.Size, 82)
@@ -221,6 +209,27 @@ func (m *Model) renderSpectrumSettings(c *ui.Context) {
 			})
 			settingsAction(c, "应用频谱设置", true, m.spectrumApply)
 			settingsNote(c, "应用会重启采集并清除参考曲线")
+		})
+		settingsSection(c, "多通道叠加（可多选）", "勾选即生效", func() {
+			if len(m.captureOrder) <= 1 {
+				settingsNote(c, "连接后按解析通道选择多通道叠加")
+				return
+			}
+			primaryPending, _ := spectrumChannelIndex(s.Channel)
+			if primaryPending < 1 {
+				primaryPending = 1
+			}
+			for i, name := range m.captureOrder {
+				if i+1 == primaryPending {
+					continue
+				}
+				on := m.spectrumOverlaySelected(i)
+				old := on
+				components.Checkbox(c, &on, fmt.Sprintf("%d · %s", i+1, name))
+				if on != old {
+					m.setSpectrumOverlay(i, on)
+				}
+			}
 		})
 		settingsSection(c, "显示", "即时生效", func() {
 			ui.Row(c).Gap(8).Children(func() {

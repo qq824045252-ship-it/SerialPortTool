@@ -20,9 +20,6 @@ const (
 	// maxSpectrumWholeFrameSize is the largest padded FFT a whole-selection
 	// analysis may use. It covers any selection the spectrum ring can retain.
 	maxSpectrumWholeFrameSize = 16384
-	// maxSpectrumOverlayChannels bounds the extra line spectra drawn beside the
-	// primary channel so one window cannot multiply FFT cost without limit.
-	maxSpectrumOverlayChannels = 8
 )
 
 // spectrumOverlayState is one extra channel analysed on the same live grid as
@@ -244,10 +241,6 @@ func (m *Model) setSpectrumOverlay(channel int, on bool) {
 		}
 	}
 	if on && channel != s.channel {
-		if len(next) >= maxSpectrumOverlayChannels {
-			s.Message = fmt.Sprintf("最多叠加 %d 个通道", maxSpectrumOverlayChannels)
-			return
-		}
 		next = append(next, channel)
 	}
 	s.OverlayChannels = next
@@ -257,7 +250,7 @@ func (m *Model) setSpectrumOverlay(channel int, on bool) {
 }
 
 // normalizeOverlayChannels removes the primary, out-of-range and duplicate
-// entries, keeping at most maxSpectrumOverlayChannels overlays.
+// entries; every other parsed channel may be overlaid.
 func normalizeOverlayChannels(channels []int, primary, maxChannel int) []int {
 	out := make([]int, 0, len(channels))
 	seen := map[int]bool{}
@@ -267,9 +260,6 @@ func normalizeOverlayChannels(channels []int, primary, maxChannel int) []int {
 		}
 		seen[ch] = true
 		out = append(out, ch)
-		if len(out) >= maxSpectrumOverlayChannels {
-			break
-		}
 	}
 	return out
 }

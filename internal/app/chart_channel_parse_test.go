@@ -256,3 +256,24 @@ func TestSpectrumMultiChannelOverlayAnalysis(t *testing.T) {
 		t.Fatalf("overlay removal left state: %d/%d/%d", len(s.overlays), s.plot.OverlayCount(), s.plot.HeatExtraCount())
 	}
 }
+
+func TestSpectrumOverlaysAreNotCapped(t *testing.T) {
+	m := New(nil, nil)
+	m.HandleRX([]byte("a:1,b:2,c:3,d:4,e:5,f:6,g:7,h:8,i:9,j:10,k:11,l:12\n"))
+	s := &m.spectrum
+	s.Size, s.Rate = "8", "100"
+	s.Channel = "1"
+	m.spectrumApply()
+	if s.analyzer == nil {
+		t.Fatalf("spectrum did not start: %s", s.Message)
+	}
+	for i := 1; i < 12; i++ {
+		m.setSpectrumOverlay(i, true)
+	}
+	if len(s.overlays) != 11 {
+		t.Fatalf("overlay count = %d, want all 11 other channels", len(s.overlays))
+	}
+	if !strings.Contains(m.spectrumParamText(), "叠加 11 通道") {
+		t.Fatalf("parameter text = %q, want 11 overlaid channels", m.spectrumParamText())
+	}
+}
