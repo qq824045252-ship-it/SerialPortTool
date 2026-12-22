@@ -137,6 +137,11 @@ type Chart struct {
 	// fixLo and fixHi are the fixed y range, used when auto is false.
 	fixLo, fixHi float64
 
+	// xAuto is whether the x axis follows the rolling window, or the fixed
+	// sample-offset range fixXLo..fixXHi (0 = newest sample).
+	xAuto          bool
+	fixXLo, fixXHi float64
+
 	// frameLimit caps how often View asks for another frame, in frames
 	// per second; 0 means uncapped.
 	frameLimit int
@@ -224,6 +229,9 @@ func NewChart(channels, pointsPerChannel int) *Chart {
 		auto:           true,
 		fixLo:          -1,
 		fixHi:          1,
+		xAuto:          true,
+		fixXLo:         -1000,
+		fixXHi:         0,
 		frameLimit:     DefaultFrameLimit,
 		lineWidth:      2.0,
 		showGrid:       true,
@@ -438,10 +446,57 @@ func (c *Chart) FixedRange() (lo, hi float64) { return c.fixLo, c.fixHi }
 // would make every value map to the middle of the plot and the axis
 // would have no ticks to show.
 func (c *Chart) SetFixedRange(lo, hi float64) {
+	if math.IsNaN(lo) || math.IsNaN(hi) || math.IsInf(lo, 0) || math.IsInf(hi, 0) {
+		return
+	}
 	if !(hi > lo) {
 		hi = lo + 1
 	}
 	c.fixLo, c.fixHi = lo, hi
+}
+
+// XAutoScale reports whether the x axis follows the rolling window.
+func (c *Chart) XAutoScale() bool { return c.xAuto }
+
+// SetXAutoScale selects between the automatic rolling x axis and the fixed
+// sample-offset range.
+func (c *Chart) SetXAutoScale(on bool) {
+	if c.xAuto == on {
+		return
+	}
+	c.xAuto = on
+	c.dirty = true
+}
+
+// FixedXRange returns the fixed x range, in sample offsets where 0 is the
+// newest sample and negative values are older.
+func (c *Chart) FixedXRange() (lo, hi float64) { return c.fixXLo, c.fixXHi }
+
+// SetXFixedRange sets the x range used when the x axis is not automatic. A
+// hi that is not above lo leaves a usable unit range instead of an empty plot.
+func (c *Chart) SetXFixedRange(lo, hi float64) {
+	if math.IsNaN(lo) || math.IsNaN(hi) || math.IsInf(lo, 0) || math.IsInf(hi, 0) {
+		return
+	}
+	if !(hi > lo) {
+		hi = lo + 1
+	}
+	if c.fixXLo == lo && c.fixXHi == hi {
+		return
+	}
+	c.fixXLo, c.fixXHi = lo, hi
+	c.dirty = true
+}
+
+// xBounds returns the sample-offset range the x axis currently covers.
+func (c *Chart) xBounds() (lo, hi float64) {
+	if !c.xAuto {
+		return c.fixXLo, c.fixXHi
+	}
+	if c.laid >= 2 {
+		return -float64(c.laid - 1), 0
+	}
+	return 0, 1
 }
 
 // LineWidth returns the stroke width of series lines.
@@ -547,13 +602,34 @@ func (c *Chart) sync() {
 		return
 	}
 	// The window is plotted from its oldest sample at 0 to its newest at
-	// 1, so the trace scrolls leftwards as new samples arrive.
+	// 1, so the trace scrolls leftwards as new samples arrive. A fixed x
+	// range maps the same sample offsets into the configured window instead.
 	den := float32(n - 1)
 	if n == 1 {
 		den = 1
 	}
+	xLo, xHi := c.xBounds()
+	xSpan := xHi - xLo
+	inXRange := func(i int) bool {
+		if c.xAuto {
+			return true
+		}
+		offset := float64(i - (n - 1))
+		return offset >= xLo && offset <= xHi
+	}
 	for i := range n {
-		c.xs[i] = float32(i) / den
+		if c.xAuto {
+			c.xs[i] = float32(i) / den
+			continue
+		}
+		offset := float64(i - (n - 1))
+		frac := (offset - xLo) / xSpan
+		if frac < 0 {
+			frac = 0
+		} else if frac > 1 {
+			frac = 1
+		}
+		c.xs[i] = float32(frac)
 	}
 
 	lo, hi := math.Inf(1), math.Inf(-1)
@@ -561,19 +637,15 @@ func (c *Chart) sync() {
 		row, ys := c.data[k], c.ys[k]
 		// Only what the legend shows counts towards the range: a hidden
 		// channel must not stretch the axis of the ones on screen.
-		if c.channels[k].visible {
-			for i := range n {
-				v := row[(first+i)%c.window]
-				ys[i] = v
+		for i := range n {
+			v := row[(first+i)%c.window]
+			ys[i] = v
+			if c.channels[k].visible && inXRange(i) {
 				// NaN is a gap, not an extreme; counting it would put
 				// the range at NaN and empty the plot.
 				if !math.IsNaN(float64(v)) && !math.IsInf(float64(v), 0) {
 					lo, hi = math.Min(lo, float64(v)), math.Max(hi, float64(v))
 				}
-			}
-		} else {
-			for i := range n {
-				ys[i] = row[(first+i)%c.window]
 			}
 		}
 	}
@@ -604,6 +676,19 @@ func (c *Chart) sync() {
 				count := end - start
 				if count > 0 {
 					ys[i] = float32((prefix[end] - prefix[start]) / float64(count))
+				}
+			}
+		}
+	}
+
+	// A fixed x window hides samples outside it as gaps, so a trace that
+	// leaves the configured axis does not pile up against the plot edge.
+	if !c.xAuto {
+		for k := range c.channels {
+			ys := c.ys[k]
+			for i := range n {
+				if !inXRange(i) {
+					ys[i] = float32(math.NaN())
 				}
 			}
 		}
@@ -728,6 +813,19 @@ func (c *Chart) bottomTicks() []chart.Tick {
 		c.ticks = make([]chart.Tick, xTicks)
 	}
 	ticks := c.ticks[:xTicks]
+	if !c.xAuto {
+		lo, hi := c.xBounds()
+		for k := range ticks {
+			at := float32(k) / float32(xTicks-1)
+			value := lo + (hi-lo)*float64(at)
+			ticks[k] = chart.Tick{
+				At:    at,
+				Value: value,
+				Label: strconv.FormatFloat(value, 'g', 6, 64),
+			}
+		}
+		return ticks
+	}
 	for k := range ticks {
 		at := float32(k) / float32(xTicks-1)
 		back := float64(c.laid) * (1 - float64(at))

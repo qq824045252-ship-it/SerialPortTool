@@ -65,6 +65,8 @@ type SpectrumPlot struct {
 	db, logFrequency        bool
 	powerDB                 bool
 	dbMin, dbMax, reference float64
+	linearRange             bool
+	linearMin, linearMax    float64
 	freqMin, freqMax        float64
 	axisX, axisY            string
 	selectedHz              float64
@@ -270,6 +272,26 @@ func (s *SpectrumPlot) SetDecibels(enabled bool, minDB, maxDB, reference float64
 	}
 	s.db, s.dbMin, s.dbMax, s.reference, s.powerDB = enabled, minDB, maxDB, reference, false
 	return true
+}
+
+// SetLinearRange sets the drawn amplitude range for the linear amplitude views.
+// Invalid bounds (non-finite or max <= min) leave the configuration unchanged
+// and return false. enabled=false restores the automatic range.
+func (s *SpectrumPlot) SetLinearRange(min, max float64, enabled bool) bool {
+	if enabled && (!spectrumFinite(min) || !spectrumFinite(max) || max <= min) {
+		return false
+	}
+	if s.linearRange != enabled || (enabled && (s.linearMin != min || s.linearMax != max)) {
+		s.version++
+	}
+	s.linearRange, s.linearMin, s.linearMax = enabled, min, max
+	return true
+}
+
+// LinearRange returns the configured linear amplitude bounds before the
+// automatic fallback. ok is false while the automatic range is active.
+func (s *SpectrumPlot) LinearRange() (min, max float64, ok bool) {
+	return s.linearMin, s.linearMax, s.linearRange
 }
 
 // SetPowerDecibels enables power dB for power or power spectral density data.
@@ -651,6 +673,9 @@ func spectrumLogTicks(lo, hi float64) []chart.Tick {
 func (s *SpectrumPlot) lineBounds() (float64, float64) {
 	if s.db {
 		return s.dbMin, s.dbMax
+	}
+	if s.linearRange {
+		return s.linearMin, s.linearMax
 	}
 	lo, hi := s.frequencyBounds()
 	minValue, maxValue := math.Inf(1), math.Inf(-1)

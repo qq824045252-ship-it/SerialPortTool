@@ -136,6 +136,16 @@ func (m *Model) applyChartDisplay() error {
 			return errors.New("Y 轴范围必须为有限数值，且最大值大于最小值")
 		}
 	}
+	fixedX := m.ChartXAxisMode == "固定范围"
+	var xMin, xMax float64
+	if fixedX {
+		var errMin, errMax error
+		xMin, errMin = strconv.ParseFloat(strings.TrimSpace(m.ChartXMin), 64)
+		xMax, errMax = strconv.ParseFloat(strings.TrimSpace(m.ChartXMax), 64)
+		if errMin != nil || errMax != nil || !(xMin < xMax) || math.IsInf(xMax-xMin, 0) {
+			return errors.New("X 轴范围必须为有限数值，且最大值大于最小值")
+		}
+	}
 	smoothWindow := m.Chart.SmoothWindow()
 	if m.ChartSmooth {
 		smoothWindow, err = strconv.Atoi(strings.TrimSpace(m.ChartSmoothWindow))
@@ -148,6 +158,10 @@ func (m *Model) applyChartDisplay() error {
 		m.Chart.SetFixedRange(yMin, yMax)
 	}
 	m.Chart.SetAutoScale(!fixed)
+	if fixedX {
+		m.Chart.SetXFixedRange(xMin, xMax)
+	}
+	m.Chart.SetXAutoScale(!fixedX)
 
 	// Line Width
 	switch m.ChartLineWidth {

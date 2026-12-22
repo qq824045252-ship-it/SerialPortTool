@@ -186,8 +186,14 @@ func (m *Model) renderSpectrumSettings(c *ui.Context) {
 		}
 		settingsSection(c, "采集与分析", "应用后重启分析", func() {
 			s.Channel = m.spectrumChannelValue(s.Channel)
+			// Keep the active channel index aligned with the form so the
+			// multi-select drop-down shows the chosen primary row.
+			if idx, ok := spectrumChannelIndex(s.Channel); ok && len(m.captureOrder) > 0 && idx-1 < len(m.captureOrder) {
+				s.channel = idx - 1
+			}
 			oldChannel := s.Channel
-			settingsSelect(c, "通道", "频谱通道", &s.Channel, m.spectrumChannelOptions(), settingsControlWidth)
+			settingsLabel(c, "多通道叠加（可多选）")
+			m.multiSelectChannelDropdown(c)
 			if s.Channel != oldChannel && s.analyzer != nil {
 				m.spectrumApply()
 			}
@@ -210,28 +216,7 @@ func (m *Model) renderSpectrumSettings(c *ui.Context) {
 			settingsAction(c, "应用频谱设置", true, m.spectrumApply)
 			settingsNote(c, "应用会重启采集并清除参考曲线")
 		})
-		settingsSection(c, "多通道叠加（可多选）", "勾选即生效", func() {
-			if len(m.captureOrder) <= 1 {
-				settingsNote(c, "连接后按解析通道选择多通道叠加")
-				return
-			}
-			primaryPending, _ := spectrumChannelIndex(s.Channel)
-			if primaryPending < 1 {
-				primaryPending = 1
-			}
-			for i, name := range m.captureOrder {
-				if i+1 == primaryPending {
-					continue
-				}
-				on := m.spectrumOverlaySelected(i)
-				old := on
-				components.Checkbox(c, &on, fmt.Sprintf("%d · %s", i+1, name))
-				if on != old {
-					m.setSpectrumOverlay(i, on)
-				}
-			}
-		})
-		settingsSection(c, "显示", "即时生效", func() {
+		settingsSection(c, "显示", "坐标轴配置即时生效", func() {
 			ui.Row(c).Gap(8).Children(func() {
 				settingsSelect(c, "幅度刻度", "幅度刻度", &s.Scale, []string{"线性", "dB"}, 120)
 				settingsSelect(c, "频率刻度", "频率刻度", &s.FrequencyScale, []string{"线性", "对数"}, 120)
@@ -241,6 +226,13 @@ func (m *Model) renderSpectrumSettings(c *ui.Context) {
 				settingsField(c, "频率上限 Hz", "频率上限", &s.FreqHigh, 100)
 			})
 			settingsNote(c, "频率范围 0–0 为自动；对数刻度不含 DC。图上的滚轮缩放、拖动平移和双击复位都会写回这两个值")
+			if s.Scale != "dB" {
+				ui.Row(c).Gap(8).Children(func() {
+					settingsField(c, "幅度下限", "幅度下限", &s.AmpMin, 100)
+					settingsField(c, "幅度上限", "幅度上限", &s.AmpMax, 100)
+				})
+				settingsNote(c, "线性幅度范围两处留空为自动；填写后纵轴按该范围绘制")
+			}
 			ui.Row(c).Gap(8).Children(func() {
 				settingsField(c, "dB 参考值", "dB 参考值", &s.DBReference, 76)
 				settingsField(c, "dB 下限", "dB 显示下限", &s.DBMin, 76)
@@ -288,6 +280,18 @@ func (m *Model) renderSpectrumSettings(c *ui.Context) {
 			m.renderSpectrumExport(c)
 		})
 	})
+}
+
+// multiSelectChannelDropdown is the spectrum channel control: one drop-down
+// listing every parsed channel, with checkboxes so any set of channels can be
+// chosen without a long checkbox column pushing the axis settings out of view.
+func (m *Model) multiSelectChannelDropdown(c *ui.Context) {
+	s := &m.spectrum
+	multiSelectDropdown(c, "频谱通道", m.spectrumChannelSummary(), m.spectrumChannelPickOptions(),
+		&s.channelMenu, settingsControlWidth, func(i int, on bool) {
+			m.setSpectrumChannelSelected(i, on)
+		})
+	settingsNote(c, "已选："+m.spectrumSelectedChannelText()+"；勾选即生效")
 }
 
 func spectrumInput(c *ui.Context, caption, label string, value *string, width float32) {

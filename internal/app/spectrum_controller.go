@@ -44,6 +44,7 @@ type spectrumState struct {
 	Mode, SelectionMode                                                              string
 	Window, Quantity, Scale, FrequencyScale                                          string
 	FreqLow, FreqHigh, BandLow, BandHigh, Fundamental, Harmonics, HalfWidth, Average string
+	AmpMin, AmpMax                                                                   string
 	DBReference, DBMin, DBMax                                                        string
 	DisplayError                                                                     string
 	RemoveDC, Hold, Advanced, Interpolate                                            bool
@@ -51,6 +52,7 @@ type spectrumState struct {
 	OverlayChannels                                                                  []int
 	overlays                                                                         []spectrumOverlayState
 	settingsScroll                                                                   ui.ScrollState
+	channelMenu                                                                      multiSelectState
 	activeQuantity, activeScale, activeWindow                                        string
 	activeAverage                                                                    int
 	activeReference                                                                  float64
@@ -86,7 +88,7 @@ type spectrumState struct {
 }
 
 func (m *Model) spectrumInit() {
-	m.spectrum = spectrumState{Channel: "1", Size: "256", Overlap: "50", Start: "0", End: "255", Mode: "频谱", SelectionMode: "分窗时频", Window: "Hann", Quantity: "峰值", Scale: "线性", FrequencyScale: "线性", RemoveDC: true, Average: "1", DBReference: "1", DBMin: "-120", DBMax: "20", FreqLow: "0", FreqHigh: "0", BandLow: "0", BandHigh: "0", Fundamental: "", Harmonics: "2", HalfWidth: "1", Message: "", plot: uikit.NewSpectrumPlot()}
+	m.spectrum = spectrumState{Channel: "1", Size: "256", Overlap: "50", Start: "0", End: "255", Mode: "频谱", SelectionMode: "分窗时频", Window: "Hann", Quantity: "峰值", Scale: "线性", FrequencyScale: "线性", RemoveDC: true, Average: "1", DBReference: "1", DBMin: "-120", DBMax: "20", FreqLow: "0", FreqHigh: "0", AmpMin: "", AmpMax: "", BandLow: "0", BandHigh: "0", Fundamental: "", Harmonics: "2", HalfWidth: "1", Message: "", plot: uikit.NewSpectrumPlot()}
 	// A wheel zoom or drag on the plot is an axis edit: mirroring it into the
 	// 显示 form keeps the typed range, the toolbar and the drawn axis the same
 	// window instead of two competing ones.
@@ -339,6 +341,117 @@ func (m *Model) spectrumChannelLabel(index int) string {
 	return label
 }
 
+// spectrumChannelPickOptions builds the checked rows of the channel drop-down:
+// the primary channel plus every selected overlay. Each row is selectable, so
+// all channels can be chosen from one control.
+func (m *Model) spectrumChannelPickOptions() []multiSelectOption {
+	s := &m.spectrum
+	if len(m.captureOrder) == 0 {
+		return []multiSelectOption{{Label: "1", On: true}}
+	}
+	options := make([]multiSelectOption, len(m.captureOrder))
+	for i, name := range m.captureOrder {
+		options[i] = multiSelectOption{
+			Label: fmt.Sprintf("%d · %s", i+1, name),
+			On:    i == s.channel || m.spectrumOverlaySelected(i),
+		}
+	}
+	return options
+}
+
+// spectrumChannelSummary is the closed drop-down's one-line value: the primary
+// channel and how many extra channels are overlaid.
+func (m *Model) spectrumChannelSummary() string {
+	s := &m.spectrum
+	if len(m.captureOrder) == 0 {
+		return "1"
+	}
+	label := fmt.Sprintf("%d", s.channel+1)
+	if s.channel >= 0 && s.channel < len(m.captureOrder) {
+		label = fmt.Sprintf("%d · %s", s.channel+1, m.captureOrder[s.channel])
+	}
+	if n := len(m.spectrumSelectedChannels()) - 1; n > 0 {
+		label += fmt.Sprintf(" +%d 通道", n)
+	}
+	return label
+}
+
+// spectrumSelectedChannels lists the primary and overlaid channel indexes in a
+// stable order, so the drop-down's summary and visible note always match the
+// curves that are drawn.
+func (m *Model) spectrumSelectedChannels() []int {
+	s := &m.spectrum
+	out := []int{s.channel}
+	for i := range m.captureOrder {
+		if i != s.channel && m.spectrumOverlaySelected(i) {
+			out = append(out, i)
+		}
+	}
+	return out
+}
+
+// spectrumSelectedChannelText names every selected channel for the note under
+// the drop-down. With no parsed channels the placeholder slot is reported.
+func (m *Model) spectrumSelectedChannelText() string {
+	if len(m.captureOrder) == 0 {
+		return "1"
+	}
+	parts := make([]string, 0, len(m.captureOrder))
+	for _, i := range m.spectrumSelectedChannels() {
+		if i < 0 || i >= len(m.captureOrder) {
+			continue
+		}
+		label := fmt.Sprintf("%d · %s", i+1, m.captureOrder[i])
+		if i == m.spectrum.channel {
+			label += "（主）"
+		}
+		parts = append(parts, label)
+	}
+	if len(parts) == 0 {
+		return "1"
+	}
+	return strings.Join(parts, "、")
+}
+
+// setSpectrumChannelSelected toggles one row of the multi-select channel
+// drop-down immediately. Unchecking the primary promotes the first overlay so
+// at least one channel always remains selected; every other channel joins or
+// leaves the overlay set.
+func (m *Model) setSpectrumChannelSelected(channel int, on bool) {
+	s := &m.spectrum
+	if channel < 0 || channel >= len(m.captureOrder) {
+		return
+	}
+	if on {
+		if channel != s.channel {
+			m.setSpectrumOverlay(channel, true)
+		}
+		return
+	}
+	if channel != s.channel {
+		m.setSpectrumOverlay(channel, false)
+		return
+	}
+	if len(s.overlays) == 0 {
+		// The spectrum always needs a primary channel; keep the last one
+		// selected rather than leaving the view with nothing to analyse.
+		return
+	}
+	next := s.overlays[0].channel
+	kept := make([]int, 0, len(s.OverlayChannels))
+	for _, ch := range s.OverlayChannels {
+		if ch != next {
+			kept = append(kept, ch)
+		}
+	}
+	s.OverlayChannels = kept
+	s.Channel = m.spectrumChannelValue(strconv.Itoa(next + 1))
+	s.channel = next
+	s.spectrumSyncOverlayStates()
+	m.spectrumSyncPlotOverlays()
+	s.plot.SetHeatExtras(m.spectrumHeatExtras())
+}
+
 // spectrumChannelIndex parses both the legacy numeric value ("2") and a picker
 // label ("2 · 湿度").
 func spectrumChannelIndex(value string) (int, bool) {
@@ -450,6 +563,24 @@ func (m *Model) spectrumDisplay() {
 	}
 	if !s.plot.SetFrequencyRange(lo, hi, s.FrequencyScale == "对数") && note == "" {
 		note = "频率范围无效：上限须大于下限，对数刻度不含 DC"
+	}
+
+	// The linear amplitude axis is configurable too: both fields empty keeps
+	// the automatic extent, and a typed pair draws exactly that range.
+	if strings.TrimSpace(s.AmpMin) == "" && strings.TrimSpace(s.AmpMax) == "" {
+		s.plot.SetLinearRange(0, 0, false)
+	} else {
+		ampMin, minErr := strconv.ParseFloat(strings.TrimSpace(s.AmpMin), 64)
+		ampMax, maxErr := strconv.ParseFloat(strings.TrimSpace(s.AmpMax), 64)
+		if minErr != nil || maxErr != nil {
+			if note == "" {
+				note = "幅度范围须为数字；两处留空为自动范围"
+			}
+		} else if !s.plot.SetLinearRange(ampMin, ampMax, true) {
+			if note == "" {
+				note = "幅度范围无效：上限须大于下限"
+			}
+		}
 	}
 
 	if s.Scale == "dB" {

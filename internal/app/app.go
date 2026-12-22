@@ -188,6 +188,9 @@ type Model struct {
 	ChartDelimiter      string
 	CustomDelimiter     string
 	ChartWindow         string
+	ChartXAxisMode      string // "自动滚动", "固定范围"
+	ChartXMin           string // default "-2000"
+	ChartXMax           string // default "0"
 	ChartYAxisMode      string // "自动缩放", "固定范围"
 	ChartYMin           string // default "0"
 	ChartYMax           string // default "100"
@@ -202,6 +205,7 @@ type Model struct {
 	chartCustomNames    []string
 	ChartSettingsOpen   bool
 	chartSettingsScroll ui.ScrollState
+	chartChannelMenu    multiSelectState
 	ChartPaused         bool
 
 	// RecordingRaw selects raw-byte capture instead of decoded telemetry.
@@ -292,6 +296,9 @@ func New(backend serial.Backend, updater func(func())) *Model {
 		ChartDelimiter:        ",",
 		CustomDelimiter:       "",
 		ChartWindow:           "2000",
+		ChartXAxisMode:        "自动滚动",
+		ChartXMin:             "-2000",
+		ChartXMax:             "0",
 		ChartYAxisMode:        "自动缩放",
 		ChartYMin:             "0",
 		ChartYMax:             "100",

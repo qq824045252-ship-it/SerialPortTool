@@ -637,16 +637,26 @@ func (m *Model) renderChartSettings(c *ui.Context) {
 		})
 		settingsSection(c, "显示", "应用后生效", func() {
 			ui.Row(c).Gap(8).Children(func() {
-				settingsSelect(c, "数据点数量", "数据点数量", &m.ChartWindow, optionsWithCurrent(ChartWindowOptions, m.ChartWindow), 128)
-				settingsSelect(c, "Y轴范围", "Y轴范围", &m.ChartYAxisMode, []string{"自动缩放", "固定范围"}, 128)
+				settingsSelect(c, "数据点数量", "数据点数量", &m.ChartWindow, optionsWithCurrent(ChartWindowOptions, m.ChartWindow), 126)
+				settingsSelect(c, "线条粗细", "线条粗细", &m.ChartLineWidth, []string{"1px", "2px", "3px", "4px", "5px"}, 126)
 			})
+			ui.Row(c).Gap(8).Children(func() {
+				settingsSelect(c, "X轴范围", "X轴范围", &m.ChartXAxisMode, []string{"自动滚动", "固定范围"}, 126)
+				settingsSelect(c, "Y轴范围", "Y轴范围", &m.ChartYAxisMode, []string{"自动缩放", "固定范围"}, 126)
+			})
+			if m.ChartXAxisMode == "固定范围" {
+				ui.Row(c).Gap(8).Children(func() {
+					settingsField(c, "X 最小值", "X轴最小值", &m.ChartXMin, 120)
+					settingsField(c, "X 最大值", "X轴最大值", &m.ChartXMax, 120)
+				})
+				settingsNote(c, "X 轴以最新样本为 0，向左为负的样本偏移")
+			}
 			if m.ChartYAxisMode == "固定范围" {
 				ui.Row(c).Gap(8).Children(func() {
-					settingsField(c, "最小值", "Y轴最小值", &m.ChartYMin, 120)
-					settingsField(c, "最大值", "Y轴最大值", &m.ChartYMax, 120)
+					settingsField(c, "Y 最小值", "Y轴最小值", &m.ChartYMin, 120)
+					settingsField(c, "Y 最大值", "Y轴最大值", &m.ChartYMax, 120)
 				})
 			}
-			settingsSelect(c, "线条粗细", "线条粗细", &m.ChartLineWidth, []string{"1px", "2px", "3px", "4px", "5px"}, 120)
 			components.Checkbox(c, &m.ChartShowGrid, "显示网格")
 			components.Checkbox(c, &m.ChartShowPoints, "显示数据点")
 			components.Checkbox(c, &m.ChartFPSLimit, "限制刷新率 (30 FPS)")
@@ -670,16 +680,24 @@ func (m *Model) renderChartSettings(c *ui.Context) {
 					m.SelectAllChannels(false)
 				}
 			})
+			options := make([]multiSelectOption, m.Chart.ChannelCount())
+			visible := 0
+			for i := range options {
+				on := m.Chart.Visible(i)
+				if on {
+					visible++
+				}
+				options[i] = multiSelectOption{Label: m.Chart.Channel(i).Name(), On: on}
+			}
+			settingsLabel(c, "显示通道（可多选）")
+			multiSelectDropdown(c, "显示通道", fmt.Sprintf("%d / %d 个通道", visible, len(options)), options,
+				&m.chartChannelMenu, settingsControlWidth, func(i int, on bool) {
+					m.Chart.SetVisible(i, on)
+				})
 			for i := 0; i < m.Chart.ChannelCount(); i++ {
 				idx := i
 				ch := m.Chart.Channel(idx)
-				vis := m.Chart.Visible(idx)
-				oldVis := vis
 				ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-					components.Checkbox(c, &vis, "")
-					if vis != oldVis {
-						m.Chart.SetVisible(idx, vis)
-					}
 					ui.Box(c).Size(10, 10).Radius(2).Background(ch.Color())
 					components.Text(c, ch.Name()).Label("当前通道名称").FontSize(10).Bold().TextColor(c.Theme().Text).Width(56).SingleLine()
 					if idx < len(m.ChannelCustomNames) {
