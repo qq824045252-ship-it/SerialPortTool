@@ -87,8 +87,8 @@ Hyprland/terminal aliases:
 
 Output lands in `build/linux-amd64/`:
 - `serialassistant` (~20.7 MB standalone executable, SQLite driver included)
-- `serialassistant_0.4.1_amd64.deb` (~8.1 MB)
-- `serialassistant-0.4.1-linux-amd64.tar.gz` (~8.1 MB)
+- `serialassistant_0.4.2_amd64.deb` (~8.1 MB)
+- `serialassistant-0.4.2-linux-amd64.tar.gz` (~8.1 MB)
 
 Windows/macOS builds are not part of this Linux-first release.
 

@@ -1,6 +1,7 @@
 # SerialPortTool — Agent Work Plan (MyGo native UI rewrite)
 
-> 2026-12-20 wrap-up: Phases 0–3 are complete (v0.1.0–v0.4.0). The module is
+> 2026-12-22 release: Phases 0–3 are complete (v0.1.0–v0.4.2), with v0.4.1
+> review fixes and the v0.4.2 sidebar-label / idle-framing runtime fixes. The module is
 > `github.com/qq824045252-ship-it/SerialPortTool`; the Linux build is verified
 > on this host with 418 top-level tests. Phase 0 split `internal/telemetry` /
 > `internal/spectrum`; Phase 1 added StableID, StateReconnecting auto-reconnect,

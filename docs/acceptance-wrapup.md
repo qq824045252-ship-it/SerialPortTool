@@ -102,7 +102,25 @@ Post-review fixes applied after v0.4.0:
   permission narrowed to `contents: read`, with `contents: write` only on the
   release job.
 
-## 5. Boundary statement
+## 5. v0.4.2 runtime fixes
+
+Released 2026-12-22 with two fixes found during a real desktop run:
+
+- Sidebar select labels (`None`, `保持`, sampling rate) no longer truncate to
+  `N...` / `保...`: restored the two-column 96 px frame layout and moved the
+  virtual-device sampling rate to a caption plus full-width select; the
+  `VIRTUAL_IOT_BIN` active-state check was corrected at the same time.
+- IdleTimeout framing: the asynchronous timer callback and explicit
+  `FlushFraming` could access `framer` concurrently. Added `framerMu`, stopped
+  the pending timer once pending is cleared, and switched the test to a queue
+  updater; `go test -race` is clean.
+
+Verification: `gofmt -l .`, `go vet ./...`, `go tool mygo vet .`,
+`CGO_ENABLED=0 go test -count=1 ./...`, `go test -race -count=1 ./...` and
+`go tool mygo build` all pass; the tag-triggered CI workflow publishes the
+0.4.2 Linux artifacts.
+
+## 6. Boundary statement
 
 No physical serial hardware was attached to this host. Enumeration returned an
 empty list and all real-driver coverage uses Linux `/dev/ptmx` pseudo-terminals

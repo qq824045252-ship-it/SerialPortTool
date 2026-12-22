@@ -51,7 +51,7 @@ go tool mygo vet .                          # go vet + MyGo ui-lifetime checks
 go tool mygo build                          # Linux binary + .deb + .tar.gz
 ```
 
-All of the above are green as of the v0.4.1 wrap-up (418 top-level test
+All of the above are green as of the v0.4.2 release (418 top-level test
 functions); `gofmt -l .` is empty.
 
 ### `go tool mygo`
