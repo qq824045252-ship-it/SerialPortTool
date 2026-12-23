@@ -142,6 +142,42 @@ func TestSpectrumSelectAllTwentyChannelsDisplaysImmediately(t *testing.T) {
 	}
 }
 
+func TestSpectrumReadoutPerSelectedChannel(t *testing.T) {
+	m := New(nil, nil)
+	m.HandleRX([]byte("a:0, b:0\n"))
+	s := &m.spectrum
+	s.Size, s.Rate, s.Channel = "8", "64", "1"
+	m.spectrumApply()
+	m.setSpectrumChannelSelected(1, true)
+	base := time.Unix(100, 0)
+	for i := 0; i < 8; i++ {
+		m.receiveTelemetryPacket(TelemetryPacket{
+			Names: []string{"a", "b"},
+			Values: []float64{
+				math.Sin(2 * math.Pi * float64(i) / 8),
+				math.Sin(2 * math.Pi * 2 * float64(i) / 8),
+			},
+		}, base.Add(time.Duration(i)*time.Second/64))
+	}
+	if len(s.ChannelReadouts) != 2 {
+		t.Fatalf("readout count = %d, want 2: %+v", len(s.ChannelReadouts), s.ChannelReadouts)
+	}
+	if !strings.Contains(s.ChannelReadouts[0].Label, "a") || !strings.Contains(s.ChannelReadouts[0].Value, "8 Hz") {
+		t.Fatalf("primary readout = %+v", s.ChannelReadouts[0])
+	}
+	if !strings.Contains(s.ChannelReadouts[1].Label, "b") || !strings.Contains(s.ChannelReadouts[1].Value, "16 Hz") {
+		t.Fatalf("overlay readout = %+v", s.ChannelReadouts[1])
+	}
+	m.Tab = 2
+	tt := ui.NewTester(m.View, 1120, 760)
+	tt.Frame()
+	for _, ro := range s.ChannelReadouts {
+		if !tt.HasText(ro.Label + "  " + ro.Value) {
+			t.Fatalf("readout %q not drawn: %v", ro.Label+"  "+ro.Value, tt.Texts())
+		}
+	}
+}
+
 func TestSpectrumChannelMultiSelectPromotesPrimary(t *testing.T) {
 	m := New(nil, nil)
 	m.HandleRX([]byte("sig:0, ref:0\n"))

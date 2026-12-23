@@ -27,6 +27,7 @@ const (
 type spectrumOverlayState struct {
 	channel      int
 	liveValues   []float64
+	maxAbs       float64
 	last         Spectrum
 	averaged     []float64
 	held         []float64
@@ -39,6 +40,15 @@ type spectrumOverlayState struct {
 
 // spectrumState is owned by the UI thread, as is the retained selection
 // capture. FFT work and history are bounded to keep each update small.
+// spectrumChannelReadout is one selected channel's peak line: label plus a
+// concise frequency/value pair, so every selected parameter gets its own
+// reading instead of only the primary channel.
+type spectrumChannelReadout struct {
+	Channel int
+	Label   string
+	Value   string
+}
+
 type spectrumState struct {
 	Channel, Size, Rate, Start, End, Message, Overlap                                string
 	Mode, SelectionMode                                                              string
@@ -51,6 +61,7 @@ type spectrumState struct {
 	paused                                                                           bool
 	OverlayChannels                                                                  []int
 	overlays                                                                         []spectrumOverlayState
+	ChannelReadouts                                                                  []spectrumChannelReadout
 	settingsScroll                                                                   ui.ScrollState
 	channelMenu                                                                      multiSelectState
 	activeQuantity, activeScale, activeWindow                                        string
@@ -266,6 +277,9 @@ func (m *Model) setSpectrumOverlay(channel int, on bool) {
 	}
 	m.spectrumSyncPlotOverlays()
 	s.plot.SetHeatExtras(m.spectrumHeatExtras())
+	if s.analyzer != nil {
+		m.spectrumMeasure()
+	}
 }
 
 // spectrumPrimeOverlay analyses one freshly selected overlay from the live
@@ -280,6 +294,7 @@ func (m *Model) spectrumPrimeOverlay(ov *spectrumOverlayState) {
 		ov.window = make([]float64, s.size)
 	}
 	window := ov.window[:s.size]
+	maxAbs := 0.0
 	for j := 0; j < s.size; j++ {
 		source := (s.liveStart + j) % s.size
 		v := ov.liveValues[source]
@@ -287,12 +302,14 @@ func (m *Model) spectrumPrimeOverlay(ov *spectrumOverlayState) {
 			return
 		}
 		window[j] = v
+		maxAbs = math.Max(maxAbs, math.Abs(v))
 	}
 	result, err := s.analyzer.Analyze(window)
 	if err != nil {
 		return
 	}
 	ov.window = window
+	ov.maxAbs = maxAbs
 	ov.last = result
 	m.updateOverlayDisplay(ov, result)
 }
@@ -950,6 +967,7 @@ func (m *Model) spectrumAnalyzeOverlays(analyzer *SpectrumAnalyzer) {
 		}
 		window := ov.window[:s.size]
 		valid := true
+		maxAbs := 0.0
 		for j := 0; j < s.size; j++ {
 			source := (s.liveStart + j) % s.size
 			v := ov.liveValues[source]
@@ -958,10 +976,12 @@ func (m *Model) spectrumAnalyzeOverlays(analyzer *SpectrumAnalyzer) {
 				break
 			}
 			window[j] = v
+			maxAbs = math.Max(maxAbs, math.Abs(v))
 		}
 		var display []float64
 		if valid {
 			if result, err := analyzer.Analyze(window); err == nil {
+				ov.maxAbs = maxAbs
 				ov.last = result
 				m.updateOverlayDisplay(ov, result)
 				display = append([]float64(nil), ov.display...)
@@ -983,6 +1003,7 @@ func (m *Model) spectrumAnalyzeOverlays(analyzer *SpectrumAnalyzer) {
 	if len(s.history) > 0 {
 		m.spectrumSetHistory()
 	}
+	m.spectrumMeasure()
 }
 
 // updateOverlayDisplay mirrors the primary channel's average and peak-hold
@@ -1432,8 +1453,56 @@ func (s *spectrumState) spectrumQuantityBins(r Spectrum) []float64 {
 	return append([]float64(nil), values...)
 }
 
+// channelPeakText returns a compact band-peak reading for one channel's raw
+// spectrum, sharing the band fields and displayed quantity with the primary
+// measurement.
+func (s *spectrumState) channelPeakText(r Spectrum, maxAbs float64, unreliable bool) string {
+	if len(r.Frequencies) < 2 {
+		return "等待"
+	}
+	low, e1 := strconv.ParseFloat(s.BandLow, 64)
+	high, e2 := strconv.ParseFloat(s.BandHigh, 64)
+	if e1 != nil || e2 != nil {
+		return "频带范围无效"
+	}
+	if high == 0 && low == 0 {
+		high = r.Frequencies[len(r.Frequencies)-1]
+	}
+	peak, err := r.Peak(low, high)
+	if err != nil || peak.Amplitude == 0 || unreliable || (maxAbs > 0 && peak.Amplitude <= maxAbs*1e-9) {
+		return "无可靠谱峰"
+	}
+	values, _, unit := s.measurementSeries(r)
+	if peak.Bin < 0 || peak.Bin >= len(values) {
+		return "无可靠谱峰"
+	}
+	return fmt.Sprintf("%.6g Hz · %.5g %s", peak.Frequency, values[peak.Bin], unit)
+}
+
+// spectrumChannelReadouts builds one peak line for every selected channel, in
+// the same order as the plotted legend: primary first, then each overlay.
+func (m *Model) spectrumChannelReadouts() []spectrumChannelReadout {
+	s := &m.spectrum
+	out := make([]spectrumChannelReadout, 0, 1+len(s.overlays))
+	out = append(out, spectrumChannelReadout{
+		Channel: s.channel,
+		Label:   m.spectrumChannelLabel(s.channel),
+		Value:   s.channelPeakText(s.last, 0, s.peakUnreliable),
+	})
+	for i := range s.overlays {
+		ov := &s.overlays[i]
+		out = append(out, spectrumChannelReadout{
+			Channel: ov.channel,
+			Label:   m.spectrumChannelLabel(ov.channel),
+			Value:   s.channelPeakText(ov.last, ov.maxAbs, false),
+		})
+	}
+	return out
+}
+
 func (m *Model) spectrumMeasure() {
 	s := &m.spectrum
+	s.ChannelReadouts = m.spectrumChannelReadouts()
 	r := s.last
 	if len(r.Frequencies) < 2 {
 		s.Measurement = "等待频谱"

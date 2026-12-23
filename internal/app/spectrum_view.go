@@ -71,7 +71,23 @@ func (m *Model) renderSpectrumTab(c *ui.Context) {
 					x, y := s.spectrumAxisLabels()
 					s.plot.SetAxisLabels(x, y)
 					s.plot.View(c).Grow(1).Fill()
-					if s.Mode != "时频图" && len(s.overlays) > 0 {
+					if len(s.overlays) > 0 && len(s.ChannelReadouts) > 0 {
+						// One reading per selected parameter, next to its colour: the
+						// primary measurement line alone described only CH1 and made the
+						// other visible peaks look unmeasured.
+						ui.Row(c).Wrap().Gap(10).AlignItems(ui.Center).Children(func() {
+							for _, ro := range s.ChannelReadouts {
+								color := uikit.SeriesColor(ro.Channel)
+								if ro.Channel == s.channel {
+									color = t.Accent
+								}
+								ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+									ui.Box(c).Size(10, 10).Radius(2).Background(color)
+									components.Text(c, ro.Label+"  "+ro.Value).FontSize(10).TextColor(t.Text).SingleLine()
+								})
+							}
+						})
+					} else if s.Mode != "时频图" && len(s.overlays) > 0 {
 						ui.Row(c).Wrap().Gap(10).AlignItems(ui.Center).Children(func() {
 							ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 								ui.Box(c).Size(10, 10).Radius(2).Background(t.Accent)
@@ -91,10 +107,9 @@ func (m *Model) renderSpectrumTab(c *ui.Context) {
 							}
 						})
 					}
-					// The reading stays with the curve it describes: inside the chart
-					// card it is read right after the trace, and the page header keeps
-					// only what explains the axes.
-					if s.Measurement != "" {
+					// Single-channel readings keep the detailed primary measurement;
+					// multi-channel pages show each selected parameter above instead.
+					if len(s.overlays) == 0 && s.Measurement != "" {
 						components.Text(c, s.Measurement).FontSize(11).TextColor(t.Text).SingleLine()
 					}
 				})
