@@ -20,6 +20,9 @@ type captureState struct {
 // Selection samples are appended by the spectrum's own grid in
 // spectrumPushSample, so both instruments always share one time base.
 func (m *Model) receiveTelemetryPacket(pkt TelemetryPacket, received time.Time) []float64 {
+	if !m.recording.replayDisplay && len(pkt.Values) > 0 {
+		m.liveTelemetry = true
+	}
 	if m.spectrum.analyzer == nil {
 		// Before the analyzer exists the ring is stamped with arrival times, so
 		// a zero or backwards reception cannot be placed. Rejecting it before
@@ -129,6 +132,7 @@ func (m *Model) resetCapture() {
 	m.resetChartChannelNames()
 	m.Chart.Clear()
 	m.selectionMsg = ""
+	m.liveTelemetry = false
 	m.spectrum.paused = false
 }
 

@@ -24,6 +24,8 @@ type SpectrumOverlay struct {
 	Amplitudes []float64
 	MaxHz      float64
 	Color      ui.Color
+	// Label names the channel in hover readouts; empty falls back to a number.
+	Label string
 }
 
 // SpectrumHeatLayer is one extra time-frequency history drawn in heatmap mode.
@@ -48,6 +50,22 @@ type spectrumHeatSeries struct {
 	heatHi      []float64
 }
 
+// SpectrumReadout is one channel's amplitude at the hovered frequency.
+type SpectrumReadout struct {
+	Label string
+	Value float64
+	Valid bool
+}
+
+// SpectrumPeakMarker locates one significant primary peak inside the visible
+// band. Coordinates are normalized in [0,1] across the plot area, Y up.
+type SpectrumPeakMarker struct {
+	Index     int
+	Frequency float64
+	Amplitude float64
+	X, Y      float64
+}
+
 // SpectrumPlot displays uniformly spaced one-sided linear amplitudes. Mutate it
 // on the UI thread, and request a redraw after changing data. Its zero value is
 // usable. It does not calculate an FFT.
@@ -69,9 +87,22 @@ type SpectrumPlot struct {
 	linearMin, linearMax    float64
 	freqMin, freqMax        float64
 	axisX, axisY            string
+	primaryLabel            string
 	selectedHz              float64
 	selected                bool
+	hover                   bool
+	hoverHz                 float64
+	hoverX, hoverY          float32
 	plotWidth, plotHeight   float32
+	// dbAuto derives dB bounds from the visible frame instead of fixed limits.
+	dbAuto        bool
+	dbAutoMin     float64
+	dbAutoMax     float64
+	dbAutoValid   bool
+	dbAutoVersion uint64
+	linearAutoMax float64
+	linearDirty   bool
+	peaks         []SpectrumPeakMarker
 
 	// rangeHandler mirrors a pointer zoom or pan into the caller's axis form.
 	// The plot still updates its own range first, so it also works standalone.
@@ -127,11 +158,15 @@ func NewSpectrumPlot() *SpectrumPlot { return &SpectrumPlot{} }
 func (s *SpectrumPlot) SetSpectrum(amplitudes []float64, maxHz float64) {
 	s.amplitudes = append(s.amplitudes[:0], amplitudes...)
 	s.maxHz = spectrumPositive(maxHz)
+	s.dbAutoValid = false
+	s.linearDirty = true
 }
 
 // SetOverlays replaces the extra line spectra drawn with the primary trace.
 // Invalid scale values drop that overlay; the slice and bins are copied.
 func (s *SpectrumPlot) SetOverlays(curves []SpectrumOverlay) {
+	s.dbAutoValid = false
+	s.linearDirty = true
 	s.overlays = s.overlays[:0]
 	for _, curve := range curves {
 		maxHz := spectrumPositive(curve.MaxHz)
@@ -142,6 +177,7 @@ func (s *SpectrumPlot) SetOverlays(curves []SpectrumOverlay) {
 			Amplitudes: append([]float64(nil), curve.Amplitudes...),
 			MaxHz:      maxHz,
 			Color:      curve.Color,
+			Label:      curve.Label,
 		})
 	}
 }
@@ -160,6 +196,8 @@ func SeriesColor(i int) ui.Color { return palette(i) }
 // Pass nil or an invalid maxHz to clear it. Reference bins follow the same
 // validity rules as SetSpectrum and are shown only in line mode.
 func (s *SpectrumPlot) SetReference(amplitudes []float64, maxHz float64) {
+	s.dbAutoValid = false
+	s.linearDirty = true
 	if len(amplitudes) == 0 || spectrumPositive(maxHz) == 0 {
 		s.referenceBins, s.referenceMaxHz = nil, 0
 		return
@@ -218,6 +256,7 @@ func (s *SpectrumPlot) SetHistory(history [][]float64, maxHz, intervalSeconds fl
 	}
 	s.maxHz, s.interval = spectrumPositive(maxHz), spectrumPositive(intervalSeconds)
 	s.historyOrigin = time.Time{}
+	s.dbAutoValid = false
 	s.version++
 }
 
@@ -233,6 +272,7 @@ func (s *SpectrumPlot) SetHistoryView(history [][]float64, maxHz, intervalSecond
 	}
 	s.maxHz, s.interval = spectrumPositive(maxHz), spectrumPositive(intervalSeconds)
 	s.historyOrigin = time.Time{}
+	s.dbAutoValid = false
 	s.version++
 }
 
@@ -270,9 +310,49 @@ func (s *SpectrumPlot) SetDecibels(enabled bool, minDB, maxDB, reference float64
 	if s.db != enabled || s.dbMin != minDB || s.dbMax != maxDB || s.reference != reference {
 		s.version++
 	}
-	s.db, s.dbMin, s.dbMax, s.reference, s.powerDB = enabled, minDB, maxDB, reference, false
+	s.db, s.dbMin, s.dbMax, s.reference, s.powerDB, s.dbAuto = enabled, minDB, maxDB, reference, false, false
+	s.dbAutoValid = false
 	return true
 }
+
+// SetAutoDecibels enables amplitude dB with bounds derived from the visible
+// frame. The reference must be positive; zero is a gap. Invalid reference
+// leaves the configuration unchanged and returns false.
+func (s *SpectrumPlot) SetAutoDecibels(enabled bool, reference float64) bool {
+	if enabled && spectrumPositive(reference) == 0 {
+		return false
+	}
+	if s.db != enabled || !s.dbAuto || s.reference != reference {
+		s.version++
+	}
+	s.db, s.dbAuto, s.reference, s.powerDB = enabled, enabled, reference, false
+	s.dbAutoValid = false
+	return true
+}
+
+// SetAutoPowerDecibels is SetAutoDecibels for power and PSD quantities.
+func (s *SpectrumPlot) SetAutoPowerDecibels(enabled bool, reference float64) bool {
+	if !s.SetAutoDecibels(enabled, reference) {
+		return false
+	}
+	s.powerDB = true
+	return true
+}
+
+// AutoDecibels reports whether dB bounds are derived from the current frame.
+func (s *SpectrumPlot) AutoDecibels() bool { return s.db && s.dbAuto }
+
+// SetPrimaryLabel names the primary channel in hover readouts.
+func (s *SpectrumPlot) SetPrimaryLabel(label string) { s.primaryLabel = label }
+
+// ClearHover hides the hover crosshair and readout.
+func (s *SpectrumPlot) ClearHover() { s.hover = false }
+
+// HoverFrequency returns the frequency under a non-dragging hover.
+func (s *SpectrumPlot) HoverFrequency() (float64, bool) { return s.hoverHz, s.hover }
+
+// HoverPosition returns the pointer position relative to the plot area.
+func (s *SpectrumPlot) HoverPosition() (float32, float32, bool) { return s.hoverX, s.hoverY, s.hover }
 
 // SetLinearRange sets the drawn amplitude range for the linear amplitude views.
 // Invalid bounds (non-finite or max <= min) leave the configuration unchanged
@@ -285,6 +365,9 @@ func (s *SpectrumPlot) SetLinearRange(min, max float64, enabled bool) bool {
 		s.version++
 	}
 	s.linearRange, s.linearMin, s.linearMax = enabled, min, max
+	if !enabled {
+		s.linearDirty = true
+	}
 	return true
 }
 
@@ -316,6 +399,7 @@ func (s *SpectrumPlot) SetFrequencyRange(minHz, maxHz float64, logarithmic bool)
 	if s.freqMin != minHz || s.freqMax != maxHz || s.logFrequency != logarithmic {
 		s.version++
 	}
+	s.dbAutoValid = false
 	s.freqMin, s.freqMax, s.logFrequency = minHz, maxHz, logarithmic
 	return true
 }
@@ -472,6 +556,267 @@ func (s *SpectrumPlot) AmplitudeAt(hz float64) (float64, float64, bool) {
 	}
 	return f, v, true
 }
+
+// spectrumNearestBin returns the nearest bin index and frequency for hz.
+func spectrumNearestBin(count int, maxHz, hz float64) (int, float64, bool) {
+	if count == 0 || !spectrumFinite(hz) || !spectrumFinite(maxHz) || maxHz <= 0 || hz < 0 || hz > maxHz {
+		return 0, 0, false
+	}
+	i := 0
+	if count > 1 {
+		i = int(math.Round(hz / maxHz * float64(count-1)))
+	}
+	if i < 0 {
+		i = 0
+	}
+	if i >= count {
+		i = count - 1
+	}
+	f := 0.0
+	if count > 1 {
+		f = float64(i) * maxHz / float64(count-1)
+	}
+	return i, f, true
+}
+
+// HoverReadouts returns one reading per selected channel at the hovered
+// frequency. The primary comes first, then each overlay.
+func (s *SpectrumPlot) HoverReadouts() []SpectrumReadout {
+	if !s.hover {
+		return nil
+	}
+	var out []SpectrumReadout
+	add := func(label string, bins []float64, maxHz float64) {
+		ro := SpectrumReadout{Label: label}
+		if i, _, ok := spectrumNearestBin(len(bins), maxHz, s.hoverHz); ok {
+			v := bins[i]
+			if spectrumValid(v) {
+				ro.Value, ro.Valid = v, true
+			}
+		}
+		out = append(out, ro)
+	}
+	primary := s.primaryLabel
+	if primary == "" {
+		primary = "CH1"
+	}
+	if s.mode == SpectrumHeatmap {
+		var row []float64
+		if len(s.history) > 0 {
+			row = s.history[len(s.history)-1]
+		}
+		add(primary, row, s.maxHz)
+		for i := range s.heatExtras {
+			ex := &s.heatExtras[i]
+			label := ex.label
+			if label == "" {
+				label = "CH" + strconv.Itoa(i+2)
+			}
+			var erow []float64
+			if len(ex.history) > 0 {
+				erow = ex.history[len(ex.history)-1]
+			}
+			add(label, erow, ex.maxHz)
+		}
+		return out
+	}
+	add(primary, s.amplitudes, s.maxHz)
+	for i, curve := range s.overlays {
+		label := curve.Label
+		if label == "" {
+			label = "CH" + strconv.Itoa(i+2)
+		}
+		add(label, curve.Amplitudes, curve.MaxHz)
+	}
+	return out
+}
+
+// VisiblePeaks returns the primary trace's significant peaks inside the
+// visible band, up to three, in normalized plot coordinates (Y up).
+func (s *SpectrumPlot) VisiblePeaks() []SpectrumPeakMarker { return s.peaks }
+
+// spectrumPeaks finds up to three prominent local maxima of the primary trace
+// within the visible frequency window.
+func (s *SpectrumPlot) spectrumPeaks(lineMin, lineMax float64) []SpectrumPeakMarker {
+	bins := s.amplitudes
+	if len(bins) < 3 || s.maxHz <= 0 {
+		return nil
+	}
+	lo, hi := s.frequencyBounds()
+	if hi <= lo {
+		return nil
+	}
+	peakMax := 0.0
+	type candidate struct {
+		index int
+		hz    float64
+		amp   float64
+	}
+	var candidates []candidate
+	for i := 1; i < len(bins)-1; i++ {
+		hz := float64(i) * s.maxHz / float64(len(bins)-1)
+		if hz < lo || hz > hi {
+			continue
+		}
+		v := bins[i]
+		if !spectrumValid(v) || v <= 0 || (s.db && v == 0) {
+			continue
+		}
+		prev, next := bins[i-1], bins[i+1]
+		if !spectrumValid(prev) || !spectrumValid(next) {
+			continue
+		}
+		if v < prev || v <= next {
+			continue
+		}
+		if v > peakMax {
+			peakMax = v
+		}
+		candidates = append(candidates, candidate{index: i, hz: hz, amp: v})
+	}
+	if len(candidates) == 0 || peakMax <= 0 {
+		return nil
+	}
+	// Sort descending by amplitude, keeping at most three significant peaks.
+	for i := 1; i < len(candidates); i++ {
+		for j := i; j > 0 && candidates[j].amp > candidates[j-1].amp; j-- {
+			candidates[j], candidates[j-1] = candidates[j-1], candidates[j]
+		}
+	}
+	var markers []SpectrumPeakMarker
+	for _, c := range candidates {
+		if c.amp < peakMax*0.05 {
+			continue
+		}
+		pos := s.frequencyPosition(c.hz)
+		if math.IsNaN(pos) || !spectrumFinite(pos) {
+			continue
+		}
+		level := c.amp
+		if s.db {
+			level = s.decibels(c.amp)
+		}
+		y := (level - lineMin) / (lineMax - lineMin)
+		if !spectrumFinite(y) {
+			continue
+		}
+		markers = append(markers, SpectrumPeakMarker{Index: c.index, Frequency: c.hz, Amplitude: c.amp, X: pos, Y: y})
+		if len(markers) == 3 {
+			break
+		}
+	}
+	return markers
+}
+
+// drawHover paints the lightweight crosshair and corner readout inside the
+// plot area.
+func (s *SpectrumPlot) drawHover(p *ui.Painter, r ui.Rect, th *ui.Theme, heat bool) {
+	if !s.hover || r.W <= 0 || r.H <= 0 {
+		return
+	}
+	axis := th.Border.Mix(th.Text, 0.35)
+	at := s.frequencyPosition(s.hoverHz)
+	if !math.IsNaN(at) && at >= 0 && at <= 1 {
+		if heat {
+			y := chart.Y(r, float32(at))
+			p.Line(r.X, y, r.X+r.W, y, 1, axis)
+		} else {
+			x := chart.X(r, float32(at))
+			p.Line(x, r.Y, x, r.Y+r.H, 1, axis)
+		}
+	}
+	px, py := s.hoverX, s.hoverY
+	if px < 0 || py < 0 || px > r.W || py > r.H {
+		px, py = r.W/2, r.H/2
+	}
+	if heat {
+		p.Line(r.X+px, r.Y, r.X+px, r.Y+r.H, 1, axis)
+	} else {
+		p.Line(r.X, r.Y+py, r.X+r.W, r.Y+py, 1, axis)
+	}
+	lines := []string{"悬停 " + spectrumFrequencyLabel(s.hoverHz)}
+	for _, ro := range s.HoverReadouts() {
+		if !ro.Valid {
+			lines = append(lines, ro.Label+"  —")
+			continue
+		}
+		text := ro.Label + "  " + spectrumNumber(ro.Value)
+		if s.db {
+			text += "  " + spectrumNumber(s.decibels(ro.Value)) + " dB"
+		}
+		lines = append(lines, text)
+	}
+	fontSize := float32(10)
+	lineH := fontSize + 4
+	width := float32(0)
+	for _, line := range lines {
+		if w, _ := p.MeasureText(0, ui.Span{Text: line, Size: fontSize}); w > width {
+			width = w
+		}
+	}
+	boxW := width + 12
+	boxH := lineH*float32(len(lines)) + 8
+	box := ui.Rect{X: r.X + 6, Y: r.Y + 6, W: boxW, H: boxH}
+	if box.X+box.W > r.X+r.W-4 {
+		box.X = max(r.X+4, r.X+r.W-box.W-6)
+	}
+	if box.Y+box.H > r.Y+r.H-4 {
+		box.Y = max(r.Y+4, r.Y+r.H-box.H-6)
+	}
+	p.Fill(box, th.Surface, 4)
+	p.Stroke(box, th.Border, 4, 1)
+	for i, line := range lines {
+		p.Text(box.X+6, box.Y+4+float32(i)*lineH, line, fontSize, th.Text)
+	}
+}
+
+// drawPeaks paints small dots and short frequency/amplitude labels for the
+// primary trace's visible peaks, offsetting colliding labels vertically.
+func (s *SpectrumPlot) drawPeaks(p *ui.Painter, r ui.Rect, th *ui.Theme, lineMin, lineMax float64) {
+	if len(s.peaks) == 0 || r.W <= 0 || r.H <= 0 {
+		return
+	}
+	fontSize := float32(10)
+	labelH := fontSize + 2
+	occupied := make([]ui.Rect, 0, len(s.peaks))
+	for _, m := range s.peaks {
+		x := r.X + r.W*float32(m.X)
+		y := chart.Y(r, float32(m.Y))
+		if x < r.X || x > r.X+r.W || y < r.Y || y > r.Y+r.H {
+			continue
+		}
+		p.Fill(ui.Rect{X: x - 3, Y: y - 3, W: 6, H: 6}, th.Accent, 3)
+		label := spectrumFrequencyLabel(m.Frequency) + " · " + spectrumNumber(m.Amplitude)
+		if s.db {
+			label = spectrumFrequencyLabel(m.Frequency) + " · " + spectrumNumber(s.decibels(m.Amplitude)) + " dB"
+		}
+		w, _ := p.MeasureText(0, ui.Span{Text: label, Size: fontSize})
+		rect := ui.Rect{X: x + 5, Y: y - labelH - 3, W: w + 2, H: labelH}
+		if rect.X+rect.W > r.X+r.W-4 {
+			rect.X = x - w - 7
+		}
+		if rect.Y < r.Y+2 {
+			rect.Y = y + 4
+		}
+		if rect.X < r.X+2 {
+			rect.X = r.X + 2
+		}
+		for _, other := range occupied {
+			if rect.X < other.X+other.W && rect.X+rect.W > other.X && rect.Y < other.Y+other.H && rect.Y+rect.H > other.Y {
+				rect.Y = other.Y + other.H + 2
+				if rect.Y+rect.H > r.Y+r.H-2 {
+					rect.Y = other.Y - rect.H - 2
+				}
+			}
+		}
+		if rect.Y < r.Y+2 || rect.Y+rect.H > r.Y+r.H-2 {
+			continue
+		}
+		occupied = append(occupied, rect)
+		p.Text(rect.X, rect.Y, label, fontSize, th.Text)
+	}
+}
+
 func spectrumFinite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
 func (s *SpectrumPlot) frequencyBounds() (float64, float64) {
 	lo, hi := s.freqMin, s.freqMax
@@ -533,8 +878,77 @@ func (s *SpectrumPlot) level(v, peak float64) float64 {
 	if !s.db {
 		return v / peak
 	}
-	return math.Max(0, math.Min(1, (s.decibels(v)-s.dbMin)/(s.dbMax-s.dbMin)))
+	lo, hi := s.dbBounds()
+	return math.Max(0, math.Min(1, (s.decibels(v)-lo)/(hi-lo)))
 }
+
+// dbBounds returns the dB axis limits: configured bounds verbatim, or a
+// per-frame adaptive range when dB auto mode is active.
+func (s *SpectrumPlot) dbBounds() (float64, float64) {
+	if !s.dbAuto {
+		return s.dbMin, s.dbMax
+	}
+	if s.dbAutoValid && s.dbAutoVersion == s.version {
+		return s.dbAutoMin, s.dbAutoMax
+	}
+	var lo, hi float64
+	valid := false
+	scan := func(bins []float64, maxHz float64, freqLo, freqHi float64) {
+		for i, v := range bins {
+			hz := 0.0
+			if len(bins) > 1 {
+				hz = float64(i) * maxHz / float64(len(bins)-1)
+			}
+			if !spectrumValid(v) || v <= 0 || (freqHi > freqLo && (hz < freqLo || hz > freqHi)) {
+				continue
+			}
+			db := s.decibels(v)
+			if !spectrumFinite(db) {
+				continue
+			}
+			if !valid {
+				lo, hi, valid = db, db, true
+			} else {
+				lo, hi = math.Min(lo, db), math.Max(hi, db)
+			}
+		}
+	}
+	freqLo, freqHi := s.frequencyBounds()
+	if s.mode == SpectrumHeatmap {
+		for _, row := range s.history {
+			scan(row, s.maxHz, freqLo, freqHi)
+		}
+		for i := range s.heatExtras {
+			ex := &s.heatExtras[i]
+			for _, row := range ex.history {
+				scan(row, ex.maxHz, freqLo, freqHi)
+			}
+		}
+	} else {
+		scan(s.amplitudes, s.maxHz, freqLo, freqHi)
+		scan(s.referenceBins, s.referenceMaxHz, freqLo, freqHi)
+		for _, curve := range s.overlays {
+			scan(curve.Amplitudes, curve.MaxHz, freqLo, freqHi)
+		}
+	}
+	if !valid {
+		return -100, 0
+	}
+	hi += 3
+	lo -= 3
+	if hi-lo < 20 {
+		lo = hi - 20
+	}
+	if hi-lo > 120 {
+		lo = hi - 120
+	}
+	s.dbAutoMin, s.dbAutoMax = lo, hi
+	s.dbAutoVersion, s.dbAutoValid = s.version, true
+	return lo, hi
+}
+
+// ResolvedDBLimits returns the dB axis actually drawn (configured or auto).
+func (s *SpectrumPlot) ResolvedDBLimits() (float64, float64) { return s.dbBounds() }
 
 // frequencyTicks marks round frequencies with a unit, so a zoomed window reads
 // like an instrument dial instead of five equally spaced decimal numbers.
@@ -675,7 +1089,7 @@ func spectrumLogTicks(lo, hi float64) []chart.Tick {
 // they see, not a silent auto-scale. Zero has no finite dB and is skipped.
 func (s *SpectrumPlot) lineBounds() (float64, float64) {
 	if s.db {
-		return s.dbMin, s.dbMax
+		return s.dbBounds()
 	}
 	if s.linearRange {
 		return s.linearMin, s.linearMax
@@ -699,13 +1113,24 @@ func (s *SpectrumPlot) lineBounds() (float64, float64) {
 	for _, curve := range s.overlays {
 		scan(curve.Amplitudes, curve.MaxHz)
 	}
-	if math.IsInf(minValue, 1) {
+	if math.IsInf(minValue, 1) || maxValue == 0 {
+		s.linearAutoMax = 0
+		s.linearDirty = false
 		return 0, 1
 	}
-	if maxValue == 0 {
-		return 0, 1
+	if !s.linearDirty && s.linearAutoMax > 0 {
+		return 0, s.linearAutoMax
 	}
-	return 0, maxValue * 1.05
+	target := maxValue * 1.05
+	// Hysteresis: a rising peak is followed immediately, while a falling peak
+	// decays smoothly once per new frame so noise does not make the axis jump.
+	if s.linearAutoMax <= 0 || target >= s.linearAutoMax {
+		s.linearAutoMax = target
+	} else {
+		s.linearAutoMax = math.Max(target, s.linearAutoMax*0.92)
+	}
+	s.linearDirty = false
+	return 0, s.linearAutoMax
 }
 
 func spectrumPositive(v float64) float64 {
@@ -759,6 +1184,7 @@ func (s *SpectrumPlot) View(ctx *ui.Context) ui.Element {
 			}
 		}
 		lineMin, lineMax = s.lineBounds()
+		s.peaks = s.spectrumPeaks(lineMin, lineMax)
 		left, bottom = s.amplitudeTicks(lineMin, lineMax), s.frequencyTicks()
 	}
 	scalePeak := peak
@@ -783,6 +1209,12 @@ func (s *SpectrumPlot) View(ctx *ui.Context) ui.Element {
 		}
 		plotPanel := func(panelLeft, panelBottom []chart.Tick, draw func(p *ui.Painter, r ui.Rect)) ui.Element {
 			return chart.Plot(ctx, chart.Axes{Left: panelLeft, Bottom: panelBottom, Label: axesLabel}, func(area ui.Element) {
+				// MyGo delivers no pointer-leave event to HandleInput. While the
+				// pointer is pressed the drag owns the hover state; otherwise a
+				// plot the pointer is no longer over clears the crosshair.
+				if !s.drag.active && !area.Hovered() {
+					s.hover = false
+				}
 				area.Label(label).Description(description).
 					HandleInput(s.spectrumInput()).
 					Draw(func(p *ui.Painter, r ui.Rect) {
@@ -835,7 +1267,8 @@ func (s *SpectrumPlot) View(ctx *ui.Context) ui.Element {
 				if s.powerDB {
 					quantity = "功率"
 				}
-				caption = quantity + " " + spectrumNumber(s.dbMin) + " → " + spectrumNumber(s.dbMax) + " dB"
+				dbLo, dbHi := s.dbBounds()
+				caption = quantity + " " + spectrumNumber(dbLo) + " → " + spectrumNumber(dbHi) + " dB"
 			}
 			components.Text(ctx, caption).FontSize(11).TextColor(th.TextMuted).SingleLine()
 			ui.Row(ctx).Height(10).Gap(0).Children(func() {
@@ -883,6 +1316,9 @@ func (s *SpectrumPlot) drawHeatPanel(p *ui.Painter, r ui.Rect, th *ui.Theme, pea
 	p.Line(r.X, r.Y+r.H, r.X+r.W, r.Y+r.H, 1.5, axisColor)
 	p.Line(r.X, r.Y, r.X+r.W, r.Y, 1, th.Border)
 	p.Line(r.X+r.W, r.Y, r.X+r.W, r.Y+r.H, 1, th.Border)
+	if ex == nil {
+		s.drawHover(p, r, th, true)
+	}
 }
 
 // drawSpectrum paints the grid, the trace or raster, the selection cursor and a
@@ -933,6 +1369,12 @@ func (s *SpectrumPlot) drawSpectrum(p *ui.Painter, r ui.Rect, th *ui.Theme, left
 		p.Line(r.X, r.Y+r.H, r.X+r.W, r.Y+r.H, 1.5, axisColor)
 		p.Line(r.X, r.Y, r.X+r.W, r.Y, 1, th.Border)
 		p.Line(r.X+r.W, r.Y, r.X+r.W, r.Y+r.H, 1, th.Border)
+	} else {
+		s.drawPeaks(p, r, th, lineMin, lineMax)
+		s.drawHover(p, r, th, false)
+	}
+	if heat {
+		s.drawHover(p, r, th, true)
 	}
 }
 
@@ -967,7 +1409,28 @@ func (s *SpectrumPlot) spectrumInput() func(ui.InputEvent) bool {
 			s.drag = spectrumDrag{active: true, heat: s.mode == SpectrumHeatmap, startX: ev.X, startY: ev.Y, lo: lo, hi: hi}
 			return true
 		case ui.InputPointerMove:
-			if !s.drag.active || ev.Button != 0 {
+			if !s.drag.active {
+				// MyGo reports Button -1 when no button is held; a hover move
+				// carries no button, while a press-move does.
+				if ev.Button >= 0 || s.plotWidth <= 0 || s.plotHeight <= 0 {
+					return false
+				}
+				if _, hi := s.frequencyBounds(); hi <= 0 {
+					return false
+				}
+				x := math.Max(0, math.Min(1, float64(ev.X/s.plotWidth)))
+				at := x
+				if s.mode == SpectrumHeatmap {
+					at = 1 - math.Max(0, math.Min(1, float64(ev.Y/s.plotHeight)))
+				}
+				hz := s.frequencyAt(at)
+				if s.hover && s.hoverHz == hz && s.hoverX == ev.X && s.hoverY == ev.Y {
+					return true
+				}
+				s.hover, s.hoverHz, s.hoverX, s.hoverY = true, hz, ev.X, ev.Y
+				return true
+			}
+			if ev.Button != 0 {
 				return false
 			}
 			dx, dy := ev.X-s.drag.startX, ev.Y-s.drag.startY

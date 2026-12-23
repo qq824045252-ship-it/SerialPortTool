@@ -72,12 +72,14 @@ type Model struct {
 	mergeLastAt       time.Time
 	mergeLastMergedAt time.Time
 
-	arrival      cadence
-	rxLast       time.Time
-	spectrum     spectrumState
-	recording    recordingState
-	rawRecording atomic.Pointer[rawRun]
-	Updater      func(func())
+	arrival         cadence
+	rxLast          time.Time
+	spectrum        spectrumState
+	liveTelemetry   bool
+	spectrumTabSeen bool
+	recording       recordingState
+	rawRecording    atomic.Pointer[rawRun]
+	Updater         func(func())
 
 	// Port form selections
 	Ports               []serial.PortInfo

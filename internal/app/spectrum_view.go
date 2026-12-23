@@ -11,27 +11,57 @@ import (
 
 func (m *Model) renderSpectrumTab(c *ui.Context) {
 	s := &m.spectrum
+	if !m.spectrumTabSeen {
+		m.spectrumTabSeen = true
+		if s.analyzer == nil && m.liveTelemetry {
+			m.spectrumStart()
+		}
+	}
 	// Display settings are axis configuration, not acquisition: applying them on
 	// every build is what makes the drawn axes match the fields in 显示.
 	m.spectrumDisplay()
 	t := c.Theme()
 	ui.Column(c).Grow(1).Fill().Gap(8).Children(func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+		ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 			components.Text(c, "频谱分析").FontSize(11).Bold().SingleLine()
-			selectField(c, &s.Mode, []string{"频谱", "时频图"}, "频谱显示模式").Width(100)
+			selectField(c, &s.Mode, []string{"频谱", "时频图"}, "频谱显示模式").Width(76)
 			if components.Button(c, m.SpectrumPauseLabel(), components.ButtonSecondary).Clicked() {
 				m.SpectrumTogglePause()
+			}
+			oldSize := s.Size
+			selectField(c, &s.Size, spectrumFFTSizes, "频谱点数").Width(70)
+			if s.Size != oldSize && s.analyzer != nil {
+				m.spectrumApply()
+			}
+			spanBox := components.TextBox(c, &s.Span, components.TextBoxOptions{}).Width(70).Label("频谱有效带宽 Hz").
+				Placeholder("带宽 Hz")
+			if spanBox.Submitted() && s.analyzer != nil {
+				m.spectrumApply()
+			}
+			oldScale := s.Scale
+			selectField(c, &s.Scale, []string{"线性", "dB"}, "幅度刻度").Width(60)
+			if s.Scale != oldScale {
+				m.spectrumDisplay()
+			}
+			s.Channel = m.spectrumChannelValue(s.Channel)
+			if idx, ok := spectrumChannelIndex(s.Channel); ok && len(m.captureOrder) > 0 && idx-1 < len(m.captureOrder) {
+				s.channel = idx - 1
+			}
+			oldChannel := s.Channel
+			m.multiSelectChannelDropdown(c, 92)
+			if s.Channel != oldChannel && s.analyzer != nil {
+				m.spectrumApply()
 			}
 			// Axis controls sit beside the plot they act on: the same window can
 			// also be zoomed with the wheel, panned by dragging and reset by a
 			// double click, and every route writes the 显示 fields.
-			if components.Button(c, "缩小", components.ButtonSecondary).Width(72).Clicked() {
+			if components.Button(c, "缩小", components.ButtonSecondary).Width(64).Clicked() {
 				m.spectrumZoom(1.6)
 			}
-			if components.Button(c, "放大", components.ButtonSecondary).Width(72).Clicked() {
+			if components.Button(c, "放大", components.ButtonSecondary).Width(64).Clicked() {
 				m.spectrumZoom(1 / 1.6)
 			}
-			if components.Button(c, "全带宽", components.ButtonSecondary).Width(72).Clicked() {
+			if components.Button(c, "全带宽", components.ButtonSecondary).Width(64).Clicked() {
 				m.spectrumResetZoom()
 			}
 			ui.Spacer(c)
@@ -70,6 +100,7 @@ func (m *Model) renderSpectrumTab(c *ui.Context) {
 					}
 					x, y := s.spectrumAxisLabels()
 					s.plot.SetAxisLabels(x, y)
+					s.plot.SetPrimaryLabel(m.spectrumChannelLabel(s.channel))
 					s.plot.View(c).Grow(1).Fill()
 					if len(s.overlays) > 0 && len(s.ChannelReadouts) > 0 {
 						// One reading per selected parameter, next to its colour: the
@@ -215,14 +246,12 @@ func (m *Model) renderSpectrumSettings(c *ui.Context) {
 			if idx, ok := spectrumChannelIndex(s.Channel); ok && len(m.captureOrder) > 0 && idx-1 < len(m.captureOrder) {
 				s.channel = idx - 1
 			}
-			oldChannel := s.Channel
-			settingsLabel(c, "多通道叠加（可多选）")
-			m.multiSelectChannelDropdown(c)
-			if s.Channel != oldChannel && s.analyzer != nil {
-				m.spectrumApply()
-			}
 			ui.Row(c).Gap(8).Children(func() {
+				oldSize := s.Size
 				settingsSelect(c, "FFT 点数", "频谱点数", &s.Size, spectrumFFTSizes, 82)
+				if s.Size != oldSize && s.analyzer != nil {
+					m.spectrumApply()
+				}
 				settingsField(c, "重叠 %", "频谱重叠率百分比", &s.Overlap, 70)
 			})
 			ui.Row(c).Gap(8).Children(func() {
@@ -233,8 +262,12 @@ func (m *Model) renderSpectrumSettings(c *ui.Context) {
 				if !m.virtualDeviceConfigured() && !m.recording.replayDisplay {
 					settingsField(c, "采样率 Hz", "频谱采样率 Hz", &s.Rate, 110)
 				}
+				oldWindow, oldQuantity := s.Window, s.Quantity
 				settingsSelect(c, "窗函数", "频谱窗函数", &s.Window, []string{"矩形", "Hann", "Blackman-Harris", "Flat-top"}, 130)
 				settingsSelect(c, "数值", "频谱数值", &s.Quantity, []string{"峰值", "RMS", "PSD", "ASD"}, 130)
+				if (s.Window != oldWindow || s.Quantity != oldQuantity) && s.analyzer != nil {
+					m.spectrumApply()
+				}
 			})
 			ui.Row(c).Gap(12).Children(func() {
 				components.Checkbox(c, &s.RemoveDC, "去直流")
@@ -244,7 +277,11 @@ func (m *Model) renderSpectrumSettings(c *ui.Context) {
 		})
 		settingsSection(c, "显示", "坐标轴配置即时生效", func() {
 			ui.Row(c).Gap(8).Children(func() {
+				oldScale := s.Scale
 				settingsSelect(c, "幅度刻度", "幅度刻度", &s.Scale, []string{"线性", "dB"}, 120)
+				if s.Scale != oldScale {
+					m.spectrumDisplay()
+				}
 				settingsSelect(c, "频率刻度", "频率刻度", &s.FrequencyScale, []string{"线性", "对数"}, 120)
 			})
 			settingsField(c, "平滑 %", "频谱平滑", &s.Smooth, 100)
@@ -314,10 +351,10 @@ func (m *Model) renderSpectrumSettings(c *ui.Context) {
 // multiSelectChannelDropdown is the spectrum channel control: one drop-down
 // listing every parsed channel, with checkboxes so any set of channels can be
 // chosen without a long checkbox column pushing the axis settings out of view.
-func (m *Model) multiSelectChannelDropdown(c *ui.Context) {
+func (m *Model) multiSelectChannelDropdown(c *ui.Context, width float32) {
 	s := &m.spectrum
 	multiSelectDropdown(c, "频谱通道", m.spectrumChannelSummary(), m.spectrumChannelPickOptions(),
-		&s.channelMenu, settingsControlWidth, func(i int, on bool) {
+		&s.channelMenu, width, func(i int, on bool) {
 			m.setSpectrumChannelSelected(i, on)
 		})
 }

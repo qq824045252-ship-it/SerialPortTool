@@ -18,6 +18,9 @@ import (
 // top of the Onevra palette.
 func (m *Model) View(c *ui.Context) {
 	m.rxViewTab.Store(int32(m.Tab))
+	if m.Tab != 2 {
+		m.spectrumTabSeen = false
+	}
 	// Install the Onevra palette for this frame before any widget is built:
 	// Onevra components never call SetTheme themselves, and every page builder
 	// below (header, sidebar, terminal, chart, file, config) runs inside this

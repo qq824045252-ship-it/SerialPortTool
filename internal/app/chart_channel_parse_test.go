@@ -243,7 +243,7 @@ func TestSpectrumMultiChannelOverlayAnalysis(t *testing.T) {
 	m.Tab = 2
 	tt := ui.NewTester(func(c *ui.Context) { m.renderSpectrumTab(c) }, 1120, 760)
 	tt.Frame()
-	if !tt.HasText("多通道叠加（可多选）") || !tt.HasText("2 · ref") {
+	if !tt.HasText("频谱通道") || !tt.HasText("2 · ref") {
 		t.Fatalf("overlay controls missing: %v", tt.Texts())
 	}
 	s.Mode = "时频图"

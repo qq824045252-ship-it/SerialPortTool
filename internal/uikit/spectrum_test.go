@@ -507,3 +507,140 @@ func TestSpectrumPlotRendersMultipleHeatmapSeries(t *testing.T) {
 		t.Fatalf("heatmap plot missing: %v", tt.Texts())
 	}
 }
+
+func TestSpectrumHoverReadoutsAndLeaveClears(t *testing.T) {
+	s := NewSpectrumPlot()
+	s.SetSpectrum([]float64{0, 1, 2, 1, 0}, 1000)
+	s.SetOverlays([]SpectrumOverlay{{Amplitudes: []float64{0, 0, 5, 0, 0}, MaxHz: 1000, Color: ui.RGB(1, 2, 3), Label: "CH2 · ref"}})
+	s.SetPrimaryLabel("CH1 · sig")
+	tt := ui.NewTester(func(ctx *ui.Context) { s.View(ctx) }, 800, 500)
+	tt.Frame()
+	area, ok := tt.Find("One-sided spectrum")
+	if !ok {
+		t.Fatal("plot missing")
+	}
+	tt.Move(area.X+area.W*0.5, area.Y+area.H*0.5)
+	tt.Frame()
+	hz, hovered := s.HoverFrequency()
+	if !hovered || math.Abs(hz-500) > 1e-6 {
+		t.Fatalf("hover = %g Hz, %v; want 500", hz, hovered)
+	}
+	readouts := s.HoverReadouts()
+	if len(readouts) != 2 {
+		t.Fatalf("readouts = %d, want 2: %+v", len(readouts), readouts)
+	}
+	if readouts[0].Label != "CH1 · sig" || !readouts[0].Valid || math.Abs(readouts[0].Value-2) > 1e-9 {
+		t.Fatalf("primary readout = %+v", readouts[0])
+	}
+	if readouts[1].Label != "CH2 · ref" || math.Abs(readouts[1].Value-5) > 1e-9 {
+		t.Fatalf("overlay readout = %+v", readouts[1])
+	}
+	// MyGo does not deliver pointer-leave to HandleInput; the View build clears
+	// the hover once the area is no longer hovered.
+	tt.Move(area.X-40, area.Y-40)
+	tt.Frame()
+	if _, ok := s.HoverFrequency(); ok {
+		t.Fatal("hover survived pointer leaving the plot")
+	}
+	if got := s.HoverReadouts(); len(got) != 0 {
+		t.Fatalf("readouts after leave = %+v", got)
+	}
+}
+
+func TestSpectrumVisiblePeakMarkersCoordinates(t *testing.T) {
+	s := NewSpectrumPlot()
+	n := 101
+	bins := make([]float64, n)
+	// Three peaks at 10 Hz, 30 Hz, 50 Hz over a 100 Hz axis.
+	bins[10] = 4
+	bins[30] = 2
+	bins[50] = 1
+	// Plus small noise below the 5% significance floor.
+	bins[70] = 0.05
+	s.SetSpectrum(bins, 100)
+	tt := ui.NewTester(func(ctx *ui.Context) { s.View(ctx) }, 800, 500)
+	tt.Frame()
+	peaks := s.VisiblePeaks()
+	if len(peaks) != 3 {
+		t.Fatalf("peaks = %d, want 3: %+v", len(peaks), peaks)
+	}
+	// Sorted by amplitude, so 10 Hz (4), 30 Hz (2), 50 Hz (1).
+	if peaks[0].Index != 10 || math.Abs(peaks[0].X-0.1) > 1e-9 || peaks[0].Amplitude != 4 {
+		t.Fatalf("first peak = %+v", peaks[0])
+	}
+	if peaks[1].Index != 30 || math.Abs(peaks[1].X-0.3) > 1e-9 {
+		t.Fatalf("second peak = %+v", peaks[1])
+	}
+	// Y is normalized against lineBounds hi = 4*1.05.
+	wantY := (4.0 - 0) / (4.0 * 1.05)
+	if math.Abs(peaks[0].Y-wantY) > 1e-9 {
+		t.Fatalf("peak Y = %g, want %g", peaks[0].Y, wantY)
+	}
+	// Zooming narrows the visible band: only the 30 Hz and 50 Hz peaks remain.
+	s.SetFrequencyRange(20, 60, false)
+	tt.Frame()
+	peaks = s.VisiblePeaks()
+	if len(peaks) != 2 || peaks[0].Frequency != 30 || peaks[1].Frequency != 50 {
+		t.Fatalf("zoomed peaks = %+v", peaks)
+	}
+}
+
+func TestSpectrumAutoDecibelsAdaptsAndManualForces(t *testing.T) {
+	s := NewSpectrumPlot()
+	s.SetSpectrum([]float64{0, 0.5, 1, 0.01}, 100)
+	if !s.SetAutoDecibels(true, 1) {
+		t.Fatal("auto dB rejected")
+	}
+	lo1, hi1 := s.ResolvedDBLimits()
+	if !s.AutoDecibels() || !(hi1 > lo1) || hi1-lo1 > 130 {
+		t.Fatalf("auto dB limits = %g..%g auto=%v", lo1, hi1, s.AutoDecibels())
+	}
+	// A much quieter frame adapts instead of being pinned below a fixed -120 dB.
+	s.SetSpectrum([]float64{0, 0.0001, 0.0002, 0}, 100)
+	lo2, hi2 := s.ResolvedDBLimits()
+	if hi2 >= hi1-20 || !(hi2 > lo2) {
+		t.Fatalf("auto dB did not follow the frame: frame1=%g..%g frame2=%g..%g", lo1, hi1, lo2, hi2)
+	}
+	// Manual bounds remain verbatim and disable auto mode.
+	if !s.SetDecibels(true, -40, 0, 1) || s.AutoDecibels() {
+		t.Fatal("manual dB did not leave auto mode")
+	}
+	if lo, hi := s.ResolvedDBLimits(); lo != -40 || hi != 0 {
+		t.Fatalf("manual dB bounds = %g..%g", lo, hi)
+	}
+	if !s.SetPowerDecibels(true, -10, 10, 1) || s.AutoDecibels() {
+		t.Fatal("explicit power dB setup failed")
+	}
+	if lo, hi := s.ResolvedDBLimits(); lo != -10 || hi != 10 {
+		t.Fatalf("power dB bounds = %g..%g", lo, hi)
+	}
+	if !s.SetAutoPowerDecibels(true, 1) || !s.AutoDecibels() || !s.powerDB {
+		t.Fatal("auto power dB not enabled")
+	}
+}
+
+func TestSpectrumLinearAxisHysteresisOnFallingPeak(t *testing.T) {
+	s := NewSpectrumPlot()
+	s.SetSpectrum([]float64{0, 10, 0}, 100)
+	_, hi1 := s.lineBounds()
+	if math.Abs(hi1-10*1.05) > 1e-9 {
+		t.Fatalf("initial auto hi = %g", hi1)
+	}
+	// A falling peak decays smoothly instead of jumping to the new max.
+	s.SetSpectrum([]float64{0, 5, 0}, 100)
+	_, hi2 := s.lineBounds()
+	if !(hi2 < hi1) || !(hi2 > 5*1.05) {
+		t.Fatalf("falling peak jumped: %g -> %g (target %g)", hi1, hi2, 5*1.05)
+	}
+	s.SetSpectrum([]float64{0, 1, 0}, 100)
+	_, hi3 := s.lineBounds()
+	if !(hi3 < hi2) || !(hi3 >= 1*1.05) {
+		t.Fatalf("second falling peak = %g from %g", hi3, hi2)
+	}
+	// A rising peak is followed immediately.
+	s.SetSpectrum([]float64{0, 8, 0}, 100)
+	_, hi4 := s.lineBounds()
+	if math.Abs(hi4-8*1.05) > 1e-9 {
+		t.Fatalf("rising peak not followed immediately: %g, want %g", hi4, 8*1.05)
+	}
+}

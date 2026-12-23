@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo/ui"
 )
 
 // TestSpectrumEffectiveSpanAntiAliasDecimation feeds 500 Hz raw samples
@@ -153,5 +155,154 @@ func TestSpectrumMeasureUsesDisplayedPeakBinForWarnings(t *testing.T) {
 	m2.spectrumMeasure()
 	if !strings.Contains(s2.Measurement, "频带峰值 1 Hz") || !strings.Contains(s2.Measurement, "更低频不可分辨") {
 		t.Fatalf("low-frequency caveat not judged on the displayed peak bin: %q", s2.Measurement)
+	}
+}
+
+// TestSpectrumHostUSBBatchesDoNotResetWindow simulates 500 Hz telemetry
+// batched every 10 ms (5 lines per USB read) and a real 300 ms stall. Normal
+// batching must keep accumulating on the 2 ms grid; only the stall resets.
+func TestSpectrumHostUSBBatchesDoNotResetWindow(t *testing.T) {
+	m := New(nil, nil)
+	s := &m.spectrum
+	s.Size, s.Rate, s.Overlap, s.Window = "64", "500", "0", "矩形"
+	m.spectrumApply()
+	if s.analyzer == nil || s.inputInterval != 2*time.Millisecond {
+		t.Fatalf("setup: analyzer=%v interval=%v", s.analyzer != nil, s.inputInterval)
+	}
+	base := time.Unix(2000, 0)
+	payload := make([]byte, 0, 128)
+	next := 0
+	feedBatch := func(at time.Time) {
+		payload = payload[:0]
+		for i := 0; i < 5; i++ {
+			payload = append(payload, "x:"...)
+			payload = append(payload, byte('0'+next%10))
+			payload = append(payload, '\n')
+			next++
+		}
+		m.handleRXAt(payload, at)
+	}
+	// 13 batches = 65 samples, enough to complete one 64-point window.
+	for b := 0; b < 13; b++ {
+		feedBatch(base.Add(time.Duration(b) * 10 * time.Millisecond))
+		if s.liveCount == 0 && len(s.history) == 0 {
+			t.Fatalf("batch %d cleared live window: message=%s", b, s.Message)
+		}
+	}
+	if len(s.history) != 1 {
+		t.Fatalf("USB-batched 500 Hz stream produced %d windows, want 1: %s", len(s.history), s.Message)
+	}
+	if len(s.last.Frequencies) != 33 {
+		t.Fatalf("bins = %d, want 33", len(s.last.Frequencies))
+	}
+	// Feed a partial window, then stall 300 ms: the threshold is max(100ms,5*interval).
+	for b := 0; b < 2; b++ {
+		feedBatch(base.Add(time.Duration(13+b) * 10 * time.Millisecond))
+	}
+	if s.liveCount == 0 {
+		t.Fatal("partial window was not accumulating before the stall")
+	}
+	stallAt := base.Add(1300 * time.Millisecond)
+	m.handleRXAt([]byte("x:1\n"), stallAt)
+	if !s.interrupted || s.liveCount != 1 {
+		t.Fatalf("300 ms stall did not reset the window: interrupted=%v liveCount=%d message=%q", s.interrupted, s.liveCount, s.Message)
+	}
+}
+
+func TestSpectrumTabSwitchAutoStartsOnLiveTelemetry(t *testing.T) {
+	m := New(nil, nil)
+	for i := 0; i < 4; i++ {
+		m.receiveTelemetryPacket(TelemetryPacket{Names: []string{"x"}, Values: []float64{float64(i)}}, time.Unix(300, 0).Add(time.Duration(i)*20*time.Millisecond))
+	}
+	if m.spectrum.analyzer != nil || !m.liveTelemetry {
+		t.Fatalf("setup: analyzer=%v live=%v", m.spectrum.analyzer != nil, m.liveTelemetry)
+	}
+	m.Tab = 2
+	tt := ui.NewTester(func(c *ui.Context) { m.View(c) }, 1120, 760)
+	tt.Frame()
+	if m.spectrum.analyzer == nil {
+		t.Fatalf("switching to spectrum did not auto-start: %s", m.spectrum.Message)
+	}
+}
+
+func TestSpectrumPendingRateAlignKeepsSpanOnLock(t *testing.T) {
+	m := New(nil, nil)
+	s := &m.spectrum
+	s.Size, s.Rate, s.Span, s.Overlap = "64", "", "5", "0"
+	m.spectrumStart()
+	if s.analyzer == nil || s.analyzer.SampleRate() != 10 || s.decimateFactor != 10 || s.inputInterval != 10*time.Millisecond {
+		t.Fatalf("fallback start: analyzer=%v factor=%d input=%v", s.analyzer != nil, s.decimateFactor, s.inputInterval)
+	}
+	if !s.pendingRateAlign {
+		t.Fatal("fallback start did not mark rate alignment pending")
+	}
+	for i := 0; i < cadenceLockFrames; i++ {
+		m.arrival.observe(20 * time.Millisecond)
+	}
+	m.lockCadence()
+	if s.analyzer.SampleRate() != 10 || s.decimateFactor != 5 || s.inputInterval != 20*time.Millisecond {
+		t.Fatalf("lock did not realign to 50 Hz with Span 5: rate=%v factor=%d input=%v", s.analyzer.SampleRate(), s.decimateFactor, s.inputInterval)
+	}
+	if s.activeSpan != 5 || s.Span != "5" {
+		t.Fatalf("Span not preserved across lock: active=%v field=%q", s.activeSpan, s.Span)
+	}
+	if s.pendingRateAlign {
+		t.Fatal("pending alignment not cleared after lock")
+	}
+}
+
+func TestSpectrumFFTSelectAutoAppliesFromToolbar(t *testing.T) {
+	m := New(nil, nil)
+	s := &m.spectrum
+	s.Size, s.Rate = "256", "500"
+	m.spectrumApply()
+	m.Tab = 2
+	tt := ui.NewTester(func(c *ui.Context) { m.View(c) }, 1120, 760)
+	tt.Frame()
+	if err := tt.Click("频谱点数"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("512"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if s.Size != "512" || s.analyzer == nil || s.analyzer.Size() != 512 {
+		t.Fatalf("FFT dropdown did not auto-apply: Size=%q size=%d analyzer=%v", s.Size, s.size, s.analyzer != nil)
+	}
+}
+
+func TestSpectrumDBDefaultsToAutomaticAndManualStaysForced(t *testing.T) {
+	m := New(nil, nil)
+	s := &m.spectrum
+	if s.DBMin != "" || s.DBMax != "" {
+		t.Fatalf("default dB bounds = %q/%q, want automatic (empty)", s.DBMin, s.DBMax)
+	}
+	s.Size, s.Rate, s.Scale = "64", "64", "dB"
+	m.spectrumApply()
+	for i := 0; i < 64; i++ {
+		v := math.Sin(2*math.Pi*4*float64(i)/64) + 0.01*math.Sin(2*math.Pi*8*float64(i)/64)
+		m.receiveTelemetryPacket(TelemetryPacket{Names: []string{"x"}, Values: []float64{v}}, time.Now())
+	}
+	m.spectrumDisplay()
+	if s.DisplayError != "" || !s.plot.AutoDecibels() {
+		t.Fatalf("default dB did not use auto range: err=%q auto=%v", s.DisplayError, s.plot.AutoDecibels())
+	}
+	lo, hi := s.plot.ResolvedDBLimits()
+	if !(hi > lo) {
+		t.Fatalf("auto dB bounds invalid: %g..%g", lo, hi)
+	}
+	s.DBMin, s.DBMax = "-40", "0"
+	m.spectrumDisplay()
+	if s.DisplayError != "" || s.plot.AutoDecibels() {
+		t.Fatalf("manual dB bounds rejected: err=%q auto=%v", s.DisplayError, s.plot.AutoDecibels())
+	}
+	if lo, hi := s.plot.ResolvedDBLimits(); lo != -40 || hi != 0 {
+		t.Fatalf("manual dB bounds not forced: %g..%g", lo, hi)
+	}
+	s.DBMin, s.DBMax = "-40", ""
+	m.spectrumDisplay()
+	if !strings.Contains(s.DisplayError, "dB") {
+		t.Fatalf("one-sided dB bounds must be rejected: %q", s.DisplayError)
 	}
 }

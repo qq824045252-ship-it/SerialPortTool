@@ -127,10 +127,15 @@ type spectrumState struct {
 	lastPadded            int
 	peakUnreliable        bool
 	interrupted           bool
+	// pendingRateAlign records an analyzer started before a stable measured
+	// cadence was available. lockCadence must align it once the arrival rate
+	// locks, even if the fallback happened to differ by more than worthLocking's
+	// margin only later.
+	pendingRateAlign bool
 }
 
 func (m *Model) spectrumInit() {
-	m.spectrum = spectrumState{Channel: "1", Size: "256", Overlap: "50", Span: "", Start: "0", End: "255", Mode: "频谱", SelectionMode: "分窗时频", Window: "Hann", Quantity: "峰值", Scale: "线性", FrequencyScale: "线性", RemoveDC: true, Average: "1", Smooth: "30", DBReference: "1", DBMin: "-120", DBMax: "20", FreqLow: "0", FreqHigh: "0", AmpMin: "", AmpMax: "", BandLow: "0", BandHigh: "0", Fundamental: "", Harmonics: "2", HalfWidth: "1", Message: "", plot: uikit.NewSpectrumPlot()}
+	m.spectrum = spectrumState{Channel: "1", Size: "256", Overlap: "50", Span: "", Start: "0", End: "255", Mode: "频谱", SelectionMode: "分窗时频", Window: "Hann", Quantity: "峰值", Scale: "线性", FrequencyScale: "线性", RemoveDC: true, Average: "1", Smooth: "30", DBReference: "1", DBMin: "", DBMax: "", FreqLow: "0", FreqHigh: "0", AmpMin: "", AmpMax: "", BandLow: "0", BandHigh: "0", Fundamental: "", Harmonics: "2", HalfWidth: "1", Message: "", plot: uikit.NewSpectrumPlot()}
 	// A wheel zoom or drag on the plot is an axis edit: mirroring it into the
 	// 显示 form keeps the typed range, the toolbar and the drawn axis the same
 	// window instead of two competing ones.
@@ -400,14 +405,19 @@ func (s *spectrumState) spectrumDropHistory() {
 // failing with an empty rate field.
 func (m *Model) spectrumStart() {
 	s := &m.spectrum
+	align := false
 	if !m.virtualDeviceLive() && strings.TrimSpace(s.Rate) == "" {
 		rate := m.arrival.rate()
 		if rate <= 0 {
 			rate = 100
+			align = true
+		} else if !m.arrival.steady() {
+			align = true
 		}
 		s.Rate = strconv.FormatFloat(rate, 'g', 6, 64)
 	}
 	m.spectrumApply()
+	s.pendingRateAlign = align
 }
 
 // spectrumChannelOptions lists the channels parsed from the current stream for
@@ -641,6 +651,7 @@ func (m *Model) spectrumApply() {
 		return
 	}
 	s.ConfigError = ""
+	s.pendingRateAlign = false
 	s.plot.ClearReference()
 	s.Rate = rateText
 	s.virtualRate = virtual
@@ -815,19 +826,29 @@ func (m *Model) spectrumDisplay() {
 	}
 
 	if s.Scale == "dB" {
-		ref, refErr := strconv.ParseFloat(s.DBReference, 64)
-		dbMin, minErr := strconv.ParseFloat(s.DBMin, 64)
-		dbMax, maxErr := strconv.ParseFloat(s.DBMax, 64)
-		ok := refErr == nil && minErr == nil && maxErr == nil
-		if s.activeQuantity == "PSD" {
-			ok = ok && s.plot.SetPowerDecibels(true, dbMin, dbMax, ref)
+		ref, refErr := strconv.ParseFloat(strings.TrimSpace(s.DBReference), 64)
+		minText, maxText := strings.TrimSpace(s.DBMin), strings.TrimSpace(s.DBMax)
+		ok := refErr == nil
+		if minText == "" && maxText == "" && ok {
+			if s.activeQuantity == "PSD" {
+				ok = s.plot.SetAutoPowerDecibels(true, ref)
+			} else {
+				ok = s.plot.SetAutoDecibels(true, ref)
+			}
 		} else {
-			ok = ok && s.plot.SetDecibels(true, dbMin, dbMax, ref)
+			dbMin, minErr := strconv.ParseFloat(minText, 64)
+			dbMax, maxErr := strconv.ParseFloat(maxText, 64)
+			ok = ok && minErr == nil && maxErr == nil
+			if s.activeQuantity == "PSD" {
+				ok = ok && s.plot.SetPowerDecibels(true, dbMin, dbMax, ref)
+			} else {
+				ok = ok && s.plot.SetDecibels(true, dbMin, dbMax, ref)
+			}
 		}
 		if ok {
 			s.activeScale, s.activeReference = s.Scale, ref
 		} else if note == "" {
-			note = "dB 设置无效：参考值须为正数，下限须小于上限"
+			note = "dB 设置无效：参考值须为正数，上下限留空为自动或下限须小于上限"
 		}
 	} else {
 		if s.activeQuantity == "PSD" {
@@ -948,10 +969,14 @@ func (m *Model) spectrumReceiveHost(values []float64, received time.Time) {
 	s := &m.spectrum
 	if !s.liveArrival.IsZero() && !received.IsZero() {
 		gap := received.Sub(s.liveArrival)
-		if gap < 0 || gap > 3*s.inputInterval/2 {
+		limit := 5 * s.inputInterval
+		if limit < 100*time.Millisecond {
+			limit = 100 * time.Millisecond
+		}
+		if gap < 0 || gap > limit {
 			if s.liveCount > 0 {
 				s.interrupted = true
-				s.Message = fmt.Sprintf("到达间隔 %.6g ms ≠ 假定 %.6g ms，已重新采集本窗；历史在下一个完整窗时清除", float64(gap)/float64(time.Millisecond), float64(s.inputInterval)/float64(time.Millisecond))
+				s.Message = fmt.Sprintf("采样停流 %.6g ms，已重新采集本窗；历史在下一个完整窗时清除", float64(gap)/float64(time.Millisecond))
 			}
 			s.liveStart, s.liveCount = 0, 0
 			s.liveNext = received
@@ -1305,6 +1330,7 @@ func (m *Model) spectrumSyncPlotOverlays() {
 				Amplitudes: ov.display,
 				MaxHz:      ov.last.Frequencies[len(ov.last.Frequencies)-1],
 				Color:      uikit.SeriesColor(ov.channel),
+				Label:      m.spectrumChannelLabel(ov.channel),
 			})
 		}
 	}
@@ -1760,6 +1786,7 @@ func (m *Model) spectrumUpdatePlot(result Spectrum, live bool) {
 	}
 	display = smoothBins(s.smoothWeight, display, &s.smoothed)
 	s.display = append(s.display[:0], display...)
+	s.plot.SetPrimaryLabel(m.spectrumChannelLabel(s.channel))
 	s.plot.SetSpectrum(s.display, result.Frequencies[len(result.Frequencies)-1])
 	if live {
 		m.spectrumSyncPlotOverlays()

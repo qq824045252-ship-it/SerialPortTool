@@ -248,8 +248,17 @@ func (m *Model) lockCadence() {
 	measured := m.arrival.median()
 	// Device timestamps define their own clock, and a virtual device's configured
 	// rate is authoritative: a host arrival estimate must not relabel either grid.
-	if s := &m.spectrum; s.analyzer != nil && s.source != spectrumSourceDevice && !s.virtualRate && m.arrival.worthLocking(s.inputInterval) {
-		m.spectrumLockRate(measured)
+	if s := &m.spectrum; s.analyzer != nil && s.source != spectrumSourceDevice && !s.virtualRate {
+		if m.arrival.worthLocking(s.inputInterval) {
+			m.spectrumLockRate(measured)
+			s.pendingRateAlign = false
+		} else if s.pendingRateAlign && m.arrival.locked() {
+			// The analyzer was started on a fallback rate before the arrival
+			// cadence settled. Once it is locked, align to the measured rate
+			// even when the disagreement is small; keep the configured Span.
+			m.spectrumLockRate(measured)
+			s.pendingRateAlign = false
+		}
 	}
 }
 
