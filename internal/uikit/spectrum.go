@@ -631,7 +631,10 @@ func spectrumFrequencyLabel(hz float64) string {
 // spectrumLogTicks keeps a logarithmic axis readable: 1-2-5 steps within a few
 // decades, decade steps when the span would otherwise print too many labels.
 func spectrumLogTicks(lo, hi float64) []chart.Tick {
-	first := int(math.Ceil(math.Log10(lo)))
+	// Start one decade below the lower bound: a window beginning at 1.95 Hz
+	// still needs the 2 and 5 marks of decade 0, otherwise only 10 and 20
+	// survive and the axis looks half-labelled.
+	first := int(math.Floor(math.Log10(lo)))
 	last := int(math.Floor(math.Log10(hi)))
 	build := func(multipliers []float64, exponentStep int) []float64 {
 		var values []float64
@@ -887,6 +890,9 @@ func (s *SpectrumPlot) drawHeatPanel(p *ui.Painter, r ui.Rect, th *ui.Theme, pea
 func (s *SpectrumPlot) drawSpectrum(p *ui.Painter, r ui.Rect, th *ui.Theme, left, bottom []chart.Tick, lineMin, lineMax, peak float64) {
 	heat := s.mode == SpectrumHeatmap
 	p.Fill(r, th.Background, 0)
+	// The frame is painted before the traces in line mode: a curve sitting
+	// near zero must draw over the baseline, not be erased by it.
+	axisColor := th.Border.Mix(th.Text, 0.35)
 	if heat {
 		s.drawHeat(p, r, peak)
 	} else {
@@ -898,6 +904,10 @@ func (s *SpectrumPlot) drawSpectrum(p *ui.Painter, r ui.Rect, th *ui.Theme, left
 			x := chart.X(r, tick.At)
 			p.Line(x, r.Y, x, r.Y+r.H, 1, th.Border)
 		}
+		p.Line(r.X, r.Y, r.X, r.Y+r.H, 1.5, axisColor)
+		p.Line(r.X, r.Y+r.H, r.X+r.W, r.Y+r.H, 1.5, axisColor)
+		p.Line(r.X, r.Y, r.X+r.W, r.Y, 1, th.Border)
+		p.Line(r.X+r.W, r.Y, r.X+r.W, r.Y+r.H, 1, th.Border)
 		s.drawLine(p, r, lineMin, lineMax, s.referenceBins, s.referenceMaxHz, ui.RGB(230, 140, 35))
 		for _, curve := range s.overlays {
 			s.drawLine(p, r, lineMin, lineMax, curve.Amplitudes, curve.MaxHz, curve.Color)
@@ -916,13 +926,14 @@ func (s *SpectrumPlot) drawSpectrum(p *ui.Painter, r ui.Rect, th *ui.Theme, left
 			}
 		}
 	}
-	// The frame names the plotted region: an axis line a step brighter than the
-	// grid, and hairlines on the two sides no axis sits on.
-	axisColor := th.Border.Mix(th.Text, 0.35)
-	p.Line(r.X, r.Y, r.X, r.Y+r.H, 1.5, axisColor)
-	p.Line(r.X, r.Y+r.H, r.X+r.W, r.Y+r.H, 1.5, axisColor)
-	p.Line(r.X, r.Y, r.X+r.W, r.Y, 1, th.Border)
-	p.Line(r.X+r.W, r.Y, r.X+r.W, r.Y+r.H, 1, th.Border)
+	if heat {
+		// The frame names the plotted region: an axis line a step brighter
+		// than the grid, and hairlines on the two sides no axis sits on.
+		p.Line(r.X, r.Y, r.X, r.Y+r.H, 1.5, axisColor)
+		p.Line(r.X, r.Y+r.H, r.X+r.W, r.Y+r.H, 1.5, axisColor)
+		p.Line(r.X, r.Y, r.X+r.W, r.Y, 1, th.Border)
+		p.Line(r.X+r.W, r.Y, r.X+r.W, r.Y+r.H, 1, th.Border)
+	}
 }
 
 // spectrumInput handles the pointer over the plot. The wheel zooms the

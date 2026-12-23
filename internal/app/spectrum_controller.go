@@ -561,7 +561,45 @@ func (m *Model) spectrumDisplay() {
 			note = fmt.Sprintf("频率下限须小于奈奎斯特 %.5g Hz，已按自动下限绘制", nyquist)
 		}
 	}
-	if !s.plot.SetFrequencyRange(lo, hi, s.FrequencyScale == "对数") && note == "" {
+	logScale := s.FrequencyScale == "对数"
+	rangeLo, rangeHi := lo, hi
+	if logScale {
+		// DC has no place on a logarithmic axis. A typed lower bound of 0
+		// means "start at the first positive bin", not "reject the whole
+		// range": otherwise picking 对数 while a 0–30 Hz window is set leaves
+		// the plot on the old linear axis and only shows a warning.
+		if rangeLo == 0 && rangeHi > 0 {
+			if s.analyzer != nil {
+				first := s.analyzer.SampleRate() / float64(s.analyzer.Size())
+				if first < rangeHi && first < s.analyzer.SampleRate()/2 {
+					rangeLo = first
+				} else {
+					rangeLo, rangeHi = 0, 0
+					if note == "" {
+						note = fmt.Sprintf("对数刻度须有正频段，已按自动范围绘制（上限 %.5g Hz 过小）", hi)
+					}
+				}
+			} else {
+				// No bins yet: remember logarithmic mode while the empty plot
+				// waits for data; the real first bin is used next frame.
+				rangeLo = 1e-12
+			}
+		}
+		if rangeHi == 0 && rangeLo > 0 {
+			if s.analyzer != nil {
+				if nyquist := s.analyzer.SampleRate() / 2; nyquist > rangeLo {
+					rangeHi = nyquist
+				}
+			}
+			if rangeHi <= rangeLo {
+				if s.analyzer != nil && note == "" {
+					note = "对数刻度上限须大于下限，已按自动范围绘制"
+				}
+				rangeLo, rangeHi = 0, 0
+			}
+		}
+	}
+	if !s.plot.SetFrequencyRange(rangeLo, rangeHi, logScale) && note == "" {
 		note = "频率范围无效：上限须大于下限，对数刻度不含 DC"
 	}
 

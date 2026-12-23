@@ -1,8 +1,10 @@
 package app
 
 import (
+	"math"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -107,6 +109,94 @@ func TestSpectrumChannelMultiSelectPromotesPrimary(t *testing.T) {
 	m.setSpectrumChannelSelected(1, false)
 	if s.channel != 1 {
 		t.Fatalf("last selected channel was cleared: channel=%d", s.channel)
+	}
+}
+
+func TestSpectrumLogScaleWithZeroLowerBoundUsesFirstPositiveBin(t *testing.T) {
+	m := New(nil, nil)
+	s := &m.spectrum
+	s.Size, s.Rate = "8", "64"
+	s.FrequencyScale, s.FreqLow, s.FreqHigh = "对数", "0", "20"
+	m.spectrumApply()
+	if s.analyzer == nil {
+		t.Fatal(s.Message)
+	}
+	s.plot.SetSpectrum([]float64{0, 0, 1, 0, 0}, 32)
+	m.spectrumDisplay()
+	if s.DisplayError != "" {
+		t.Fatalf("log scale with lower 0 rejected: %s", s.DisplayError)
+	}
+	if !s.plot.FrequencyLog() {
+		t.Fatal("log scale was not applied to the plot")
+	}
+	lo, hi := s.plot.VisibleFrequencyBounds()
+	if math.Abs(lo-8) > 1e-9 || math.Abs(hi-20) > 1e-9 {
+		t.Fatalf("log bounds = %g..%g, want first bin 8..20", lo, hi)
+	}
+	// 0–0 remains the automatic full-band log axis.
+	s.FreqLow, s.FreqHigh = "0", "0"
+	m.spectrumDisplay()
+	if lo, hi := s.plot.VisibleFrequencyBounds(); math.Abs(lo-8) > 1e-9 || math.Abs(hi-32) > 1e-9 {
+		t.Fatalf("auto log bounds = %g..%g, want 8..32", lo, hi)
+	}
+}
+
+func TestSpectrumWindowsAllApply(t *testing.T) {
+	m := New(nil, nil)
+	s := &m.spectrum
+	s.Size, s.Rate, s.RemoveDC = "8", "64", true
+	base := time.Unix(100, 0)
+	for _, window := range []string{"矩形", "Hann", "Blackman-Harris", "Flat-top"} {
+		s.Window = window
+		m.spectrumApply()
+		if s.analyzer == nil || s.activeWindow != window {
+			t.Fatalf("window %q did not apply: analyzer=%v active=%q msg=%q", window, s.analyzer != nil, s.activeWindow, s.Message)
+		}
+		for i := 0; i < 8; i++ {
+			at := base.Add(time.Duration(i) * time.Second / 64)
+			m.receiveTelemetryPacket(TelemetryPacket{
+				Names:  []string{"x"},
+				Values: []float64{math.Sin(2 * math.Pi * 2 * float64(i) / 8)},
+			}, at)
+		}
+		if len(s.last.Amplitudes) < 3 {
+			t.Fatalf("window %q produced no spectrum: %s", window, s.Message)
+		}
+		if peak := s.last.Amplitudes[2]; math.Abs(peak-1) > 0.05 {
+			t.Fatalf("window %q on-bin amplitude = %g, want ~1", window, peak)
+		}
+	}
+}
+
+func TestSpectrumWindowDropdownAppliesSelection(t *testing.T) {
+	m := New(nil, nil)
+	s := &m.spectrum
+	s.Size, s.Rate = "8", "64"
+	m.spectrumApply()
+	m.Tab = 2
+	s.Advanced = true
+	tt := ui.NewTester(m.View, 1120, 760)
+	tt.Frame()
+	if err := tt.Click("频谱窗函数"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("Flat-top") {
+		t.Fatalf("window options missing from dropdown: %v", tt.Texts())
+	}
+	if err := tt.Click("Flat-top"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if s.Window != "Flat-top" {
+		t.Fatalf("window dropdown selected %q", s.Window)
+	}
+	if err := tt.Click("应用频谱设置"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if s.activeWindow != "Flat-top" || s.analyzer == nil {
+		t.Fatalf("window apply failed: active=%q analyzer=%v msg=%q", s.activeWindow, s.analyzer != nil, s.Message)
 	}
 }
 

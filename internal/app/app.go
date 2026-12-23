@@ -102,6 +102,12 @@ type Model struct {
 	stateApplyMu sync.Mutex
 	rxMu         sync.Mutex
 	rxPending    int
+	rxQueue      []rxChunk
+	rxTimer      *time.Timer
+	rxScheduled  bool
+	// rxViewTab is the last tab the UI built, stored atomically so the reader
+	// goroutine can pick a redraw cadence without touching UI-owned state.
+	rxViewTab atomic.Int32
 
 	// Connection & Modem state
 	State           serial.State
@@ -396,26 +402,7 @@ func New(backend serial.Backend, updater func(func())) *Model {
 		if raw := m.rawRecording.Load(); raw != nil {
 			raw.enqueue(data, received, gap, last)
 		}
-		m.rxMu.Lock()
-		m.rxPending++
-		m.rxMu.Unlock()
-		m.Updater(func() {
-			defer func() { m.rxMu.Lock(); m.rxPending--; m.rxMu.Unlock() }()
-			if generation != session.Generation() {
-				return
-			}
-			if gap {
-				m.endTerminalLine()
-				m.Decoder.Reset()
-				m.Decoder.SetSkipUntilNewline(last != '\n')
-				if !m.recording.replayDisplay {
-					m.ResetTelemetryContinuity()
-					m.arrival.reset()
-					m.rxLast = time.Time{}
-				}
-			}
-			m.handleRXAt(data, received)
-		})
+		m.enqueueRX(rxChunk{data: data, received: received, gap: gap, last: last, generation: generation})
 	})
 
 	m.RefreshPorts()

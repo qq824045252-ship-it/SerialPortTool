@@ -44,6 +44,13 @@ func TestChartFixedXAxisClipsAndLabels(t *testing.T) {
 	}
 }
 
+func TestSpectrumLogTicksCoverSmallRange(t *testing.T) {
+	ticks := spectrumLogTicks(1.953125, 30)
+	if len(ticks) < 4 {
+		t.Fatalf("log ticks for 1.95..30 Hz = %v, want 2/5/10/20", ticks)
+	}
+}
+
 func TestSpectrumLinearValueRange(t *testing.T) {
 	s := NewSpectrumPlot()
 	s.SetSpectrum([]float64{0, 1, 0, 2, 0}, 32)
