@@ -27,9 +27,9 @@ func TestSpectrumUnresolvedLowFrequency(t *testing.T) {
 			}
 			m.spectrumAnalyze(frames, false)
 			if tc.unresolved {
-				// Unresolved energy stays a measurement caveat; the status line keeps
-				// quiet unless something needs action.
-				if !strings.Contains(s.Measurement, "无可靠谱峰") || strings.Contains(s.Measurement, "三点插值") {
+				// A strong first-bin peak is still measured; the unresolved low
+				// frequency is a caveat on the reading, not a refusal to report it.
+				if !strings.Contains(s.Measurement, "频带峰值") || strings.Contains(s.Measurement, "三点插值") {
 					t.Fatalf("misleading result: %s", s.Measurement)
 				}
 				if !strings.Contains(s.Measurement, "不可分辨") || !strings.Contains(s.Measurement, "选区") {

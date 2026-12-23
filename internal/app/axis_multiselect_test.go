@@ -52,6 +52,21 @@ func TestChartSettingsExposeBothAxisRanges(t *testing.T) {
 	}
 }
 
+func TestChartWindowHasNoFixedLimit(t *testing.T) {
+	m, _ := newTestModel(t)
+	m.ChartWindow = "123456"
+	if err := m.applyChartDisplay(); err != nil {
+		t.Fatalf("large chart window rejected: %v", err)
+	}
+	if m.Chart.Window() != 123456 {
+		t.Fatalf("chart window = %d, want 123456", m.Chart.Window())
+	}
+	m.ChartWindow = "0"
+	if err := m.applyChartDisplay(); err == nil {
+		t.Fatal("zero chart window accepted")
+	}
+}
+
 func TestSpectrumChannelMultiSelectDropdown(t *testing.T) {
 	m := New(nil, nil)
 	m.HandleRX([]byte("sig:0, ref:0\n"))

@@ -2,7 +2,6 @@ package app
 
 import (
 	"errors"
-	"fmt"
 	"math"
 	"strconv"
 	"strings"
@@ -111,12 +110,10 @@ func (m *Model) resetChartChannelNames() {
 	}
 }
 
-const maxChartWindow = 100_000
-
 func chartWindowSize(value string) (int, error) {
-	n, err := strconv.Atoi(value)
-	if err != nil || n < 1 || n > maxChartWindow {
-		return 0, fmt.Errorf("数据点数量必须是 1–%d 之间的整数", maxChartWindow)
+	n, err := strconv.Atoi(strings.TrimSpace(value))
+	if err != nil || n < 1 {
+		return 0, errors.New("数据点数量必须是大于 0 的整数")
 	}
 	return n, nil
 }

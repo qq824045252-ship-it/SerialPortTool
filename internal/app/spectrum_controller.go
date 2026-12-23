@@ -1021,14 +1021,17 @@ func (m *Model) spectrumAnalyzeSamples(values []float64, times []time.Time, anal
 			peakIndex = i
 		}
 	}
-	// A peak that is negligible against the input, or the first resolvable bin
-	// after DC removal, is not a reading worth quoting as a peak. The flag is
-	// recomputed here because only this frame has the raw sample scale.
+	// A peak that is negligible against the input is not a reading worth
+	// quoting as a peak. The first bin after DC removal is still a real bin:
+	// it gets a low-frequency caveat in the measurement line, not a refusal,
+	// because a strong low-frequency peak is exactly what a user may need to
+	// measure. The flag is recomputed here because only this frame has the raw
+	// sample scale.
 	maxSample := 0.0
 	for _, value := range values[:len(times)] {
 		maxSample = math.Max(maxSample, math.Abs(value))
 	}
-	s.peakUnreliable = result.Amplitudes[peakIndex] <= maxSample*1e-9 || (s.activeRemoveDC && peakIndex == 1 && result.Amplitudes[peakIndex] > 0)
+	s.peakUnreliable = result.Amplitudes[peakIndex] <= maxSample*1e-9
 	// The caveat depends on the peak and on the time base that produced this
 	// window, so it is recomputed for every frame instead of carried over.
 	s.alias = m.spectrumAliasingWarning(result, peakIndex, analyzer)
@@ -1369,7 +1372,8 @@ func (m *Model) spectrumMeasure() {
 		s.Measurement = "峰值：" + err.Error()
 		return
 	}
-	unreliablePeak := peak.Amplitude == 0 || s.peakUnreliable || (s.activeRemoveDC && peak.Bin == 1)
+	unreliablePeak := peak.Amplitude == 0 || s.peakUnreliable
+	lowFrequencyCaveat := s.activeRemoveDC && peak.Bin == 1
 	values, quantity, unit := s.measurementSeries(r)
 	analyzer := s.lastAnalyzer
 	if analyzer == nil {
@@ -1386,10 +1390,13 @@ func (m *Model) spectrumMeasure() {
 		if warning, err := analyzer.AmplitudeEdgeWarning(peak.Bin); err == nil && warning {
 			s.Measurement += "（贴近 DC/奈奎斯特，幅度可能有偏差）"
 		}
+		if lowFrequencyCaveat {
+			s.Measurement += "（贴近 DC，更低频不可分辨；降低采样率或改用选区）"
+		}
 	}
 	s.Measurement += fmt.Sprintf("；均方 %.5g 输入单位²", power)
 	// Three-point interpolation is defined on amplitude-like bins only.
-	if s.Interpolate && !unreliablePeak && (quantity == "峰值" || quantity == "RMS") {
+	if s.Interpolate && !unreliablePeak && !lowFrequencyCaveat && (quantity == "峰值" || quantity == "RMS") {
 		_, frequency, err := r.InterpolatedPeak(low, high)
 		if err != nil {
 			s.Measurement += "；插值不可用：" + err.Error()

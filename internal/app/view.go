@@ -638,7 +638,7 @@ func (m *Model) renderChartSettings(c *ui.Context) {
 		})
 		settingsSection(c, "显示", "应用后生效", func() {
 			ui.Row(c).Gap(8).Children(func() {
-				settingsSelect(c, "数据点数量", "数据点数量", &m.ChartWindow, optionsWithCurrent(ChartWindowOptions, m.ChartWindow), 126)
+				settingsField(c, "数据点数量", "数据点数量", &m.ChartWindow, 126)
 				settingsSelect(c, "线条粗细", "线条粗细", &m.ChartLineWidth, []string{"1px", "2px", "3px", "4px", "5px"}, 126)
 			})
 			ui.Row(c).Gap(8).Children(func() {
