@@ -51,6 +51,8 @@ func spectrumCaptureFrameCount(length, size, overlap int) (int, error) {
 	return spectrum.CaptureFrameCount(length, size, overlap)
 }
 
+func spectrumNextFrameSize(size int) int { return spectrum.NextFrameSize(size) }
+
 func spectrumFloat(v float64) string     { return spectrum.FormatFloat(v) }
 func finiteSpectrumValue(v float64) bool { return spectrum.FiniteValue(v) }
 

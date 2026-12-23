@@ -352,7 +352,7 @@ func TestSpectrumVirtualRatePendingInvalidFormDoesNotStopAnalyzer(t *testing.T) 
 		fix        func(*spectrumState)
 		message    string
 	}{
-		{"size", func(s *spectrumState) { s.Size = "7" }, func(s *spectrumState) { s.Size = "8" }, "点数"},
+		{"size", func(s *spectrumState) { s.Size = "3" }, func(s *spectrumState) { s.Size = "8" }, "点数"},
 		{"overlap", func(s *spectrumState) { s.Overlap = "100" }, func(s *spectrumState) { s.Overlap = "50" }, "重叠率"},
 		{"nyquist", func(s *spectrumState) { s.FreqHigh = "100" }, func(s *spectrumState) { s.FreqHigh = "0" }, "奈奎斯特"},
 	} {
@@ -469,7 +469,7 @@ func TestSpectrumInvalidApplyPreservesCapture(t *testing.T) {
 		set  func(*spectrumState)
 	}{
 		{"rate", func(s *spectrumState) { s.Rate = "bad" }},
-		{"size", func(s *spectrumState) { s.Size = "7" }},
+		{"size", func(s *spectrumState) { s.Size = "3" }},
 	} {
 		t.Run(invalid.name, func(t *testing.T) {
 			m := New(nil, nil)
@@ -694,5 +694,72 @@ func TestSpectrumConstantDCWithoutRemoval(t *testing.T) {
 	}
 	if !strings.Contains(s.Measurement, "频带峰值 0 Hz · 2 输入单位") {
 		t.Fatalf("DC peak missing: %s", s.Message)
+	}
+}
+
+func TestSpectrumSelectionMessageSurvivesLiveFrames(t *testing.T) {
+	m := New(nil, nil)
+	s := &m.spectrum
+	s.Size, s.Rate = "8", "64"
+	m.spectrumApply()
+	for i := 0; i < 8; i++ {
+		m.receiveTelemetryPacket(TelemetryPacket{Names: []string{"x"}, Values: []float64{float64(i)}}, time.Now())
+	}
+	s.Start, s.End = "0", "5"
+	m.spectrumSelection()
+	if !strings.Contains(s.SelectionMessage, "请先暂停") {
+		t.Fatalf("selection rejection missing: %q", s.SelectionMessage)
+	}
+	// One more full live window clears Message but must keep the rejection on
+	// the notice line.
+	for i := 0; i < 8; i++ {
+		m.receiveTelemetryPacket(TelemetryPacket{Names: []string{"x"}, Values: []float64{float64(i)}}, time.Now())
+	}
+	if s.Message == "请先暂停频谱采样再分析选区" {
+		t.Fatal("test setup did not clear the transient status")
+	}
+	notice, warning := m.spectrumNoticeText()
+	if !warning || !strings.Contains(notice, "请先暂停") {
+		t.Fatalf("selection rejection erased by live frame: notice=%q warning=%v", notice, warning)
+	}
+	// Pausing and selecting only 6 samples must explain the frame requirement
+	// and keep it visible across the next frame.
+	m.SpectrumTogglePause()
+	s.Start, s.End = "0", "5"
+	m.spectrumSelection()
+	if !strings.Contains(s.SelectionMessage, "至少包含 8 个连续样本") || !strings.Contains(s.SelectionMessage, "当前只选了 6 个") {
+		t.Fatalf("short selection not explained: %q", s.SelectionMessage)
+	}
+	if notice, warning := m.spectrumNoticeText(); !warning || !strings.Contains(notice, s.SelectionMessage) {
+		t.Fatalf("selection rejection not shown: %q", notice)
+	}
+}
+
+func TestSpectrumSelectionPreviewAndSelectAll(t *testing.T) {
+	m := New(nil, nil)
+	s := &m.spectrum
+	s.Size, s.Rate = "8", "64"
+	m.spectrumApply()
+	for i := 0; i < 12; i++ {
+		m.receiveTelemetryPacket(TelemetryPacket{Names: []string{"x"}, Values: []float64{float64(i)}}, time.Now())
+	}
+	s.Start, s.End = "0", "5"
+	if got := m.spectrumSelectionPreview(); !strings.Contains(got, "已选 6 个样本") || !strings.Contains(got, "至少需一窗 8") {
+		t.Fatalf("preview of a 6-sample window: %q", got)
+	}
+	s.SelectionMode = "选区整体频谱"
+	if got := m.spectrumSelectionPreview(); !strings.Contains(got, "8 点 FFT") || !strings.Contains(got, "Δf = 8 Hz") {
+		t.Fatalf("whole-selection preview: %q", got)
+	}
+	m.spectrumSelectAll()
+	if s.Start != "0" || s.End != "11" {
+		t.Fatalf("select all = %q–%q, want 0–11", s.Start, s.End)
+	}
+	if got := m.spectrumSelectionPreview(); !strings.Contains(got, "已选 12 个样本 → 16 点 FFT") || !strings.Contains(got, "Δf = 4 Hz") {
+		t.Fatalf("whole-selection preview after select all: %q", got)
+	}
+	s.SelectionMode = "分窗时频"
+	if got := m.spectrumSelectionPreview(); !strings.Contains(got, "2 窗 × 8 点 FFT") {
+		t.Fatalf("windowed preview: %q", got)
 	}
 }

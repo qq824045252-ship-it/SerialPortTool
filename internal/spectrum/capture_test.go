@@ -17,9 +17,28 @@ func TestSpectrumCaptureWorkLimits(t *testing.T) {
 	if frames, err = AnalyzeSpectrumCapture(samples, options); err == nil || frames != nil || !strings.Contains(err.Error(), "128 windows") {
 		t.Fatalf("over limit: %v, %v", frames, err)
 	}
-	options.FrameSize, options.End = 4096, 4096
-	if frames, err = AnalyzeSpectrumCapture(make([]float64, 4096), options); err == nil || frames != nil {
+	options.FrameSize, options.End, options.Overlap = 4096, 4096, 0
+	if frames, err = AnalyzeSpectrumCapture(make([]float64, 4096), options); err != nil || len(frames) != 1 {
+		t.Fatalf("4096-point capture rejected: %v, %d", err, len(frames))
+	}
+	options.FrameSize, options.End = MaxCaptureFrameSize+1, MaxCaptureFrameSize+1
+	if frames, err = AnalyzeSpectrumCapture(make([]float64, options.End), options); err == nil || frames != nil {
 		t.Fatalf("oversized FFT accepted: %v", err)
+	}
+}
+
+func TestSpectrumCaptureRoundsNonPowerOfTwoFrameUp(t *testing.T) {
+	samples := make([]float64, 4096)
+	opts := SpectrumCaptureOptions{End: len(samples), FrameSize: 3000, SampleRate: 4096, Spectrum: SpectrumOptions{Window: WindowRectangular}}
+	frames, err := AnalyzeSpectrumCapture(samples, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(frames) != 1 || len(frames[0].Spectrum.Frequencies) != 4096/2+1 {
+		t.Fatalf("frames=%d bins=%d", len(frames), len(frames[0].Spectrum.Frequencies))
+	}
+	if _, err := CaptureFrameCount(4096, 3000, 0); err != nil {
+		t.Fatalf("rounded capture frame count rejected: %v", err)
 	}
 }
 

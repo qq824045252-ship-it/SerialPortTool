@@ -51,6 +51,18 @@ type SpectrumAnalyzer struct {
 	windowOrder  int
 }
 
+// NextFrameSize returns the smallest radix-2 frame size, at least four, that
+// can hold size samples. The analyzer is radix-2, so callers round an arbitrary
+// requested point count up instead of rejecting it or implementing a slower
+// arbitrary-length FFT.
+func NextFrameSize(size int) int {
+	frame := 4
+	for frame < size {
+		frame <<= 1
+	}
+	return frame
+}
+
 // Size returns the FFT frame size the analyzer was built for.
 func (a *SpectrumAnalyzer) Size() int { return a.size }
 

@@ -178,8 +178,18 @@ func (m *Model) spectrumNoticeText() (text string, warning bool) {
 		parts = append(parts, s.ConfigError)
 		warning = true
 	}
+	shown := ""
 	if s.Message != "" && s.Message != s.ConfigError {
+		shown = s.Message
 		parts = append(parts, s.Message)
+	}
+	if s.SelectionMessage != "" {
+		// A rejected selection is actionable; keep it visible and warning-coloured
+		// even when the transient status line happens to carry the same text.
+		warning = true
+		if s.SelectionMessage != s.ConfigError && s.SelectionMessage != shown {
+			parts = append(parts, s.SelectionMessage)
+		}
 	}
 	if s.DisplayError != "" {
 		parts = append(parts, s.DisplayError)
@@ -233,7 +243,7 @@ func (m *Model) renderSpectrumSettings(c *ui.Context) {
 				components.Checkbox(c, &s.Hold, "峰值保持")
 			})
 			settingsAction(c, "应用频谱设置", true, m.spectrumApply)
-			settingsNote(c, "应用会重启采集并清除参考曲线；FFT 点数须为 4–16384 的 2 的幂，Δf = 采样率 / 点数")
+			settingsNote(c, "应用会重启采集并清除参考曲线；FFT 点数 4–16384，非 2 的幂向上取整到下一个 2 的幂，Δf = 采样率 / 实际点数")
 		})
 		settingsSection(c, "显示", "坐标轴配置即时生效", func() {
 			ui.Row(c).Gap(8).Children(func() {
@@ -241,12 +251,12 @@ func (m *Model) renderSpectrumSettings(c *ui.Context) {
 				settingsSelect(c, "频率刻度", "频率刻度", &s.FrequencyScale, []string{"线性", "对数"}, 120)
 			})
 			settingsField(c, "平滑 %", "频谱平滑", &s.Smooth, 100)
-			settingsNote(c, "0 关闭；越大曲线越稳（仅影响显示曲线与读数）")
+			settingsNote(c, "0 关闭；默认 30；越大曲线越稳（仅影响显示曲线与读数）")
 			ui.Row(c).Gap(8).Children(func() {
 				settingsField(c, "频率下限 Hz", "频率下限", &s.FreqLow, 100)
 				settingsField(c, "频率上限 Hz", "频率上限", &s.FreqHigh, 100)
 			})
-			settingsNote(c, "频率范围 0–0 为自动；对数刻度不含 DC。图上的滚轮缩放、拖动平移和双击复位都会写回这两个值")
+			settingsNote(c, "频率范围 0–0 为自动（全带宽 0–奈奎斯特）；这里只改显示范围、不提高分辨率；分辨率由 FFT 点数或选区决定。对数刻度不含 DC，图上的滚轮缩放、拖动平移和双击复位都会写回这两个值")
 			if s.Scale != "dB" {
 				ui.Row(c).Gap(8).Children(func() {
 					settingsField(c, "幅度下限", "幅度下限", &s.AmpMin, 100)
@@ -262,15 +272,15 @@ func (m *Model) renderSpectrumSettings(c *ui.Context) {
 			settingsNote(c, "dB 参考值须为正数；dB 上下限就是纵轴范围")
 		})
 		settingsSection(c, "选区", "需先暂停", func() {
-			selectionLabel := "暂无保留样本：先启动频谱分析并暂停采样"
-			if m.selection.Count() > 0 {
-				selectionLabel = fmt.Sprintf("保留样本 0–%d（含首尾）", m.selection.Count()-1)
-			}
-			settingsNote(c, selectionLabel)
-			ui.Row(c).Gap(8).Children(func() {
-				settingsField(c, "起点", "选区起点", &s.Start, 100)
-				settingsField(c, "终点", "选区终点", &s.End, 100)
+			settingsNote(c, m.spectrumSelectionPreview())
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				settingsField(c, "起点（样本序号）", "选区起点", &s.Start, 100)
+				settingsField(c, "终点（样本序号）", "选区终点", &s.End, 100)
+				if components.Button(c, "全选", components.ButtonSecondary).Width(70).Clicked() {
+					m.spectrumSelectAll()
+				}
 			})
+			settingsNote(c, "起点/终点是保留样本的序号（含首尾），不是 Hz；要细看低频可全选样本后用整体频谱，或增大 FFT 点数")
 			settingsSelect(c, "选区分析方式", "选区分析方式", &s.SelectionMode, []string{"分窗时频", "选区整体频谱"}, settingsControlWidth)
 			settingsNote(c, "整体频谱使用选区全部样本并零填充到 2 的幂（4–16384 点）；分窗时频忽略末尾不足一窗的样本")
 			settingsAction(c, "分析选区", false, m.spectrumSelection)

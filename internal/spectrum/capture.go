@@ -9,7 +9,7 @@ import (
 const (
 	// Bound both the returned spectra and the synchronous work performed by callers.
 	MaxCaptureFrames    = 128
-	MaxCaptureFrameSize = 2048
+	MaxCaptureFrameSize = 16384
 )
 
 // CaptureFrameCount reports how many frames a capture selection produces,
@@ -18,10 +18,21 @@ func CaptureFrameCount(length, size, overlap int) (int, error) {
 	return spectrumCaptureFrameCount(length, size, overlap)
 }
 
-func spectrumCaptureFrameCount(length, size, overlap int) (int, error) {
-	if size < 4 || size > MaxCaptureFrameSize || size&(size-1) != 0 {
-		return 0, fmt.Errorf("spectrum capture frame size must be a power of two from 4 to %d", MaxCaptureFrameSize)
+// spectrumCaptureFrameSize validates a requested frame size and rounds it up
+// to the next power of two, matching the live analyzer's input handling.
+func spectrumCaptureFrameSize(size int) (int, error) {
+	if size < 4 || size > MaxCaptureFrameSize {
+		return 0, fmt.Errorf("spectrum capture frame size must be from 4 to %d", MaxCaptureFrameSize)
 	}
+	return NextFrameSize(size), nil
+}
+
+func spectrumCaptureFrameCount(length, size, overlap int) (int, error) {
+	effective, err := spectrumCaptureFrameSize(size)
+	if err != nil {
+		return 0, err
+	}
+	size = effective
 	if overlap < 0 || overlap >= size {
 		return 0, errors.New("invalid spectrum capture overlap")
 	}
@@ -64,14 +75,18 @@ func AnalyzeSpectrumCapture(samples []float64, options SpectrumCaptureOptions) (
 	if options.Start < 0 || options.End > len(samples) || options.End <= options.Start {
 		return nil, errors.New("invalid spectrum capture selection")
 	}
-	count, err := spectrumCaptureFrameCount(options.End-options.Start, options.FrameSize, options.Overlap)
+	frameSize, err := spectrumCaptureFrameSize(options.FrameSize)
+	if err != nil {
+		return nil, err
+	}
+	count, err := spectrumCaptureFrameCount(options.End-options.Start, frameSize, options.Overlap)
 	if err != nil {
 		return nil, err
 	}
 	if math.IsNaN(options.StartTimeSeconds) || math.IsInf(options.StartTimeSeconds, 0) {
 		return nil, errors.New("invalid spectrum capture time base")
 	}
-	analyzer, err := NewSpectrumAnalyzerWithOptions(options.FrameSize, options.SampleRate, options.Spectrum)
+	analyzer, err := NewSpectrumAnalyzerWithOptions(frameSize, options.SampleRate, options.Spectrum)
 	if err != nil {
 		return nil, err
 	}
@@ -80,15 +95,15 @@ func AnalyzeSpectrumCapture(samples []float64, options SpectrumCaptureOptions) (
 			return nil, errors.New("spectrum capture samples must be finite")
 		}
 	}
-	hop := options.FrameSize - options.Overlap
+	hop := frameSize - options.Overlap
 	frames := make([]SpectrumCaptureFrame, 0, count)
 	for i := 0; i < count; i++ {
 		start := options.Start + i*hop
-		t := options.StartTimeSeconds + (float64(start)+float64(options.FrameSize-1)/2)/options.SampleRate
+		t := options.StartTimeSeconds + (float64(start)+float64(frameSize-1)/2)/options.SampleRate
 		if math.IsNaN(t) || math.IsInf(t, 0) {
 			return nil, errors.New("spectrum capture time overflow")
 		}
-		spectrum, err := analyzer.Analyze(samples[start : start+options.FrameSize])
+		spectrum, err := analyzer.Analyze(samples[start : start+frameSize])
 		if err != nil {
 			return nil, fmt.Errorf("spectrum capture frame at %d: %w", start, err)
 		}

@@ -177,7 +177,7 @@ which compiles SQLite to Go assembly and builds with `CGO_ENABLED=0`.
 | Keyboard shortcuts + in-app shortcut panel (`Ctrl/Cmd+O/L/P/Enter/F/R//`) | done |
 | Config schema version (`config_version: 1`) + atomic temp-file/sync/rename write | done |
 | Native UI Chart (`uikit.Chart`) — 20-channel GPU polyline, MinMax downsampling, channel toggles | done |
-| Native UI Spectrum (`uikit.SpectrumPlot`) — FFT 4–2048, windows, averaging/peak hold, dB/linear, labeled Hz/kHz/MHz axis with wheel zoom, drag pan and double-click reset, spectrogram, selection analysis, CSV export | done |
+| Native UI Spectrum (`uikit.SpectrumPlot`) — FFT 4–16384 (non-power-of-two input rounds up to the next power of two), windows, averaging/peak hold, display smoothing, dB/linear, labeled Hz/kHz/MHz axis with wheel zoom, drag pan and double-click reset, spectrogram, selection analysis, CSV export | done |
 | Binary protocols (`internal/telemetry`) — JustFloat (VOFA+), Modbus RTU 03/04 register extraction, declarative JSON frame template with length/checksum/channels | done |
 | Binary simulator `VIRTUAL_IOT_BIN` + full chain test (JustFloat → chart/FFT → SQLite → Parquet) | done |
 | Data format contract for the next Rust/GPUI generation | [`docs/DATA_FORMAT.md`](docs/DATA_FORMAT.md) |

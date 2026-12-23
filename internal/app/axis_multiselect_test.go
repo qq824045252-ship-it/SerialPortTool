@@ -290,6 +290,9 @@ func TestSpectrumWindowDropdownAppliesSelection(t *testing.T) {
 func TestSpectrumSmoothingStabilizesDisplay(t *testing.T) {
 	m := New(nil, nil)
 	s := &m.spectrum
+	if s.Smooth != "30" {
+		t.Fatalf("default smoothing = %q, want 30", s.Smooth)
+	}
 	s.Smooth = "80"
 	m.spectrumDisplay()
 	if s.DisplayError != "" || math.Abs(s.smoothWeight-0.8) > 1e-12 {
@@ -297,13 +300,20 @@ func TestSpectrumSmoothingStabilizesDisplay(t *testing.T) {
 	}
 	s.activeQuantity = "峰值"
 	freqs := []float64{0, 1, 2, 3, 4}
-	m.spectrumUpdatePlot(Spectrum{Frequencies: freqs, Amplitudes: []float64{0, 0, 1, 0, 0}}, true)
+	m.spectrumUpdatePlot(Spectrum{Frequencies: freqs, Amplitudes: []float64{0, 0, 1, 0, 0}, PSD: make([]float64, len(freqs))}, true)
 	if math.Abs(s.display[2]-1) > 1e-12 {
 		t.Fatalf("first smoothed frame = %v, want 1", s.display[2])
 	}
-	m.spectrumUpdatePlot(Spectrum{Frequencies: freqs, Amplitudes: []float64{0, 0, 5, 0, 0}}, true)
+	s.last = Spectrum{Frequencies: freqs, Amplitudes: []float64{0, 0, 5, 0, 0}, PSD: make([]float64, len(freqs))}
+	m.spectrumUpdatePlot(s.last, true)
 	if math.Abs(s.display[2]-1.8) > 1e-12 {
 		t.Fatalf("smoothed frame = %v, want 0.8*1+0.2*5=1.8", s.display[2])
+	}
+	// The single-channel measurement quotes the smoothed displayed peak, while
+	// band power and THD still come from the raw frame.
+	m.spectrumMeasure()
+	if !strings.Contains(s.Measurement, "2 Hz · 1.8 输入单位") {
+		t.Fatalf("measurement did not follow the displayed curve: %q", s.Measurement)
 	}
 	s.Smooth = "bad"
 	m.spectrumDisplay()
@@ -322,8 +332,19 @@ func TestSpectrumLiveFFTSizeUpTo16384(t *testing.T) {
 	}
 	s.Size = "2560"
 	m.spectrumApply()
-	if !strings.Contains(s.ConfigError, "2 的幂") {
-		t.Fatalf("non-power-of-two FFT not explained: %q", s.ConfigError)
+	if s.analyzer == nil || s.analyzer.Size() != 4096 || s.size != 4096 || s.ConfigError != "" {
+		t.Fatalf("non-power-of-two FFT not rounded up: analyzer=%v size=%d config=%q", s.analyzer != nil, s.size, s.ConfigError)
+	}
+	if s.Size != "2560" {
+		t.Fatalf("requested point count changed to %q", s.Size)
+	}
+	if !strings.Contains(s.Message, "取整") || !strings.Contains(s.Message, "4096") || !strings.Contains(s.Message, "Δf") {
+		t.Fatalf("rounded FFT size not reported: %q", s.Message)
+	}
+	s.Size = "3"
+	m.spectrumApply()
+	if s.ConfigError == "" {
+		t.Fatal("point count below four accepted")
 	}
 }
 

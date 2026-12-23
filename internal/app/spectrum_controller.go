@@ -64,39 +64,43 @@ type spectrumState struct {
 	DBReference, DBMin, DBMax                                                        string
 	DisplayError                                                                     string
 	ConfigError                                                                      string
-	RemoveDC, Hold, Advanced, Interpolate                                            bool
-	paused                                                                           bool
-	OverlayChannels                                                                  []int
-	overlays                                                                         []spectrumOverlayState
-	ChannelReadouts                                                                  []spectrumChannelReadout
-	settingsScroll                                                                   ui.ScrollState
-	channelMenu                                                                      multiSelectState
-	activeQuantity, activeScale, activeWindow                                        string
-	activeAverage                                                                    int
-	activeReference                                                                  float64
-	smoothWeight                                                                     float64
-	display, smoothed                                                                []float64
-	activeHold, activeRemoveDC                                                       bool
-	overlap                                                                          int
-	Measurement                                                                      string
-	last                                                                             Spectrum
-	averaged, held                                                                   []float64
-	averageCount                                                                     int
-	plot                                                                             *uikit.SpectrumPlot
-	analyzer                                                                         *SpectrumAnalyzer
-	channel, size                                                                    int
-	interval                                                                         time.Duration
-	configuredInterval                                                               time.Duration
-	source                                                                           string
-	device                                                                           spectrumDeviceTiming
-	alias                                                                            string
-	history                                                                          [][]float64
-	historyTimes                                                                     []time.Time
-	historyRaw                                                                       bool
-	since, continuous                                                                int
-	virtualRate                                                                      bool
-	liveValues                                                                       []float64
-	liveTimes                                                                        []time.Time
+	// SelectionMessage survives the next live frame: the live path clears the
+	// transient status Message on every completed window, which used to erase a
+	// selection rejection before it could be read.
+	SelectionMessage                          string
+	RemoveDC, Hold, Advanced, Interpolate     bool
+	paused                                    bool
+	OverlayChannels                           []int
+	overlays                                  []spectrumOverlayState
+	ChannelReadouts                           []spectrumChannelReadout
+	settingsScroll                            ui.ScrollState
+	channelMenu                               multiSelectState
+	activeQuantity, activeScale, activeWindow string
+	activeAverage                             int
+	activeReference                           float64
+	smoothWeight                              float64
+	display, smoothed                         []float64
+	activeHold, activeRemoveDC                bool
+	overlap                                   int
+	Measurement                               string
+	last                                      Spectrum
+	averaged, held                            []float64
+	averageCount                              int
+	plot                                      *uikit.SpectrumPlot
+	analyzer                                  *SpectrumAnalyzer
+	channel, size                             int
+	interval                                  time.Duration
+	configuredInterval                        time.Duration
+	source                                    string
+	device                                    spectrumDeviceTiming
+	alias                                     string
+	history                                   [][]float64
+	historyTimes                              []time.Time
+	historyRaw                                bool
+	since, continuous                         int
+	virtualRate                               bool
+	liveValues                                []float64
+	liveTimes                                 []time.Time
 	// channelRings keeps the same live-window ring for every parsed channel,
 	// not only the selected overlays. A channel ticked in the multi-select
 	// drop-down can then be seeded from samples already received instead of
@@ -113,7 +117,7 @@ type spectrumState struct {
 }
 
 func (m *Model) spectrumInit() {
-	m.spectrum = spectrumState{Channel: "1", Size: "256", Overlap: "50", Start: "0", End: "255", Mode: "频谱", SelectionMode: "分窗时频", Window: "Hann", Quantity: "峰值", Scale: "线性", FrequencyScale: "线性", RemoveDC: true, Average: "1", Smooth: "0", DBReference: "1", DBMin: "-120", DBMax: "20", FreqLow: "0", FreqHigh: "0", AmpMin: "", AmpMax: "", BandLow: "0", BandHigh: "0", Fundamental: "", Harmonics: "2", HalfWidth: "1", Message: "", plot: uikit.NewSpectrumPlot()}
+	m.spectrum = spectrumState{Channel: "1", Size: "256", Overlap: "50", Start: "0", End: "255", Mode: "频谱", SelectionMode: "分窗时频", Window: "Hann", Quantity: "峰值", Scale: "线性", FrequencyScale: "线性", RemoveDC: true, Average: "1", Smooth: "30", DBReference: "1", DBMin: "-120", DBMax: "20", FreqLow: "0", FreqHigh: "0", AmpMin: "", AmpMax: "", BandLow: "0", BandHigh: "0", Fundamental: "", Harmonics: "2", HalfWidth: "1", Message: "", plot: uikit.NewSpectrumPlot()}
 	// A wheel zoom or drag on the plot is an axis edit: mirroring it into the
 	// 显示 form keeps the typed range, the toolbar and the drawn axis the same
 	// window instead of two competing ones.
@@ -182,6 +186,7 @@ func (m *Model) spectrumClear() {
 	s := &m.spectrum
 	s.spectrumDropHistory()
 	s.resetOverlayCapture()
+	s.SelectionMessage = ""
 	s.continuous = 0
 	s.liveStart, s.liveCount = 0, 0
 	s.liveNext, s.liveArrival = time.Time{}, time.Time{}
@@ -568,7 +573,7 @@ func (m *Model) spectrumApply() {
 		rateText = strconv.FormatFloat(1/streamingInterval(m.SelectedRate).Seconds(), 'f', -1, 64)
 	}
 	channel, okChannel := spectrumChannelIndex(s.Channel)
-	size, e2 := strconv.Atoi(strings.TrimSpace(s.Size))
+	requestedSize, e2 := strconv.Atoi(strings.TrimSpace(s.Size))
 	rate, err := strconv.ParseFloat(rateText, 64)
 	if err != nil || math.IsNaN(rate) || math.IsInf(rate, 0) || rate < .001 || rate > 1000000 {
 		s.applyError("请输入 0.001–1000000 Hz 的采样率并应用")
@@ -578,10 +583,14 @@ func (m *Model) spectrumApply() {
 	if maxChannel < 1 {
 		maxChannel = 1
 	}
-	if !okChannel || channel < 1 || channel > maxChannel || e2 != nil || size < 4 || size > maxLiveSpectrumFFTSize || size&(size-1) != 0 {
-		s.applyError(fmt.Sprintf("通道须为 1–%d；点数须为 4–%d 的 2 的幂", maxChannel, maxLiveSpectrumFFTSize))
+	if !okChannel || channel < 1 || channel > maxChannel || e2 != nil || requestedSize < 4 || requestedSize > maxLiveSpectrumFFTSize {
+		s.applyError(fmt.Sprintf("通道须为 1–%d；点数须为 4–%d", maxChannel, maxLiveSpectrumFFTSize))
 		return
 	}
+	// The FFT is radix-2. A non-power-of-two request is rounded up to the next
+	// power of two instead of being rejected: the user asks for more resolution
+	// (e.g. 2560 points) and gets the nearest implemented frame size.
+	size := spectrumNextFrameSize(requestedSize)
 	overlapPercent, overlapErr := strconv.ParseFloat(s.Overlap, 64)
 	if overlapErr != nil || math.IsNaN(overlapPercent) || math.IsInf(overlapPercent, 0) || overlapPercent < 0 || overlapPercent >= 100 {
 		s.applyError("重叠率须为 0（含）至 100（不含）的百分数")
@@ -622,6 +631,9 @@ func (m *Model) spectrumApply() {
 		s.source = spectrumSourceVirtual
 	} else if m.recording.replayDisplay {
 		s.source = spectrumSourceReplay
+	}
+	if size != requestedSize {
+		s.Message = fmt.Sprintf("FFT 点数 %d 已取整到 %d 点（Δf %.6g Hz）", requestedSize, size, analyzer.SampleRate()/float64(size))
 	}
 }
 
@@ -736,8 +748,10 @@ func (m *Model) spectrumDisplay() {
 		s.activeScale = s.Scale
 	}
 	// Smoothing is a display setting: 0 disables it, 1–99 is the retained
-	// fraction of the previous frame (larger = calmer curve).
-	s.smoothWeight = 0
+	// fraction of the previous frame (larger = calmer curve). Changing the
+	// weight starts a fresh blend so a newly selected setting is not mixed
+	// with the previous curve's history.
+	weight := 0.0
 	if text := strings.TrimSpace(s.Smooth); text != "" {
 		v, err := strconv.ParseFloat(text, 64)
 		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v >= 100 {
@@ -745,7 +759,14 @@ func (m *Model) spectrumDisplay() {
 				note = "平滑须为 0–99 的百分数"
 			}
 		} else {
-			s.smoothWeight = v / 100
+			weight = v / 100
+		}
+	}
+	if weight != s.smoothWeight {
+		s.smoothWeight = weight
+		s.smoothed = nil
+		for i := range s.overlays {
+			s.overlays[i].smoothed = nil
 		}
 	}
 	s.DisplayError = note
@@ -1281,35 +1302,43 @@ func (m *Model) spectrumLockRateFrom(interval time.Duration, source string) {
 	s.Message = fmt.Sprintf("采样率已按%s锁定为 %.6g Hz；时频历史按新时间基准重新采集", source, 1/interval.Seconds())
 }
 
+// spectrumSelectionError reports a rejected selection. The text is kept in
+// SelectionMessage as well as the transient status line so the next live frame
+// cannot erase it before the user reads it.
+func (s *spectrumState) spectrumSelectionError(msg string) {
+	s.Message, s.SelectionMessage = msg, msg
+}
+
 func (m *Model) spectrumSelection() {
 	s := &m.spectrum
+	s.SelectionMessage = ""
 	if s.analyzer == nil {
-		s.Message = "请先应用固定采样率和频谱设置"
+		s.spectrumSelectionError("请先应用固定采样率和频谱设置")
 		return
 	}
 	if !s.paused {
-		s.Message = "请先暂停频谱采样再分析选区"
+		s.spectrumSelectionError("请先暂停频谱采样再分析选区")
 		return
 	}
 	frames := m.selection.Frames()
 	start, e1 := strconv.Atoi(s.Start)
 	end, e2 := strconv.Atoi(s.End)
 	if e1 != nil || e2 != nil || start < 0 || end < start || end >= len(frames) {
-		s.Message = fmt.Sprintf("选区须在 0–%d 内", len(frames)-1)
+		s.spectrumSelectionError(fmt.Sprintf("选区须在 0–%d 内（样本序号，含首尾）", len(frames)-1))
 		return
 	}
 	length := end - start + 1
 	whole := s.SelectionMode == "选区整体频谱"
 	if whole {
 		if length < 4 || length > maxSpectrumWholeFrameSize {
-			s.Message = fmt.Sprintf("选区整体频谱须包含 4–%d 个连续样本；请缩短选区", maxSpectrumWholeFrameSize)
+			s.spectrumSelectionError(fmt.Sprintf("选区整体频谱须包含 4–%d 个连续样本；请缩短选区", maxSpectrumWholeFrameSize))
 			return
 		}
 	} else if length < s.size {
-		s.Message = fmt.Sprintf("选区须在 0–%d 内，至少包含 %d 个连续样本（含首尾）", len(frames)-1, s.size)
+		s.spectrumSelectionError(fmt.Sprintf("选区须在 0–%d 内，至少包含 %d 个连续样本（含首尾）；当前只选了 %d 个", len(frames)-1, s.size, length))
 		return
 	} else if _, err := spectrumCaptureFrameCount(length, s.size, s.overlap); err != nil {
-		s.Message = fmt.Sprintf("选区最多支持 %d 窗；请缩短选区或降低重叠率", maxSpectrumCaptureFrames)
+		s.spectrumSelectionError(fmt.Sprintf("选区最多支持 %d 窗；请缩短选区或降低重叠率", maxSpectrumCaptureFrames))
 		return
 	}
 	values := make([]float64, length)
@@ -1318,7 +1347,7 @@ func (m *Model) spectrumSelection() {
 		f := frames[start+i]
 		if math.IsNaN(f.Value) || math.IsInf(f.Value, 0) || (i > 0 && f.Time.Sub(frames[start+i-1].Time) != s.interval) {
 			m.spectrumClear()
-			s.Message = "样本缺失或时间不连续，已拒绝分析并清除时频历史"
+			s.spectrumSelectionError("样本缺失或时间不连续，已拒绝分析并清除时频历史")
 			return
 		}
 		values[i], times[i] = f.Value, f.Time
@@ -1341,7 +1370,7 @@ func (m *Model) spectrumSelection() {
 		padded := spectrumPaddedFrameSize(length)
 		analyzer, err := NewSpectrumAnalyzerWithOptions(padded, 1/s.interval.Seconds(), SpectrumOptions{Window: spectrumWindow(s.activeWindow), RemoveDC: s.activeRemoveDC})
 		if err != nil {
-			s.Message = "分析设置无效：" + err.Error()
+			s.spectrumSelectionError("分析设置无效：" + err.Error())
 			return
 		}
 		samples := make([]float64, padded)
@@ -1357,7 +1386,7 @@ func (m *Model) spectrumSelection() {
 	})
 	if err != nil {
 		m.spectrumClear()
-		s.Message = "分析失败：" + err.Error()
+		s.spectrumSelectionError("分析失败：" + err.Error())
 		return
 	}
 	last := results[len(results)-1]
@@ -1388,6 +1417,58 @@ func spectrumPaddedFrameSize(length int) int {
 		size <<= 1
 	}
 	return size
+}
+
+// spectrumSelectAll fills the selection fields with every retained sample, so a
+// user does not have to read the ring bound off the note and type it in.
+func (m *Model) spectrumSelectAll() {
+	if count := m.selection.Count(); count > 0 {
+		m.spectrum.Start = "0"
+		m.spectrum.End = strconv.Itoa(count - 1)
+	}
+}
+
+// spectrumSelectionPreview describes what the current selection fields would
+// analyse: sample count, effective FFT size and Δf. The selection is a range of
+// retained samples, not a frequency window; this note makes that visible before
+// the user presses 分析选区.
+func (m *Model) spectrumSelectionPreview() string {
+	s := &m.spectrum
+	count := m.selection.Count()
+	if count == 0 {
+		return "暂无保留样本：先启动频谱分析并暂停采样"
+	}
+	start, e1 := strconv.Atoi(strings.TrimSpace(s.Start))
+	end, e2 := strconv.Atoi(strings.TrimSpace(s.End))
+	rate := 0.0
+	if s.analyzer != nil {
+		rate = s.analyzer.SampleRate()
+	}
+	prefix := fmt.Sprintf("保留样本 0–%d（含首尾）", count-1)
+	if e1 != nil || e2 != nil || start < 0 || end < start || end >= count {
+		return prefix + "；起点/终点须在上述样本序号内"
+	}
+	length := end - start + 1
+	if s.SelectionMode == "选区整体频谱" {
+		if length < 4 || length > maxSpectrumWholeFrameSize {
+			return fmt.Sprintf("%s；已选 %d 个样本，整体频谱须 4–%d 个", prefix, length, maxSpectrumWholeFrameSize)
+		}
+		size := spectrumPaddedFrameSize(length)
+		if rate > 0 {
+			return fmt.Sprintf("%s；已选 %d 个样本 → %d 点 FFT，Δf = %.6g Hz", prefix, length, size, rate/float64(size))
+		}
+		return fmt.Sprintf("%s；已选 %d 个样本 → %d 点 FFT", prefix, length, size)
+	}
+	if length < s.size {
+		return fmt.Sprintf("%s；已选 %d 个样本，分窗时频至少需一窗 %d 个样本", prefix, length, s.size)
+	}
+	if wins, err := spectrumCaptureFrameCount(length, s.size, s.overlap); err != nil {
+		return fmt.Sprintf("%s；已选 %d 个样本，超过 %d 窗上限", prefix, length, maxSpectrumCaptureFrames)
+	} else if rate > 0 {
+		return fmt.Sprintf("%s；已选 %d 个样本 → %d 窗 × %d 点 FFT，Δf = %.6g Hz", prefix, length, wins, s.size, rate/float64(s.size))
+	} else {
+		return fmt.Sprintf("%s；已选 %d 个样本 → %d 窗 × %d 点 FFT", prefix, length, wins, s.size)
+	}
 }
 
 func spectrumSampleCenter(times []time.Time) time.Time {
@@ -1626,6 +1707,24 @@ func (m *Model) spectrumMeasure() {
 	} else {
 		// The y axis already names the quantity; the line quotes its value and unit.
 		s.Measurement = fmt.Sprintf("频带峰值 %.6g Hz · %.5g %s", peak.Frequency, values[peak.Bin], unit)
+		if len(s.display) == len(r.Frequencies) {
+			peakBin := -1
+			for i, hz := range r.Frequencies {
+				if hz < low || hz > high {
+					continue
+				}
+				v := s.display[i]
+				if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+					continue
+				}
+				if peakBin < 0 || v > s.display[peakBin] {
+					peakBin = i
+				}
+			}
+			if peakBin >= 0 && s.display[peakBin] > 0 {
+				s.Measurement = fmt.Sprintf("频带峰值 %.6g Hz · %.5g %s", r.Frequencies[peakBin], s.display[peakBin], unit)
+			}
+		}
 		if warning, err := analyzer.AmplitudeEdgeWarning(peak.Bin); err == nil && warning {
 			s.Measurement += "（贴近 DC/奈奎斯特，幅度可能有偏差）"
 		}
