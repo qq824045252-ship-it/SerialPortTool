@@ -85,6 +85,7 @@ func (m *Model) resetCaptureNames() {
 	m.captureValues = m.captureValues[:0]
 	m.Chart.SetChannelCount(1)
 	m.resetChartChannelNames()
+	m.spectrum.channelRings = nil
 	m.spectrum.OverlayChannels = nil
 	m.spectrum.overlays = nil
 	m.resetMergeState()

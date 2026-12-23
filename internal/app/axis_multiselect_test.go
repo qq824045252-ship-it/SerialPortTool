@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"math"
 	"strings"
 	"testing"
@@ -103,6 +104,41 @@ func TestSpectrumChannelMultiSelectDropdown(t *testing.T) {
 	tt.Frame()
 	if len(s.overlays) != 0 {
 		t.Fatalf("multi-select did not remove the overlay: overlays=%+v", s.overlays)
+	}
+}
+
+func TestSpectrumSelectAllTwentyChannelsDisplaysImmediately(t *testing.T) {
+	m := New(nil, nil)
+	names := make([]string, 20)
+	values := make([]float64, 20)
+	for i := range names {
+		names[i] = fmt.Sprintf("p%d", i)
+		values[i] = float64(i)
+	}
+	m.receiveTelemetryPacket(TelemetryPacket{Names: names, Values: values}, time.Unix(100, 0))
+	s := &m.spectrum
+	s.Size, s.Rate, s.Channel = "8", "64", "1"
+	m.spectrumApply()
+	base := time.Unix(100, 0)
+	for i := 0; i < 8; i++ {
+		m.receiveTelemetryPacket(TelemetryPacket{Names: names, Values: values}, base.Add(time.Duration(i+1)*time.Second/64))
+	}
+	if len(s.history) == 0 {
+		t.Fatalf("no primary spectrum window: %s", s.Message)
+	}
+	for i := 1; i < 20; i++ {
+		m.setSpectrumChannelSelected(i, true)
+	}
+	if len(s.overlays) != 19 {
+		t.Fatalf("overlay count = %d, want 19", len(s.overlays))
+	}
+	for i := range s.overlays {
+		if len(s.overlays[i].display) == 0 {
+			t.Fatalf("overlay channel %d had no immediate display", s.overlays[i].channel)
+		}
+	}
+	if s.plot.OverlayCount() != 19 {
+		t.Fatalf("plot overlay count = %d, want 19", s.plot.OverlayCount())
 	}
 }
 

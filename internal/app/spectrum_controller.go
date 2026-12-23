@@ -77,14 +77,19 @@ type spectrumState struct {
 	virtualRate                                                                      bool
 	liveValues                                                                       []float64
 	liveTimes                                                                        []time.Time
-	liveStart, liveCount                                                             int
-	liveNext, liveArrival                                                            time.Time
-	liveWindowValues                                                                 []float64
-	liveWindowTimes                                                                  []time.Time
-	lastAnalyzer                                                                     *SpectrumAnalyzer
-	lastPadded                                                                       int
-	peakUnreliable                                                                   bool
-	interrupted                                                                      bool
+	// channelRings keeps the same live-window ring for every parsed channel,
+	// not only the selected overlays. A channel ticked in the multi-select
+	// drop-down can then be seeded from samples already received instead of
+	// appearing only after another full FFT window (5 s at 50 Hz).
+	channelRings          [][]float64
+	liveStart, liveCount  int
+	liveNext, liveArrival time.Time
+	liveWindowValues      []float64
+	liveWindowTimes       []time.Time
+	lastAnalyzer          *SpectrumAnalyzer
+	lastPadded            int
+	peakUnreliable        bool
+	interrupted           bool
 }
 
 func (m *Model) spectrumInit() {
@@ -161,6 +166,7 @@ func (m *Model) spectrumClear() {
 	s.liveStart, s.liveCount = 0, 0
 	s.liveNext, s.liveArrival = time.Time{}, time.Time{}
 	s.interrupted = false
+	s.channelRings = nil
 	s.plot.SetSpectrum(nil, 0)
 	s.plot.SetOverlays(nil)
 	s.since = 0
@@ -211,6 +217,9 @@ func (s *spectrumState) spectrumSyncOverlayStates() {
 			for j := range state.liveValues {
 				state.liveValues[j] = math.NaN()
 			}
+			if ch >= 0 && ch < len(s.channelRings) && len(s.channelRings[ch]) == s.size {
+				copy(state.liveValues, s.channelRings[ch])
+			}
 			state.last = Spectrum{}
 			state.averaged, state.held, state.display, state.window = nil, nil, nil, nil
 			state.count = 0
@@ -230,7 +239,7 @@ func (m *Model) spectrumOverlaySelected(channel int) bool {
 }
 
 // setSpectrumOverlay toggles an overlay channel immediately. The same channel
-// cannot be both primary and overlay, and the list is capped and deduplicated.
+// cannot be both primary and overlay, and duplicates are removed.
 func (m *Model) setSpectrumOverlay(channel int, on bool) {
 	s := &m.spectrum
 	if channel < 0 || channel >= len(m.captureOrder) {
@@ -247,8 +256,45 @@ func (m *Model) setSpectrumOverlay(channel int, on bool) {
 	}
 	s.OverlayChannels = next
 	s.spectrumSyncOverlayStates()
+	if on {
+		for i := range s.overlays {
+			if s.overlays[i].channel == channel {
+				m.spectrumPrimeOverlay(&s.overlays[i])
+				break
+			}
+		}
+	}
 	m.spectrumSyncPlotOverlays()
 	s.plot.SetHeatExtras(m.spectrumHeatExtras())
+}
+
+// spectrumPrimeOverlay analyses one freshly selected overlay from the live
+// window that is already retained, so ticking a channel shows its curve on
+// the next frame instead of waiting for another full FFT window.
+func (m *Model) spectrumPrimeOverlay(ov *spectrumOverlayState) {
+	s := &m.spectrum
+	if s.analyzer == nil || s.liveCount < s.size || len(ov.liveValues) != s.size {
+		return
+	}
+	if cap(ov.window) < s.size {
+		ov.window = make([]float64, s.size)
+	}
+	window := ov.window[:s.size]
+	for j := 0; j < s.size; j++ {
+		source := (s.liveStart + j) % s.size
+		v := ov.liveValues[source]
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return
+		}
+		window[j] = v
+	}
+	result, err := s.analyzer.Analyze(window)
+	if err != nil {
+		return
+	}
+	ov.window = window
+	ov.last = result
+	m.updateOverlayDisplay(ov, result)
 }
 
 // normalizeOverlayChannels removes the primary, out-of-range and duplicate
@@ -761,6 +807,7 @@ func (s *spectrumState) spectrumRestartWindow() {
 	s.liveStart, s.liveCount = 0, 0
 	s.liveNext, s.liveArrival = time.Time{}, time.Time{}
 	s.since = 0
+	s.channelRings = nil
 }
 
 // spectrumPushValues appends one sample vector on a uniformly spaced grid and
@@ -785,6 +832,23 @@ func (m *Model) spectrumPushValues(values []float64, at time.Time) {
 		slot = s.liveStart
 		s.liveValues[slot], s.liveTimes[slot] = primary, at
 		s.liveStart = (s.liveStart + 1) % s.size
+	}
+	// Retain every parsed channel on the same ring, so an overlay ticked later
+	// can be seeded with the current window immediately.
+	channels := len(m.captureOrder)
+	if len(values) > channels {
+		channels = len(values)
+	}
+	s.ensureChannelRings(channels)
+	for ci := range s.channelRings {
+		value := math.NaN()
+		if ci < len(values) {
+			v := values[ci]
+			if !math.IsNaN(v) && !math.IsInf(v, 0) {
+				value = v
+			}
+		}
+		s.channelRings[ci][slot] = value
 	}
 	for i := range s.overlays {
 		ov := &s.overlays[i]
@@ -829,6 +893,28 @@ func (m *Model) spectrumPushValues(values []float64, at time.Time) {
 	m.spectrumAnalyzeSamples(s.liveWindowValues, s.liveWindowTimes, s.analyzer, 0, true)
 	if len(s.history) > 0 {
 		m.spectrumAnalyzeOverlays(s.analyzer)
+	}
+}
+
+// ensureChannelRings grows the per-channel capture rings to n channels at the
+// analyzer's current frame size, filling new rows with NaN gaps.
+func (s *spectrumState) ensureChannelRings(n int) {
+	if n < 1 {
+		n = 1
+	}
+	if len(s.channelRings) < n {
+		rings := make([][]float64, n)
+		copy(rings, s.channelRings)
+		s.channelRings = rings
+	}
+	for i := range s.channelRings {
+		if len(s.channelRings[i]) != s.size {
+			row := make([]float64, s.size)
+			for j := range row {
+				row[j] = math.NaN()
+			}
+			s.channelRings[i] = row
+		}
 	}
 }
 
