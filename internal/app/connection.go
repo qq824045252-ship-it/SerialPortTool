@@ -252,16 +252,30 @@ func (m *Model) spectrumReconfigureVirtualRate(interval time.Duration) {
 	s.analyzer = nil
 	s.virtualRate = true
 	s.configuredInterval = interval
-	if windows := rate / float64(s.size-s.overlap); windows > maxLiveSpectrumWindowsPerSecond || windows*float64(s.size) > maxLiveSpectrumSamplesPerSecond {
+	factor, bandwidth := spectrumDecimationPlan(rate, s.activeSpan)
+	if factor < 1 {
+		factor = 1
+	}
+	if s.activeSpan > 0 && !spanEqual(s.activeSpan, bandwidth) {
+		s.activeSpan = bandwidth
+	}
+	if s.activeSpan > 0 {
+		s.Span = spectrumSpanText(s.activeSpan)
+	}
+	effectiveInterval := interval * time.Duration(factor)
+	effectiveRate := 1 / effectiveInterval.Seconds()
+	if windows := effectiveRate / float64(s.size-s.overlap); windows > maxLiveSpectrumWindowsPerSecond || windows*float64(s.size) > maxLiveSpectrumSamplesPerSecond {
 		s.Message = "已应用的频谱设置在当前采样率下超过实时处理上限；请调整并应用频谱设置"
 		return
 	}
-	analyzer, err := NewSpectrumAnalyzerWithOptions(s.size, rate, SpectrumOptions{Window: spectrumWindow(s.activeWindow), RemoveDC: s.activeRemoveDC})
+	analyzer, err := NewSpectrumAnalyzerWithOptions(s.size, effectiveRate, SpectrumOptions{Window: spectrumWindow(s.activeWindow), RemoveDC: s.activeRemoveDC})
 	if err != nil {
 		s.Message = "分析设置无效：" + err.Error()
 		return
 	}
-	s.interval, s.analyzer = interval, analyzer
+	s.decimateFactor = factor
+	s.inputInterval = interval
+	s.interval, s.analyzer = effectiveInterval, analyzer
 	s.source = spectrumSourceVirtual
 	m.spectrumDisplay()
 }

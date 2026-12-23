@@ -201,10 +201,10 @@ func (m *Model) packetTimes(count int, received time.Time) []time.Time {
 		// batches; advance the configured grid instead.
 		last := m.rxLast
 		if last.IsZero() {
-			last = received.Add(-time.Duration(count) * m.spectrum.interval)
+			last = received.Add(-time.Duration(count) * m.spectrum.inputInterval)
 		}
 		for i := range times {
-			last = last.Add(m.spectrum.interval)
+			last = last.Add(m.spectrum.inputInterval)
 			times[i] = last
 		}
 		m.rxLast = times[count-1]
@@ -248,7 +248,7 @@ func (m *Model) lockCadence() {
 	measured := m.arrival.median()
 	// Device timestamps define their own clock, and a virtual device's configured
 	// rate is authoritative: a host arrival estimate must not relabel either grid.
-	if s := &m.spectrum; s.analyzer != nil && s.source != spectrumSourceDevice && !s.virtualRate && m.arrival.worthLocking(s.interval) {
+	if s := &m.spectrum; s.analyzer != nil && s.source != spectrumSourceDevice && !s.virtualRate && m.arrival.worthLocking(s.inputInterval) {
 		m.spectrumLockRate(measured)
 	}
 }

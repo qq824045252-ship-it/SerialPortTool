@@ -19,6 +19,7 @@ type SpectrumPeak = spectrum.SpectrumPeak
 type SpectrumExportParams = spectrum.SpectrumExportParams
 type selectionCapture = spectrum.SelectionCapture
 type selectionCaptureFrame = spectrum.SelectionFrame
+type SpectrumDecimator = spectrum.Decimator
 
 const (
 	WindowRectangular    = spectrum.WindowRectangular
@@ -52,6 +53,14 @@ func spectrumCaptureFrameCount(length, size, overlap int) (int, error) {
 }
 
 func spectrumNextFrameSize(size int) int { return spectrum.NextFrameSize(size) }
+
+func spectrumDecimationPlan(sampleRate, spanHz float64) (int, float64) {
+	return spectrum.DecimationPlan(sampleRate, spanHz)
+}
+
+func newSpectrumDecimator(factor int) (*SpectrumDecimator, error) {
+	return spectrum.NewDecimator(factor)
+}
 
 func spectrumFloat(v float64) string     { return spectrum.FormatFloat(v) }
 func finiteSpectrumValue(v float64) bool { return spectrum.FiniteValue(v) }

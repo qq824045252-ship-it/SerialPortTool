@@ -139,6 +139,11 @@ func (m *Model) spectrumParamText() string {
 		fmt.Sprintf("频点间隔 %.4g Hz", s.analyzer.SampleRate()/float64(s.analyzer.Size())),
 		s.activeWindow,
 	}
+	if s.decimateFactor > 1 {
+		parts = append(parts, fmt.Sprintf("抽取 %d× · 有效采样率 %.6g Hz · 带宽 %.6g Hz", s.decimateFactor, s.analyzer.SampleRate(), s.analyzer.SampleRate()/2))
+	} else if s.activeSpan > 0 {
+		parts = append(parts, fmt.Sprintf("带宽 %.6g Hz", s.analyzer.SampleRate()/2))
+	}
 	if s.overlap > 0 {
 		parts = append(parts, fmt.Sprintf("%g%% 重叠", 100*float64(s.overlap)/float64(s.size)))
 	}
@@ -178,18 +183,8 @@ func (m *Model) spectrumNoticeText() (text string, warning bool) {
 		parts = append(parts, s.ConfigError)
 		warning = true
 	}
-	shown := ""
 	if s.Message != "" && s.Message != s.ConfigError {
-		shown = s.Message
 		parts = append(parts, s.Message)
-	}
-	if s.SelectionMessage != "" {
-		// A rejected selection is actionable; keep it visible and warning-coloured
-		// even when the transient status line happens to carry the same text.
-		warning = true
-		if s.SelectionMessage != s.ConfigError && s.SelectionMessage != shown {
-			parts = append(parts, s.SelectionMessage)
-		}
 	}
 	if s.DisplayError != "" {
 		parts = append(parts, s.DisplayError)
@@ -207,10 +202,10 @@ func (m *Model) renderSpectrumSettings(c *ui.Context) {
 			// where it can wrap and be re-read without costing the plot a row.
 			settingsNote(c, m.spectrumTimeBaseText())
 			settingsNote(c, fmt.Sprintf("%d 点 · Δf %.6g Hz · %s 窗 · 窗长 %.6g s", s.analyzer.Size(), s.analyzer.SampleRate()/float64(s.analyzer.Size()), s.activeWindow, float64(s.analyzer.Size())/s.analyzer.SampleRate()))
-			// The caveat is stated once beside the rate it qualifies, not repeated
-			// on every frame's status line.
-			if source := s.source; source == "" || source == spectrumSourceForm || source == spectrumSourceArrival {
-				settingsNote(c, "采样率未由设备时间戳锁定：频率轴按此值绘制，无法排除混叠")
+			if s.decimateFactor > 1 {
+				settingsNote(c, fmt.Sprintf("抽取 %d× · 有效采样率 %.6g Hz · 带宽 %.6g Hz", s.decimateFactor, s.analyzer.SampleRate(), s.analyzer.SampleRate()/2))
+			} else if s.activeSpan > 0 {
+				settingsNote(c, fmt.Sprintf("带宽 %.6g Hz", s.analyzer.SampleRate()/2))
 			}
 		}
 		settingsSection(c, "采集与分析", "应用后重启分析", func() {
@@ -227,23 +222,25 @@ func (m *Model) renderSpectrumSettings(c *ui.Context) {
 				m.spectrumApply()
 			}
 			ui.Row(c).Gap(8).Children(func() {
-				settingsField(c, "FFT 点数", "频谱点数", &s.Size, 82)
+				settingsSelect(c, "FFT 点数", "频谱点数", &s.Size, spectrumFFTSizes, 82)
 				settingsField(c, "重叠 %", "频谱重叠率百分比", &s.Overlap, 70)
 			})
 			ui.Row(c).Gap(8).Children(func() {
-				if !m.virtualDeviceConfigured() && !m.recording.replayDisplay {
-					settingsField(c, "指定采样率 Hz（实测前回退）", "频谱采样率 Hz", &s.Rate, 110)
-				}
+				settingsField(c, "有效带宽 Hz（留空或 0 = 全带宽）", "频谱有效带宽 Hz", &s.Span, 110)
 				settingsField(c, "平均次数", "频谱平均次数", &s.Average, 82)
 			})
-			settingsSelect(c, "窗函数", "频谱窗函数", &s.Window, []string{"矩形", "Hann", "Blackman-Harris", "Flat-top"}, settingsControlWidth)
-			settingsSelect(c, "数值", "频谱数值", &s.Quantity, []string{"峰值", "RMS", "PSD", "ASD"}, settingsControlWidth)
+			ui.Row(c).Gap(8).Children(func() {
+				if !m.virtualDeviceConfigured() && !m.recording.replayDisplay {
+					settingsField(c, "采样率 Hz", "频谱采样率 Hz", &s.Rate, 110)
+				}
+				settingsSelect(c, "窗函数", "频谱窗函数", &s.Window, []string{"矩形", "Hann", "Blackman-Harris", "Flat-top"}, 130)
+				settingsSelect(c, "数值", "频谱数值", &s.Quantity, []string{"峰值", "RMS", "PSD", "ASD"}, 130)
+			})
 			ui.Row(c).Gap(12).Children(func() {
 				components.Checkbox(c, &s.RemoveDC, "去直流")
 				components.Checkbox(c, &s.Hold, "峰值保持")
 			})
 			settingsAction(c, "应用频谱设置", true, m.spectrumApply)
-			settingsNote(c, "应用会重启采集并清除参考曲线；FFT 点数 4–16384，非 2 的幂向上取整到下一个 2 的幂，Δf = 采样率 / 实际点数")
 		})
 		settingsSection(c, "显示", "坐标轴配置即时生效", func() {
 			ui.Row(c).Gap(8).Children(func() {
@@ -251,27 +248,26 @@ func (m *Model) renderSpectrumSettings(c *ui.Context) {
 				settingsSelect(c, "频率刻度", "频率刻度", &s.FrequencyScale, []string{"线性", "对数"}, 120)
 			})
 			settingsField(c, "平滑 %", "频谱平滑", &s.Smooth, 100)
-			settingsNote(c, "0 关闭；默认 30；越大曲线越稳（仅影响显示曲线与读数）")
 			ui.Row(c).Gap(8).Children(func() {
 				settingsField(c, "频率下限 Hz", "频率下限", &s.FreqLow, 100)
 				settingsField(c, "频率上限 Hz", "频率上限", &s.FreqHigh, 100)
 			})
-			settingsNote(c, "频率范围 0–0 为自动（全带宽 0–奈奎斯特）；这里只改显示范围、不提高分辨率；分辨率由 FFT 点数或选区决定。对数刻度不含 DC，图上的滚轮缩放、拖动平移和双击复位都会写回这两个值")
+
 			if s.Scale != "dB" {
 				ui.Row(c).Gap(8).Children(func() {
 					settingsField(c, "幅度下限", "幅度下限", &s.AmpMin, 100)
 					settingsField(c, "幅度上限", "幅度上限", &s.AmpMax, 100)
 				})
-				settingsNote(c, "线性幅度范围两处留空为自动；填写后纵轴按该范围绘制")
+
 			}
 			ui.Row(c).Gap(8).Children(func() {
 				settingsField(c, "dB 参考值", "dB 参考值", &s.DBReference, 76)
 				settingsField(c, "dB 下限", "dB 显示下限", &s.DBMin, 76)
 				settingsField(c, "dB 上限", "dB 显示上限", &s.DBMax, 76)
 			})
-			settingsNote(c, "dB 参考值须为正数；dB 上下限就是纵轴范围")
+
 		})
-		settingsSection(c, "选区", "需先暂停", func() {
+		settingsSection(c, "选区", "自动暂停", func() {
 			settingsNote(c, m.spectrumSelectionPreview())
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				settingsField(c, "起点（样本序号）", "选区起点", &s.Start, 100)
@@ -280,14 +276,16 @@ func (m *Model) renderSpectrumSettings(c *ui.Context) {
 					m.spectrumSelectAll()
 				}
 			})
-			settingsNote(c, "起点/终点是保留样本的序号（含首尾），不是 Hz；要细看低频可全选样本后用整体频谱，或增大 FFT 点数")
+
 			settingsSelect(c, "选区分析方式", "选区分析方式", &s.SelectionMode, []string{"分窗时频", "选区整体频谱"}, settingsControlWidth)
-			settingsNote(c, "整体频谱使用选区全部样本并零填充到 2 的幂（4–16384 点）；分窗时频忽略末尾不足一窗的样本")
+
 			settingsAction(c, "分析选区", false, m.spectrumSelection)
+			if s.SelectionMessage != "" {
+				components.Text(c, s.SelectionMessage).FontSize(10).TextColor(c.Theme().Warning).Width(settingsControlWidth)
+			}
 		})
-		settingsSection(c, "测量", "最新原始帧", func() {
+		settingsSection(c, "测量", "峰值随显示；功率/THD 取原始帧", func() {
 			components.Checkbox(c, &s.Interpolate, "峰值频率三点插值（保留原频点）")
-			settingsNote(c, "峰值幅度取自单个频点；插值只估计频率，不估计幅度")
 			ui.Row(c).Gap(8).Children(func() {
 				settingsField(c, "频带下限 Hz", "频带下限", &s.BandLow, 100)
 				settingsField(c, "频带上限 Hz", "频带上限", &s.BandHigh, 100)
@@ -322,7 +320,6 @@ func (m *Model) multiSelectChannelDropdown(c *ui.Context) {
 		&s.channelMenu, settingsControlWidth, func(i int, on bool) {
 			m.setSpectrumChannelSelected(i, on)
 		})
-	settingsNote(c, "已选："+m.spectrumSelectedChannelText()+"；勾选即生效")
 }
 
 func spectrumInput(c *ui.Context, caption, label string, value *string, width float32) {

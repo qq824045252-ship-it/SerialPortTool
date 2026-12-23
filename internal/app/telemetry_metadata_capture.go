@@ -147,7 +147,7 @@ func (m *Model) spectrumContinuityBoundary() {
 	device := s.source == spectrumSourceDevice
 	configured := s.configuredInterval
 	m.spectrumClear()
-	if device && configured > 0 && differs(configured, s.interval) {
+	if device && configured > 0 && differs(configured, s.inputInterval) {
 		m.spectrumLockRateFrom(configured, "")
 		s.source = m.spectrumDefaultSource()
 		s.Message = spectrumDeviceFallbackMessage

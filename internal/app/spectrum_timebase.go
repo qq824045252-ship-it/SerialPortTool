@@ -73,7 +73,7 @@ func (m *Model) spectrumDefaultSource() string {
 		return spectrumSourceReplay
 	case m.virtualDeviceLive():
 		return spectrumSourceVirtual
-	case m.arrival.locked() && m.spectrum.interval > 0 && !differs(m.arrival.median(), m.spectrum.interval):
+	case m.arrival.locked() && m.spectrum.inputInterval > 0 && !differs(m.arrival.median(), m.spectrum.inputInterval):
 		return spectrumSourceArrival
 	default:
 		return spectrumSourceForm
@@ -111,7 +111,7 @@ func (m *Model) spectrumReceiveDevice(values []float64, received time.Time, meta
 			}
 		}
 	}
-	if d.shouldLock(s.interval) {
+	if d.shouldLock(s.inputInterval) {
 		m.spectrumLockRateFrom(d.rate.median(), spectrumSourceDevice)
 		// The grid changed, so the current timestamp starts a fresh segment.
 		d.hasLast = false
@@ -138,7 +138,7 @@ func (m *Model) spectrumReceiveDevice(values []float64, received time.Time, meta
 		m.spectrumPushValues(values, d.epoch)
 		return
 	}
-	expected := s.interval.Seconds()
+	expected := s.inputInterval.Seconds()
 	if expected > 0 && dtSeconds > 1.5*expected {
 		s.interrupted = true
 		s.Message = fmt.Sprintf("设备时间间隔 %.6g ms ≠ 假定 %.6g ms，已重新采集本窗；历史在下一个完整窗时清除", dtSeconds*1000, expected*1000)
@@ -169,7 +169,7 @@ func (m *Model) spectrumReceiveDevice(values []float64, received time.Time, meta
 		sample := d.prevV + (value-d.prevV)*fraction
 		// Duration arithmetic keeps every grid timestamp exactly one interval
 		// apart, which the analyzer's continuity check requires.
-		at := d.epoch.Add(time.Duration(d.next) * s.interval)
+		at := d.epoch.Add(time.Duration(d.next) * s.inputInterval)
 		d.scratch = resampleSpectrumValues(d.prevValues, values, fraction, s.channel, sample, d.scratch)
 		m.spectrumPushValues(d.scratch, at)
 		d.next++

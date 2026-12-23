@@ -190,10 +190,20 @@ func TestSpectrumSharedCaptureAndSelection(t *testing.T) {
 	if m.spectrum.Message == "请先暂停频谱采样再分析选区" {
 		t.Fatal(m.spectrum.Message)
 	}
+	// Resuming clears the retained ring, so a selection without samples is
+	// rejected before auto-pausing.
 	m.SpectrumTogglePause()
 	m.spectrumSelection()
-	if m.spectrum.Message != "请先暂停频谱采样再分析选区" {
-		t.Fatal(m.spectrum.Message)
+	if m.spectrum.paused || !strings.Contains(m.spectrum.SelectionMessage, "暂无保留样本") {
+		t.Fatalf("empty selection: paused=%v message=%q", m.spectrum.paused, m.spectrum.SelectionMessage)
+	}
+	// Once samples are retained, analyzing a selection auto-pauses and runs.
+	for i := 0; i < 8; i++ {
+		m.receiveTelemetryPacket(TelemetryPacket{Names: []string{"x"}, Values: []float64{math.Sin(2 * math.Pi * float64(i) / 8)}}, time.Now())
+	}
+	m.spectrumSelection()
+	if !m.spectrum.paused || m.spectrum.SelectionMessage != "" {
+		t.Fatalf("auto-pause selection failed: paused=%v message=%q", m.spectrum.paused, m.spectrum.SelectionMessage)
 	}
 }
 
@@ -705,33 +715,46 @@ func TestSpectrumSelectionMessageSurvivesLiveFrames(t *testing.T) {
 	for i := 0; i < 8; i++ {
 		m.receiveTelemetryPacket(TelemetryPacket{Names: []string{"x"}, Values: []float64{float64(i)}}, time.Now())
 	}
+	// A short selection is reported on the selection rail and survives live
+	// frames instead of being erased by the transient status line.
 	s.Start, s.End = "0", "5"
 	m.spectrumSelection()
-	if !strings.Contains(s.SelectionMessage, "请先暂停") {
-		t.Fatalf("selection rejection missing: %q", s.SelectionMessage)
+	if !s.paused {
+		t.Fatal("selection analysis did not auto-pause")
 	}
-	// One more full live window clears Message but must keep the rejection on
-	// the notice line.
-	for i := 0; i < 8; i++ {
-		m.receiveTelemetryPacket(TelemetryPacket{Names: []string{"x"}, Values: []float64{float64(i)}}, time.Now())
-	}
-	if s.Message == "请先暂停频谱采样再分析选区" {
-		t.Fatal("test setup did not clear the transient status")
-	}
-	notice, warning := m.spectrumNoticeText()
-	if !warning || !strings.Contains(notice, "请先暂停") {
-		t.Fatalf("selection rejection erased by live frame: notice=%q warning=%v", notice, warning)
-	}
-	// Pausing and selecting only 6 samples must explain the frame requirement
-	// and keep it visible across the next frame.
-	m.SpectrumTogglePause()
-	s.Start, s.End = "0", "5"
-	m.spectrumSelection()
 	if !strings.Contains(s.SelectionMessage, "至少包含 8 个连续样本") || !strings.Contains(s.SelectionMessage, "当前只选了 6 个") {
 		t.Fatalf("short selection not explained: %q", s.SelectionMessage)
 	}
-	if notice, warning := m.spectrumNoticeText(); !warning || !strings.Contains(notice, s.SelectionMessage) {
-		t.Fatalf("selection rejection not shown: %q", notice)
+	for i := 0; i < 8; i++ {
+		m.receiveTelemetryPacket(TelemetryPacket{Names: []string{"x"}, Values: []float64{float64(i)}}, time.Now())
+	}
+	if !strings.Contains(s.SelectionMessage, "至少包含 8 个连续样本") {
+		t.Fatalf("selection message lost: %q", s.SelectionMessage)
+	}
+}
+
+func TestSpectrumSelectionAutoPausesAndTrimsWhitespace(t *testing.T) {
+	m := New(nil, nil)
+	s := &m.spectrum
+	s.Size, s.Rate = "8", "64"
+	m.spectrumApply()
+	for i := 0; i < 8; i++ {
+		m.receiveTelemetryPacket(TelemetryPacket{Names: []string{"x"}, Values: []float64{math.Sin(2 * math.Pi * float64(i) / 8)}}, time.Now())
+	}
+	s.Start, s.End = " 0 ", " 7 "
+	m.spectrumSelection()
+	if !s.paused || s.SelectionMessage != "" {
+		t.Fatalf("auto-pause selection failed: paused=%v message=%q", s.paused, s.SelectionMessage)
+	}
+	if len(s.last.Frequencies) != 5 || math.Abs(s.last.Amplitudes[1]-1) > 1e-9 {
+		t.Fatalf("trimmed selection spectrum wrong: %v %s", s.last.Amplitudes, s.Message)
+	}
+	// Toggling pause clears a leftover selection message.
+	m.SpectrumTogglePause()
+	s.SelectionMessage = "old"
+	m.SpectrumTogglePause()
+	if s.SelectionMessage != "" {
+		t.Fatalf("pause did not clear selection message: %q", s.SelectionMessage)
 	}
 }
 

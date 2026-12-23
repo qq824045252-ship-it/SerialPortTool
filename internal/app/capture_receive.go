@@ -164,5 +164,5 @@ func (m *Model) virtualDeviceConfigured() bool {
 // read, so host read times say nothing about sample spacing.
 func (m *Model) virtualGridSampling() bool {
 	s := &m.spectrum
-	return m.virtualDeviceLive() && s.virtualRate && s.interval > 0
+	return m.virtualDeviceLive() && s.virtualRate && s.inputInterval > 0
 }

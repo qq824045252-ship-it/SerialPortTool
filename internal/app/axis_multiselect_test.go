@@ -335,8 +335,8 @@ func TestSpectrumLiveFFTSizeUpTo16384(t *testing.T) {
 	if s.analyzer == nil || s.analyzer.Size() != 4096 || s.size != 4096 || s.ConfigError != "" {
 		t.Fatalf("non-power-of-two FFT not rounded up: analyzer=%v size=%d config=%q", s.analyzer != nil, s.size, s.ConfigError)
 	}
-	if s.Size != "2560" {
-		t.Fatalf("requested point count changed to %q", s.Size)
+	if s.Size != "4096" {
+		t.Fatalf("requested point count not synced to the rounded size: %q", s.Size)
 	}
 	if !strings.Contains(s.Message, "取整") || !strings.Contains(s.Message, "4096") || !strings.Contains(s.Message, "Δf") {
 		t.Fatalf("rounded FFT size not reported: %q", s.Message)
