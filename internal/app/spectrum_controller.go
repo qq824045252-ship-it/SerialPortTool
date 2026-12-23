@@ -20,22 +20,27 @@ const (
 	// maxSpectrumWholeFrameSize is the largest padded FFT a whole-selection
 	// analysis may use. It covers any selection the spectrum ring can retain.
 	maxSpectrumWholeFrameSize = 16384
+	// maxLiveSpectrumFFTSize is the largest live frame. Higher point counts give
+	// finer Δf = sampleRate / N (0.0305 Hz at 500 Hz with 16384 points).
+	maxLiveSpectrumFFTSize = 16384
 )
 
 // spectrumOverlayState is one extra channel analysed on the same live grid as
 // the primary channel. Selection and measurement stay on the primary.
 type spectrumOverlayState struct {
-	channel      int
-	liveValues   []float64
-	maxAbs       float64
-	last         Spectrum
-	averaged     []float64
-	held         []float64
-	display      []float64
-	history      [][]float64
-	historyTimes []time.Time
-	count        int
-	window       []float64
+	channel        int
+	liveValues     []float64
+	maxAbs         float64
+	peakUnreliable bool
+	smoothed       []float64
+	last           Spectrum
+	averaged       []float64
+	held           []float64
+	display        []float64
+	history        [][]float64
+	historyTimes   []time.Time
+	count          int
+	window         []float64
 }
 
 // spectrumState is owned by the UI thread, as is the retained selection
@@ -54,9 +59,11 @@ type spectrumState struct {
 	Mode, SelectionMode                                                              string
 	Window, Quantity, Scale, FrequencyScale                                          string
 	FreqLow, FreqHigh, BandLow, BandHigh, Fundamental, Harmonics, HalfWidth, Average string
+	Smooth                                                                           string
 	AmpMin, AmpMax                                                                   string
 	DBReference, DBMin, DBMax                                                        string
 	DisplayError                                                                     string
+	ConfigError                                                                      string
 	RemoveDC, Hold, Advanced, Interpolate                                            bool
 	paused                                                                           bool
 	OverlayChannels                                                                  []int
@@ -67,6 +74,8 @@ type spectrumState struct {
 	activeQuantity, activeScale, activeWindow                                        string
 	activeAverage                                                                    int
 	activeReference                                                                  float64
+	smoothWeight                                                                     float64
+	display, smoothed                                                                []float64
 	activeHold, activeRemoveDC                                                       bool
 	overlap                                                                          int
 	Measurement                                                                      string
@@ -104,7 +113,7 @@ type spectrumState struct {
 }
 
 func (m *Model) spectrumInit() {
-	m.spectrum = spectrumState{Channel: "1", Size: "256", Overlap: "50", Start: "0", End: "255", Mode: "频谱", SelectionMode: "分窗时频", Window: "Hann", Quantity: "峰值", Scale: "线性", FrequencyScale: "线性", RemoveDC: true, Average: "1", DBReference: "1", DBMin: "-120", DBMax: "20", FreqLow: "0", FreqHigh: "0", AmpMin: "", AmpMax: "", BandLow: "0", BandHigh: "0", Fundamental: "", Harmonics: "2", HalfWidth: "1", Message: "", plot: uikit.NewSpectrumPlot()}
+	m.spectrum = spectrumState{Channel: "1", Size: "256", Overlap: "50", Start: "0", End: "255", Mode: "频谱", SelectionMode: "分窗时频", Window: "Hann", Quantity: "峰值", Scale: "线性", FrequencyScale: "线性", RemoveDC: true, Average: "1", Smooth: "0", DBReference: "1", DBMin: "-120", DBMax: "20", FreqLow: "0", FreqHigh: "0", AmpMin: "", AmpMax: "", BandLow: "0", BandHigh: "0", Fundamental: "", Harmonics: "2", HalfWidth: "1", Message: "", plot: uikit.NewSpectrumPlot()}
 	// A wheel zoom or drag on the plot is an axis edit: mirroring it into the
 	// 显示 form keeps the typed range, the toolbar and the drawn axis the same
 	// window instead of two competing ones.
@@ -200,6 +209,8 @@ func (s *spectrumState) resetOverlayCapture() {
 		}
 		ov.last = Spectrum{}
 		ov.averaged, ov.held, ov.display, ov.window = nil, nil, nil, nil
+		ov.smoothed = nil
+		ov.maxAbs, ov.peakUnreliable = 0, false
 		ov.history, ov.historyTimes = nil, nil
 		ov.count = 0
 	}
@@ -233,6 +244,7 @@ func (s *spectrumState) spectrumSyncOverlayStates() {
 			}
 			state.last = Spectrum{}
 			state.averaged, state.held, state.display, state.window = nil, nil, nil, nil
+			state.smoothed = nil
 			state.count = 0
 		}
 		next = append(next, state)
@@ -311,6 +323,13 @@ func (m *Model) spectrumPrimeOverlay(ov *spectrumOverlayState) {
 	ov.window = window
 	ov.maxAbs = maxAbs
 	ov.last = result
+	peakIndex := 0
+	for i := 1; i < len(result.Amplitudes); i++ {
+		if result.Amplitudes[i] > result.Amplitudes[peakIndex] {
+			peakIndex = i
+		}
+	}
+	ov.peakUnreliable = result.Amplitudes[peakIndex] <= maxAbs*1e-9
 	m.updateOverlayDisplay(ov, result)
 }
 
@@ -341,13 +360,14 @@ func (s *spectrumState) spectrumDropHistory() {
 	s.lastAnalyzer, s.lastPadded = nil, 0
 	s.peakUnreliable = false
 	s.averaged, s.held = nil, nil
+	s.display, s.smoothed = nil, nil
 	s.averageCount = 0
 	s.Measurement = ""
 	for i := range s.overlays {
 		ov := &s.overlays[i]
 		ov.history, ov.historyTimes = nil, nil
 		ov.last = Spectrum{}
-		ov.averaged, ov.held, ov.display = nil, nil, nil
+		ov.averaged, ov.held, ov.display, ov.smoothed = nil, nil, nil, nil
 		ov.count = 0
 	}
 	s.plot.SetHistory(nil, 0, 0)
@@ -533,6 +553,13 @@ func spectrumChannelIndex(value string) (int, bool) {
 	return n, true
 }
 
+// applyError keeps a validation failure visible in the settings rail even when
+// live analysis resets the transient status line on its next window.
+func (s *spectrumState) applyError(msg string) {
+	s.Message = msg
+	s.ConfigError = msg
+}
+
 func (m *Model) spectrumApply() {
 	s := &m.spectrum
 	virtual := m.virtualDeviceLive()
@@ -541,41 +568,42 @@ func (m *Model) spectrumApply() {
 		rateText = strconv.FormatFloat(1/streamingInterval(m.SelectedRate).Seconds(), 'f', -1, 64)
 	}
 	channel, okChannel := spectrumChannelIndex(s.Channel)
-	size, e2 := strconv.Atoi(s.Size)
+	size, e2 := strconv.Atoi(strings.TrimSpace(s.Size))
 	rate, err := strconv.ParseFloat(rateText, 64)
 	if err != nil || math.IsNaN(rate) || math.IsInf(rate, 0) || rate < .001 || rate > 1000000 {
-		s.Message = "请输入 0.001–1000000 Hz 的采样率并应用"
+		s.applyError("请输入 0.001–1000000 Hz 的采样率并应用")
 		return
 	}
 	maxChannel := len(m.captureOrder)
 	if maxChannel < 1 {
 		maxChannel = 1
 	}
-	if !okChannel || channel < 1 || channel > maxChannel || e2 != nil || size < 4 || size > 2048 || size&(size-1) != 0 {
-		s.Message = fmt.Sprintf("通道须为 1–%d；点数须为 4–2048 的 2 的幂", maxChannel)
+	if !okChannel || channel < 1 || channel > maxChannel || e2 != nil || size < 4 || size > maxLiveSpectrumFFTSize || size&(size-1) != 0 {
+		s.applyError(fmt.Sprintf("通道须为 1–%d；点数须为 4–%d 的 2 的幂", maxChannel, maxLiveSpectrumFFTSize))
 		return
 	}
 	overlapPercent, overlapErr := strconv.ParseFloat(s.Overlap, 64)
 	if overlapErr != nil || math.IsNaN(overlapPercent) || math.IsInf(overlapPercent, 0) || overlapPercent < 0 || overlapPercent >= 100 {
-		s.Message = "重叠率须为 0（含）至 100（不含）的百分数"
+		s.applyError("重叠率须为 0（含）至 100（不含）的百分数")
 		return
 	}
 	overlap := int(float64(size) * overlapPercent / 100)
 	if windowsPerSecond := rate / float64(size-overlap); windowsPerSecond > maxLiveSpectrumWindowsPerSecond || windowsPerSecond*float64(size) > maxLiveSpectrumSamplesPerSecond {
-		s.Message = fmt.Sprintf("实时频谱最多每秒 %d 窗、处理 %d 个点；请降低采样率或重叠率，或调整点数", maxLiveSpectrumWindowsPerSecond, maxLiveSpectrumSamplesPerSecond)
+		s.applyError(fmt.Sprintf("实时频谱最多每秒 %d 窗、处理 %d 个点；请降低采样率或重叠率，或调整点数", maxLiveSpectrumWindowsPerSecond, maxLiveSpectrumSamplesPerSecond))
 		return
 	}
 	average, avgErr := strconv.Atoi(s.Average)
 	if avgErr != nil || average < 1 || average > 1024 {
-		s.Message = "平均次数须为 1–1024"
+		s.applyError("平均次数须为 1–1024")
 		return
 	}
 	interval := time.Duration(float64(time.Second) / rate)
 	analyzer, err := NewSpectrumAnalyzerWithOptions(size, 1/interval.Seconds(), SpectrumOptions{Window: spectrumWindow(s.Window), RemoveDC: s.RemoveDC})
 	if err != nil {
-		s.Message = "分析设置无效：" + err.Error()
+		s.applyError("分析设置无效：" + err.Error())
 		return
 	}
+	s.ConfigError = ""
 	s.plot.ClearReference()
 	s.Rate = rateText
 	s.virtualRate = virtual
@@ -706,6 +734,19 @@ func (m *Model) spectrumDisplay() {
 			s.plot.SetDecibels(false, 0, 0, 1)
 		}
 		s.activeScale = s.Scale
+	}
+	// Smoothing is a display setting: 0 disables it, 1–99 is the retained
+	// fraction of the previous frame (larger = calmer curve).
+	s.smoothWeight = 0
+	if text := strings.TrimSpace(s.Smooth); text != "" {
+		v, err := strconv.ParseFloat(text, 64)
+		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v >= 100 {
+			if note == "" {
+				note = "平滑须为 0–99 的百分数"
+			}
+		} else {
+			s.smoothWeight = v / 100
+		}
 	}
 	s.DisplayError = note
 }
@@ -983,13 +1024,20 @@ func (m *Model) spectrumAnalyzeOverlays(analyzer *SpectrumAnalyzer) {
 			if result, err := analyzer.Analyze(window); err == nil {
 				ov.maxAbs = maxAbs
 				ov.last = result
+				peakIndex := 0
+				for i := 1; i < len(result.Amplitudes); i++ {
+					if result.Amplitudes[i] > result.Amplitudes[peakIndex] {
+						peakIndex = i
+					}
+				}
+				ov.peakUnreliable = result.Amplitudes[peakIndex] <= maxAbs*1e-9
 				m.updateOverlayDisplay(ov, result)
 				display = append([]float64(nil), ov.display...)
 			}
 		}
 		if display == nil {
 			ov.last = Spectrum{}
-			ov.averaged, ov.held, ov.display = nil, nil, nil
+			ov.averaged, ov.held, ov.display, ov.smoothed = nil, nil, nil, nil
 			ov.count = 0
 		}
 		ov.history = append(ov.history, display)
@@ -1037,7 +1085,25 @@ func (m *Model) updateOverlayDisplay(ov *spectrumOverlayState, result Spectrum) 
 	} else {
 		ov.held = nil
 	}
+	display = smoothBins(s.smoothWeight, display, &ov.smoothed)
 	ov.display = display
+}
+
+// smoothBins blends the previous displayed bins with the new frame using the
+// configured retained fraction. weight <= 0 disables smoothing.
+func smoothBins(weight float64, bins []float64, state *[]float64) []float64 {
+	if weight <= 0 {
+		*state = (*state)[:0]
+		return bins
+	}
+	if len(*state) != len(bins) {
+		*state = append((*state)[:0], bins...)
+		return *state
+	}
+	for i := range bins {
+		(*state)[i] = weight*(*state)[i] + (1-weight)*bins[i]
+	}
+	return *state
 }
 
 // spectrumSyncPlotOverlays publishes every analyzed overlay curve to the plot.
@@ -1200,6 +1266,7 @@ func (m *Model) spectrumLockRateFrom(interval time.Duration, source string) {
 	s.last, s.lastAnalyzer, s.lastPadded = Spectrum{}, nil, 0
 	s.peakUnreliable = false
 	s.averaged, s.held = nil, nil
+	s.display, s.smoothed = nil, nil
 	s.averageCount = 0
 	s.liveStart, s.liveCount = 0, 0
 	s.liveNext, s.liveArrival = time.Time{}, time.Time{}
@@ -1261,6 +1328,7 @@ func (m *Model) spectrumSelection() {
 	s.historyTimes = nil
 	s.historyRaw = false
 	s.averaged, s.held = nil, nil
+	s.display, s.smoothed = nil, nil
 	s.averageCount = 0
 	for i := range s.overlays {
 		s.overlays[i].history, s.overlays[i].historyTimes = nil, nil
@@ -1425,7 +1493,9 @@ func (m *Model) spectrumUpdatePlot(result Spectrum, live bool) {
 	} else {
 		s.held = nil
 	}
-	s.plot.SetSpectrum(display, result.Frequencies[len(result.Frequencies)-1])
+	display = smoothBins(s.smoothWeight, display, &s.smoothed)
+	s.display = append(s.display[:0], display...)
+	s.plot.SetSpectrum(s.display, result.Frequencies[len(result.Frequencies)-1])
 	if live {
 		m.spectrumSyncPlotOverlays()
 	} else {
@@ -1453,11 +1523,11 @@ func (s *spectrumState) spectrumQuantityBins(r Spectrum) []float64 {
 	return append([]float64(nil), values...)
 }
 
-// channelPeakText returns a compact band-peak reading for one channel's raw
-// spectrum, sharing the band fields and displayed quantity with the primary
-// measurement.
-func (s *spectrumState) channelPeakText(r Spectrum, maxAbs float64, unreliable bool) string {
-	if len(r.Frequencies) < 2 {
+// channelPeakText returns a compact band-peak reading from the displayed bins
+// (after average/peak-hold/smoothing), so the readout follows the plotted curve
+// instead of jumping on every raw frame.
+func (s *spectrumState) channelPeakText(r Spectrum, bins []float64, unreliable bool) string {
+	if len(r.Frequencies) < 2 || len(bins) == 0 {
 		return "等待"
 	}
 	low, e1 := strconv.ParseFloat(s.BandLow, 64)
@@ -1465,18 +1535,32 @@ func (s *spectrumState) channelPeakText(r Spectrum, maxAbs float64, unreliable b
 	if e1 != nil || e2 != nil {
 		return "频带范围无效"
 	}
+	if low < 0 || high < low || high > r.Frequencies[len(r.Frequencies)-1] {
+		return "频带范围无效"
+	}
 	if high == 0 && low == 0 {
 		high = r.Frequencies[len(r.Frequencies)-1]
 	}
-	peak, err := r.Peak(low, high)
-	if err != nil || peak.Amplitude == 0 || unreliable || (maxAbs > 0 && peak.Amplitude <= maxAbs*1e-9) {
+	limit := min(len(bins), len(r.Frequencies))
+	peakBin := -1
+	for i := 0; i < limit; i++ {
+		hz := r.Frequencies[i]
+		if hz < low || hz > high {
+			continue
+		}
+		v := bins[i]
+		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+			continue
+		}
+		if peakBin < 0 || v > bins[peakBin] {
+			peakBin = i
+		}
+	}
+	if peakBin < 0 || bins[peakBin] <= 0 || unreliable {
 		return "无可靠谱峰"
 	}
-	values, _, unit := s.measurementSeries(r)
-	if peak.Bin < 0 || peak.Bin >= len(values) {
-		return "无可靠谱峰"
-	}
-	return fmt.Sprintf("%.6g Hz · %.5g %s", peak.Frequency, values[peak.Bin], unit)
+	_, _, unit := s.measurementSeries(r)
+	return fmt.Sprintf("%.6g Hz · %.5g %s", r.Frequencies[peakBin], bins[peakBin], unit)
 }
 
 // spectrumChannelReadouts builds one peak line for every selected channel, in
@@ -1487,14 +1571,14 @@ func (m *Model) spectrumChannelReadouts() []spectrumChannelReadout {
 	out = append(out, spectrumChannelReadout{
 		Channel: s.channel,
 		Label:   m.spectrumChannelLabel(s.channel),
-		Value:   s.channelPeakText(s.last, 0, s.peakUnreliable),
+		Value:   s.channelPeakText(s.last, s.display, s.peakUnreliable),
 	})
 	for i := range s.overlays {
 		ov := &s.overlays[i]
 		out = append(out, spectrumChannelReadout{
 			Channel: ov.channel,
 			Label:   m.spectrumChannelLabel(ov.channel),
-			Value:   s.channelPeakText(ov.last, ov.maxAbs, false),
+			Value:   s.channelPeakText(ov.last, ov.display, ov.peakUnreliable),
 		})
 	}
 	return out

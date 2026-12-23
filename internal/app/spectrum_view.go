@@ -174,7 +174,11 @@ func (m *Model) spectrumNoticeText() (text string, warning bool) {
 	if m.selectionMsg != "" {
 		parts = append(parts, m.selectionMsg)
 	}
-	if s.Message != "" {
+	if s.ConfigError != "" {
+		parts = append(parts, s.ConfigError)
+		warning = true
+	}
+	if s.Message != "" && s.Message != s.ConfigError {
 		parts = append(parts, s.Message)
 	}
 	if s.DisplayError != "" {
@@ -229,13 +233,15 @@ func (m *Model) renderSpectrumSettings(c *ui.Context) {
 				components.Checkbox(c, &s.Hold, "峰值保持")
 			})
 			settingsAction(c, "应用频谱设置", true, m.spectrumApply)
-			settingsNote(c, "应用会重启采集并清除参考曲线")
+			settingsNote(c, "应用会重启采集并清除参考曲线；FFT 点数须为 4–16384 的 2 的幂，Δf = 采样率 / 点数")
 		})
 		settingsSection(c, "显示", "坐标轴配置即时生效", func() {
 			ui.Row(c).Gap(8).Children(func() {
 				settingsSelect(c, "幅度刻度", "幅度刻度", &s.Scale, []string{"线性", "dB"}, 120)
 				settingsSelect(c, "频率刻度", "频率刻度", &s.FrequencyScale, []string{"线性", "对数"}, 120)
 			})
+			settingsField(c, "平滑 %", "频谱平滑", &s.Smooth, 100)
+			settingsNote(c, "0 关闭；越大曲线越稳（仅影响显示曲线与读数）")
 			ui.Row(c).Gap(8).Children(func() {
 				settingsField(c, "频率下限 Hz", "频率下限", &s.FreqLow, 100)
 				settingsField(c, "频率上限 Hz", "频率上限", &s.FreqHigh, 100)

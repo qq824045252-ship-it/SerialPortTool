@@ -287,6 +287,46 @@ func TestSpectrumWindowDropdownAppliesSelection(t *testing.T) {
 	}
 }
 
+func TestSpectrumSmoothingStabilizesDisplay(t *testing.T) {
+	m := New(nil, nil)
+	s := &m.spectrum
+	s.Smooth = "80"
+	m.spectrumDisplay()
+	if s.DisplayError != "" || math.Abs(s.smoothWeight-0.8) > 1e-12 {
+		t.Fatalf("smooth setup: weight=%v err=%q", s.smoothWeight, s.DisplayError)
+	}
+	s.activeQuantity = "峰值"
+	freqs := []float64{0, 1, 2, 3, 4}
+	m.spectrumUpdatePlot(Spectrum{Frequencies: freqs, Amplitudes: []float64{0, 0, 1, 0, 0}}, true)
+	if math.Abs(s.display[2]-1) > 1e-12 {
+		t.Fatalf("first smoothed frame = %v, want 1", s.display[2])
+	}
+	m.spectrumUpdatePlot(Spectrum{Frequencies: freqs, Amplitudes: []float64{0, 0, 5, 0, 0}}, true)
+	if math.Abs(s.display[2]-1.8) > 1e-12 {
+		t.Fatalf("smoothed frame = %v, want 0.8*1+0.2*5=1.8", s.display[2])
+	}
+	s.Smooth = "bad"
+	m.spectrumDisplay()
+	if !strings.Contains(s.DisplayError, "平滑") {
+		t.Fatalf("invalid smoothing not reported: %q", s.DisplayError)
+	}
+}
+
+func TestSpectrumLiveFFTSizeUpTo16384(t *testing.T) {
+	m := New(nil, nil)
+	s := &m.spectrum
+	s.Size, s.Rate = "4096", "500"
+	m.spectrumApply()
+	if s.analyzer == nil || s.analyzer.Size() != 4096 || s.ConfigError != "" {
+		t.Fatalf("4096-point live FFT rejected: analyzer=%v msg=%q config=%q", s.analyzer != nil, s.Message, s.ConfigError)
+	}
+	s.Size = "2560"
+	m.spectrumApply()
+	if !strings.Contains(s.ConfigError, "2 的幂") {
+		t.Fatalf("non-power-of-two FFT not explained: %q", s.ConfigError)
+	}
+}
+
 func TestSpectrumLinearAmplitudeRangeConfigurable(t *testing.T) {
 	m := New(nil, nil)
 	s := &m.spectrum
