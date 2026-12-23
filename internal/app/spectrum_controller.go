@@ -39,6 +39,7 @@ type spectrumOverlayState struct {
 	smoothed       []float64
 	last           Spectrum
 	averaged       []float64
+	avgSq          []float64
 	held           []float64
 	display        []float64
 	history        [][]float64
@@ -94,7 +95,7 @@ type spectrumState struct {
 	overlap                                   int
 	Measurement                               string
 	last                                      Spectrum
-	averaged, held                            []float64
+	averaged, avgSq, held                     []float64
 	averageCount                              int
 	plot                                      *uikit.SpectrumPlot
 	analyzer                                  *SpectrumAnalyzer
@@ -135,7 +136,7 @@ type spectrumState struct {
 }
 
 func (m *Model) spectrumInit() {
-	m.spectrum = spectrumState{Channel: "1", Size: "256", Overlap: "50", Span: "", Start: "0", End: "255", Mode: "频谱", SelectionMode: "分窗时频", Window: "Hann", Quantity: "峰值", Scale: "线性", FrequencyScale: "线性", RemoveDC: true, Average: "1", Smooth: "30", DBReference: "1", DBMin: "", DBMax: "", FreqLow: "0", FreqHigh: "0", AmpMin: "", AmpMax: "", BandLow: "0", BandHigh: "0", Fundamental: "", Harmonics: "2", HalfWidth: "1", Message: "", plot: uikit.NewSpectrumPlot()}
+	m.spectrum = spectrumState{Channel: "1", Size: "256", Overlap: "50", Span: "", Start: "0", End: "255", Mode: "频谱", SelectionMode: "分窗时频", Window: "Hann", Quantity: "峰值", Scale: "线性", FrequencyScale: "线性", RemoveDC: true, Average: "1", Smooth: "0", DBReference: "1", DBMin: "", DBMax: "", FreqLow: "0", FreqHigh: "0", AmpMin: "", AmpMax: "", BandLow: "0", BandHigh: "0", Fundamental: "", Harmonics: "2", HalfWidth: "1", Message: "", plot: uikit.NewSpectrumPlot()}
 	// A wheel zoom or drag on the plot is an axis edit: mirroring it into the
 	// 显示 form keeps the typed range, the toolbar and the drawn axis the same
 	// window instead of two competing ones.
@@ -233,7 +234,7 @@ func (s *spectrumState) resetOverlayCapture() {
 			ov.liveValues[j] = math.NaN()
 		}
 		ov.last = Spectrum{}
-		ov.averaged, ov.held, ov.display, ov.window = nil, nil, nil, nil
+		ov.averaged, ov.avgSq, ov.held, ov.display, ov.window = nil, nil, nil, nil, nil
 		ov.smoothed = nil
 		ov.maxAbs, ov.peakUnreliable = 0, false
 		ov.history, ov.historyTimes = nil, nil
@@ -268,7 +269,7 @@ func (s *spectrumState) spectrumSyncOverlayStates() {
 				copy(state.liveValues, s.channelRings[ch])
 			}
 			state.last = Spectrum{}
-			state.averaged, state.held, state.display, state.window = nil, nil, nil, nil
+			state.averaged, state.avgSq, state.held, state.display, state.window = nil, nil, nil, nil, nil
 			state.smoothed = nil
 			state.count = 0
 		}
@@ -384,7 +385,7 @@ func (s *spectrumState) spectrumDropHistory() {
 	s.last = Spectrum{}
 	s.lastAnalyzer, s.lastPadded = nil, 0
 	s.peakUnreliable = false
-	s.averaged, s.held = nil, nil
+	s.averaged, s.avgSq, s.held = nil, nil, nil
 	s.display, s.smoothed = nil, nil
 	s.averageCount = 0
 	s.Measurement = ""
@@ -392,7 +393,7 @@ func (s *spectrumState) spectrumDropHistory() {
 		ov := &s.overlays[i]
 		ov.history, ov.historyTimes = nil, nil
 		ov.last = Spectrum{}
-		ov.averaged, ov.held, ov.display, ov.smoothed = nil, nil, nil, nil
+		ov.averaged, ov.avgSq, ov.held, ov.display, ov.smoothed = nil, nil, nil, nil, nil
 		ov.count = 0
 	}
 	s.plot.SetHistory(nil, 0, 0)
@@ -1158,7 +1159,7 @@ func (m *Model) spectrumPushDecimated(values []float64, at time.Time) {
 		source := (s.liveStart + i) % s.size
 		s.liveWindowValues[i], s.liveWindowTimes[i] = s.liveValues[source], s.liveTimes[source]
 	}
-	m.spectrumAnalyzeSamples(s.liveWindowValues, s.liveWindowTimes, s.analyzer, 0, true)
+	m.spectrumAnalyzeSamples(s.liveWindowValues, s.liveWindowTimes, s.analyzer, true)
 	if len(s.history) > 0 {
 		m.spectrumAnalyzeOverlays(s.analyzer)
 	}
@@ -1247,7 +1248,7 @@ func (m *Model) spectrumAnalyzeOverlays(analyzer *SpectrumAnalyzer) {
 		}
 		if display == nil {
 			ov.last = Spectrum{}
-			ov.averaged, ov.held, ov.display, ov.smoothed = nil, nil, nil, nil
+			ov.averaged, ov.avgSq, ov.held, ov.display, ov.smoothed = nil, nil, nil, nil, nil
 			ov.count = 0
 		}
 		ov.history = append(ov.history, display)
@@ -1265,7 +1266,9 @@ func (m *Model) spectrumAnalyzeOverlays(analyzer *SpectrumAnalyzer) {
 }
 
 // updateOverlayDisplay mirrors the primary channel's average and peak-hold
-// semantics for one overlay result.
+// semantics for one overlay result. Amplitude-like quantities (peak, RMS, ASD)
+// average in the power domain and take the square root; PSD is already a power
+// quantity and averages linearly.
 func (m *Model) updateOverlayDisplay(ov *spectrumOverlayState, result Spectrum) {
 	s := &m.spectrum
 	values := spectrumResultValues(result, s.activeQuantity)
@@ -1273,13 +1276,37 @@ func (m *Model) updateOverlayDisplay(ov *spectrumOverlayState, result Spectrum) 
 	if n < 1 || n > 1024 {
 		n = 1
 	}
+	powerAverage := n > 1 && s.activeQuantity != "PSD"
 	if len(ov.averaged) != len(values) {
 		ov.averaged = append([]float64(nil), values...)
+		if powerAverage {
+			ov.avgSq = make([]float64, len(values))
+			for i, v := range values {
+				ov.avgSq[i] = v * v
+				ov.averaged[i] = math.Sqrt(ov.avgSq[i])
+			}
+		} else {
+			ov.avgSq = ov.avgSq[:0]
+		}
 		ov.count = 1
 	} else {
 		ov.count = min(ov.count+1, n)
-		for i, v := range values {
-			ov.averaged[i] += (v - ov.averaged[i]) / float64(ov.count)
+		if powerAverage {
+			if len(ov.avgSq) != len(values) {
+				ov.avgSq = make([]float64, len(values))
+				for i, v := range ov.averaged {
+					ov.avgSq[i] = v * v
+				}
+			}
+			for i, v := range values {
+				ov.avgSq[i] += (v*v - ov.avgSq[i]) / float64(ov.count)
+				ov.averaged[i] = math.Sqrt(ov.avgSq[i])
+			}
+		} else {
+			ov.avgSq = ov.avgSq[:0]
+			for i, v := range values {
+				ov.averaged[i] += (v - ov.averaged[i]) / float64(ov.count)
+			}
 		}
 	}
 	display := ov.averaged
@@ -1344,20 +1371,18 @@ func (m *Model) spectrumAnalyze(frames []selectionCaptureFrame, live bool) {
 		times[i] = f.Time
 		values[i] = f.Value
 	}
-	m.spectrumAnalyzeSamples(values, times, m.spectrum.analyzer, 0, live)
+	m.spectrumAnalyzeSamples(values, times, m.spectrum.analyzer, live)
 }
 
-// spectrumAnalyzeSamples analyzes one frame of a caller-selected analyzer.
-// values must have exactly analyzer.Size() entries; times holds the original
-// samples, so padded > 0 means the trailing values are zero padding. Keeping
-// the analyzer explicit lets a whole-selection spectrum use a padded size while
-// measurements and export report the size that actually produced the bins.
-func (m *Model) spectrumAnalyzeSamples(values []float64, times []time.Time, analyzer *SpectrumAnalyzer, padded int, live bool) {
+// spectrumAnalyzeSamples analyzes one full fixed-size frame with the active
+// analyzer. values must have exactly analyzer.Size() entries and times holds
+// one timestamp per sample.
+func (m *Model) spectrumAnalyzeSamples(values []float64, times []time.Time, analyzer *SpectrumAnalyzer, live bool) {
 	s := &m.spectrum
 	if analyzer == nil {
 		return
 	}
-	if len(values) != analyzer.Size() || len(times) != len(values)-padded || len(times) == 0 {
+	if len(values) != analyzer.Size() || len(times) != len(values) || len(times) == 0 {
 		m.spectrumClear()
 		s.Message = "样本缺失或时间不连续，已拒绝分析并清除时频历史"
 		return
@@ -1375,6 +1400,15 @@ func (m *Model) spectrumAnalyzeSamples(values []float64, times []time.Time, anal
 		s.Message = "分析失败：" + err.Error()
 		return
 	}
+	m.spectrumAcceptFrame(result, values, times, analyzer, 0, live)
+}
+
+// spectrumAcceptFrame installs one analyzed frame as the current spectrum,
+// updates plot history and measurements, and keeps the raw input slice for the
+// scale used by the unreliable-peak caveat. values holds only real samples,
+// never a zero-padded tail.
+func (m *Model) spectrumAcceptFrame(result Spectrum, values []float64, times []time.Time, analyzer *SpectrumAnalyzer, padded int, live bool) {
+	s := &m.spectrum
 	// Do not compress a skipped interval between otherwise valid FFT windows.
 	historyGap := false
 	if live && len(s.historyTimes) > 0 {
@@ -1412,7 +1446,7 @@ func (m *Model) spectrumAnalyzeSamples(values []float64, times []time.Time, anal
 	// measure. The flag is recomputed here because only this frame has the raw
 	// sample scale.
 	maxSample := 0.0
-	for _, value := range values[:len(times)] {
+	for _, value := range values {
 		maxSample = math.Max(maxSample, math.Abs(value))
 	}
 	s.peakUnreliable = result.Amplitudes[peakIndex] <= maxSample*1e-9
@@ -1491,7 +1525,7 @@ func (m *Model) spectrumLockRateFrom(interval time.Duration, source string) {
 	s.historyRaw = false
 	s.last, s.lastAnalyzer, s.lastPadded = Spectrum{}, nil, 0
 	s.peakUnreliable = false
-	s.averaged, s.held = nil, nil
+	s.averaged, s.avgSq, s.held = nil, nil, nil
 	s.display, s.smoothed = nil, nil
 	s.averageCount = 0
 	s.liveStart, s.liveCount = 0, 0
@@ -1566,7 +1600,7 @@ func (m *Model) spectrumSelection() {
 	s.history = nil
 	s.historyTimes = nil
 	s.historyRaw = false
-	s.averaged, s.held = nil, nil
+	s.averaged, s.avgSq, s.held = nil, nil, nil
 	s.display, s.smoothed = nil, nil
 	s.averageCount = 0
 	for i := range s.overlays {
@@ -1577,15 +1611,20 @@ func (m *Model) spectrumSelection() {
 	if whole {
 		// Zero-padding the whole selection keeps every selected sample in one
 		// window; padding narrows the bin spacing but does not add resolution.
+		// The original N sample count owns DC removal, windowing and
+		// normalization, so the padded tail is exact zero and no DC step leaks.
 		padded := spectrumPaddedFrameSize(length)
+		result, err := AnalyzeZeroPadded(values, padded, 1/s.interval.Seconds(), SpectrumOptions{Window: spectrumWindow(s.activeWindow), RemoveDC: s.activeRemoveDC})
+		if err != nil {
+			s.spectrumSelectionError("分析设置无效：" + err.Error())
+			return
+		}
 		analyzer, err := NewSpectrumAnalyzerWithOptions(padded, 1/s.interval.Seconds(), SpectrumOptions{Window: spectrumWindow(s.activeWindow), RemoveDC: s.activeRemoveDC})
 		if err != nil {
 			s.spectrumSelectionError("分析设置无效：" + err.Error())
 			return
 		}
-		samples := make([]float64, padded)
-		copy(samples, values)
-		m.spectrumAnalyzeSamples(samples, times, analyzer, padded-length, false)
+		m.spectrumAcceptFrame(result, values, times, analyzer, padded-length, false)
 		s.Mode = "频谱"
 		s.spectrumStatus(fmt.Sprintf("选区整体频谱：%d 个选中样本零填充到 %d 点", length, padded))
 		return
@@ -1746,7 +1785,10 @@ func spectrumWindow(name string) SpectrumWindow {
 	}
 }
 
-// Average is an exponentially weighted mean in the selected linear quantity.
+// Average is an exponentially weighted mean: amplitude-like quantities (peak,
+// RMS, ASD) average in the power domain and take the square root, so random
+// noise is not biased low and a steady sine keeps its peak amplitude. PSD is
+// already a power quantity and averages linearly.
 func (m *Model) spectrumUpdatePlot(result Spectrum, live bool) {
 	s := &m.spectrum
 	values := result.Amplitudes
@@ -1762,13 +1804,37 @@ func (m *Model) spectrumUpdatePlot(result Spectrum, live bool) {
 	if n < 1 || n > 1024 {
 		n = 1
 	}
+	powerAverage := n > 1 && s.activeQuantity != "PSD"
 	if !live || len(s.averaged) != len(values) {
 		s.averaged = append([]float64(nil), values...)
+		if powerAverage {
+			s.avgSq = make([]float64, len(values))
+			for i, v := range values {
+				s.avgSq[i] = v * v
+				s.averaged[i] = math.Sqrt(s.avgSq[i])
+			}
+		} else {
+			s.avgSq = s.avgSq[:0]
+		}
 		s.averageCount = 1
 	} else {
 		s.averageCount = min(s.averageCount+1, n)
-		for i, v := range values {
-			s.averaged[i] += (v - s.averaged[i]) / float64(s.averageCount)
+		if powerAverage {
+			if len(s.avgSq) != len(values) {
+				s.avgSq = make([]float64, len(values))
+				for i, v := range s.averaged {
+					s.avgSq[i] = v * v
+				}
+			}
+			for i, v := range values {
+				s.avgSq[i] += (v*v - s.avgSq[i]) / float64(s.averageCount)
+				s.averaged[i] = math.Sqrt(s.avgSq[i])
+			}
+		} else {
+			s.avgSq = s.avgSq[:0]
+			for i, v := range values {
+				s.averaged[i] += (v - s.averaged[i]) / float64(s.averageCount)
+			}
 		}
 	}
 	display := s.averaged
@@ -1952,13 +2018,18 @@ func (m *Model) spectrumMeasure() {
 		}
 	}
 	s.Measurement += fmt.Sprintf("；均方 %.5g 输入单位²", power)
-	// Three-point interpolation is defined on amplitude-like bins only.
+	// Three-point interpolation is defined on amplitude-like bins only, and
+	// Flat-top's wide plateau makes a three-point parabola meaningless.
 	if s.Interpolate && !unreliablePeak && !lowFrequencyCaveat && (quantity == "峰值" || quantity == "RMS") {
-		_, frequency, err := r.InterpolatedPeak(low, high)
-		if err != nil {
-			s.Measurement += "；插值不可用：" + err.Error()
+		if spectrumWindow(s.activeWindow) == WindowFlatTop {
+			s.Measurement += "；Flat-top 窗不适用三点频率插值"
 		} else {
-			s.Measurement += fmt.Sprintf("；三点插值 %.6g Hz", frequency)
+			_, frequency, err := r.InterpolatedPeak(low, high)
+			if err != nil {
+				s.Measurement += "；插值不可用：" + err.Error()
+			} else {
+				s.Measurement += fmt.Sprintf("；三点插值 %.6g Hz", frequency)
+			}
 		}
 	}
 	if s.Fundamental == "" {

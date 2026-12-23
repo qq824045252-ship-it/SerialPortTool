@@ -287,11 +287,75 @@ func TestSpectrumWindowDropdownAppliesSelection(t *testing.T) {
 	}
 }
 
+// TestSpectrumPowerAverageForAmplitudeQuantities verifies that averaging
+// amplitude-like quantities (peak, RMS, ASD) happens in the power domain: two
+// frames with amplitudes 1 and 3 average to sqrt(5), not 2. PSD is already a
+// power quantity and stays linear.
+func TestSpectrumPowerAverageForAmplitudeQuantities(t *testing.T) {
+	m := New(nil, nil)
+	s := &m.spectrum
+	s.activeQuantity, s.activeAverage = "峰值", 2
+	freqs := []float64{0, 1, 2, 3, 4}
+	first := Spectrum{Frequencies: freqs, Amplitudes: []float64{0, 1, 0, 0, 0}, PSD: []float64{0, 1, 0, 0, 0}}
+	second := Spectrum{Frequencies: freqs, Amplitudes: []float64{0, 3, 0, 0, 0}, PSD: []float64{0, 9, 0, 0, 0}}
+	m.spectrumUpdatePlot(first, true)
+	m.spectrumUpdatePlot(second, true)
+	if want := math.Sqrt(5); math.Abs(s.averaged[1]-want) > 1e-12 {
+		t.Fatalf("peak power average = %g, want sqrt(5) = %g", s.averaged[1], want)
+	}
+	if math.Abs(s.display[1]-math.Sqrt(5)) > 1e-12 {
+		t.Fatalf("peak display = %g, want sqrt(5)", s.display[1])
+	}
+
+	s.activeQuantity = "PSD"
+	s.averaged, s.avgSq, s.averageCount = nil, nil, 0
+	m.spectrumUpdatePlot(first, true)
+	m.spectrumUpdatePlot(second, true)
+	if math.Abs(s.averaged[1]-5) > 1e-12 {
+		t.Fatalf("PSD average = %g, want linear 5", s.averaged[1])
+	}
+
+	// Overlay averaging follows the same rule.
+	ov := &spectrumOverlayState{}
+	s.activeQuantity, s.activeAverage = "峰值", 2
+	m.updateOverlayDisplay(ov, first)
+	m.updateOverlayDisplay(ov, second)
+	if math.Abs(ov.display[1]-math.Sqrt(5)) > 1e-12 {
+		t.Fatalf("overlay peak power average = %g, want sqrt(5)", ov.display[1])
+	}
+	s.activeQuantity = "PSD"
+	ov.averaged, ov.avgSq, ov.count = nil, nil, 0
+	m.updateOverlayDisplay(ov, first)
+	m.updateOverlayDisplay(ov, second)
+	if math.Abs(ov.display[1]-5) > 1e-12 {
+		t.Fatalf("overlay PSD average = %g, want linear 5", ov.display[1])
+	}
+}
+
+// TestSpectrumMeasureFlatTopSkipsInterpolation verifies that selecting
+// three-point interpolation under a Flat-top window gives an explicit notice
+// instead of a meaningless three-bin fit.
+func TestSpectrumMeasureFlatTopSkipsInterpolation(t *testing.T) {
+	m := New(nil, nil)
+	s := &m.spectrum
+	s.Size, s.Rate, s.Window, s.Interpolate = "256", "256", "Flat-top", true
+	m.spectrumApply()
+	frames := make([]selectionCaptureFrame, 256)
+	start := time.Unix(400, 0)
+	for i := range frames {
+		frames[i] = selectionCaptureFrame{Time: start.Add(time.Duration(i) * s.interval), Value: math.Sin(2 * math.Pi * 20.35 * float64(i) / 256)}
+	}
+	m.spectrumAnalyze(frames, false)
+	if !strings.Contains(s.Measurement, "Flat-top 窗不适用三点频率插值") || strings.Contains(s.Measurement, "三点插值 ") {
+		t.Fatalf("Flat-top interpolation notice missing: %q", s.Measurement)
+	}
+}
+
 func TestSpectrumSmoothingStabilizesDisplay(t *testing.T) {
 	m := New(nil, nil)
 	s := &m.spectrum
-	if s.Smooth != "30" {
-		t.Fatalf("default smoothing = %q, want 30", s.Smooth)
+	if s.Smooth != "0" {
+		t.Fatalf("default smoothing = %q, want 0", s.Smooth)
 	}
 	s.Smooth = "80"
 	m.spectrumDisplay()

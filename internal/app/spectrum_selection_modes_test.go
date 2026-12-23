@@ -27,7 +27,9 @@ func TestSpectrumSelectionWholeAndWindowed(t *testing.T) {
 	}
 	s.End = "23"
 	m.spectrumSelection()
-	if s.lastAnalyzer == nil || s.lastAnalyzer.Size() != 32 || s.lastPadded != 8 || len(s.last.Amplitudes) != 17 || math.Abs(s.last.Amplitudes[4]-0.25) > 1e-6 || !strings.Contains(s.Message, "零填充") {
+	// Zero padding normalizes by the original 24-sample window, not the 32-point
+	// FFT, so one sine cycle over 24 samples coherently reads 8/24 = 1/3.
+	if s.lastAnalyzer == nil || s.lastAnalyzer.Size() != 32 || s.lastPadded != 8 || len(s.last.Amplitudes) != 17 || math.Abs(s.last.Amplitudes[4]-1.0/3) > 1e-6 || !strings.Contains(s.Message, "零填充") {
 		t.Fatalf("padded whole selection: analyzer=%v padded=%d spectrum=%v message=%s", s.lastAnalyzer, s.lastPadded, s.last.Amplitudes, s.Message)
 	}
 	s.SelectionMode = "分窗时频"

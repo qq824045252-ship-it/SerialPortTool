@@ -22,7 +22,7 @@
 | 连接侧栏 | 端口枚举与刷新；虚拟设备 `VIRTUAL_IOT`；波特率预设 9600–3,000,000，自定义值校验范围 50–4,000,000；数据位 5–8、校验 None/Odd/Even、停止位 1/2、流控（仅 None 可用）；DTR/RTS；TX/RX 字节与包计数、溢出计数、实时速率；打开/断开 | `view.go:168` 起，`internal/app/connection.go`，`port.go` 的 `Validate` |
 | 终端 | 虚拟化 rope 缓冲与自动滚动；ASCII/HEX 显示；时间戳；暂停；发送历史；定时重复发送；非法 HEX 报错并给出位置 | `internal/uikit/terminal.go`，`internal/app/send.go` |
 | 实时曲线 | 20 通道折线；窗口点数 100–5000；分隔符（含自定义）；Y 轴自动/固定；平滑；图例逐通道开关与重命名；暂停 | `internal/uikit/chart.go`，`internal/app/chart_actions.go` |
-| 频谱 | FFT 4–16384（非 2 的幂向上取整到下一个 2 的幂并提示实际点数与 Δf）、重叠率、矩形/Hann/Blackman-Harris/Flat-top 窗；峰值/RMS/PSD/ASD；平均与峰值保持；显示平滑（默认 30%，只影响曲线与读数）；线性/dB、频率上下限；带单位的 kHz/MHz 刻度；滚轮以指针为锚缩放、拖动平移、双击回全带宽；缩小/放大/全带宽按钮；时频图；两点选区、峰值插值、谐波；CSV 导出 | `internal/app/spectrum_*.go`，`internal/uikit/spectrum.go` |
+| 频谱 | FFT 4–16384（非 2 的幂向上取整到下一个 2 的幂并提示实际点数与 Δf）、重叠率、矩形/Hann/Blackman-Harris/Flat-top 窗；峰值/RMS/PSD/ASD；平均与峰值保持；显示平滑（默认关闭 0%，可手动开启，只影响曲线与读数）；线性/dB、频率上下限；带单位的 kHz/MHz 刻度；滚轮以指针为锚缩放、拖动平移、双击回全带宽；缩小/放大/全带宽按钮；时频图；两点选区、峰值插值、谐波；CSV 导出 | `internal/app/spectrum_*.go`，`internal/uikit/spectrum.go` |
 | 文件传输 | 按分包大小与包间隔发送文件；进度按实际写入字节更新；可取消；读写失败与短写有反馈 | `internal/app/file_send.go` |
 | 配置 | JSON 导入/导出（原生文件对话框），保存串口、终端、发送、曲线点数与遥测解析预设；导入前校验 | `internal/app/config_actions.go`，`view.go:893` |
 | 录制/回放 | SQLite 直写录制（WAL、批量提交、分卷/保留、CSV/Parquet/.bin 导出）；原始字节块；通道动态增减会扩展 schema（重复名取最后值、缺失为 NULL），解码丢弃行/溢出记为下一采样 gap（无后续采样则 truncated）；回放支持暂停、按样本/块序号跳转、选区分析、返回实时采集、按记录时间回放 | `internal/recording/recording.go`，`internal/app/recording.go`、`recording_view.go` |

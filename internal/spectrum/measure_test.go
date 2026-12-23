@@ -183,6 +183,40 @@ func TestSpectrumTHDAndValidation(t *testing.T) {
 	}
 }
 
+// TestInterpolatedPeakLogParabolaHann pins the log-parabola three-point
+// estimator: a Hann-windowed tone 0.35 bins off the nearest bin center is
+// recovered well inside 0.02 bin, which linear-amplitude interpolation misses.
+func TestInterpolatedPeakLogParabolaHann(t *testing.T) {
+	const n = 256
+	const rate = 256.0
+	const targetOffset = 0.35
+	const bin = 20
+	df := rate / n
+	target := (bin + targetOffset) * df
+	a, err := NewSpectrumAnalyzerWithOptions(n, rate, SpectrumOptions{Window: WindowHann})
+	if err != nil {
+		t.Fatal(err)
+	}
+	samples := make([]float64, n)
+	for i := range samples {
+		samples[i] = math.Sin(2 * math.Pi * target * float64(i) / rate)
+	}
+	s, err := a.Analyze(samples)
+	if err != nil {
+		t.Fatal(err)
+	}
+	peak, estimate, err := s.InterpolatedPeak(0, rate/2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if peak.Bin != bin {
+		t.Fatalf("peak bin = %d, want %d", peak.Bin, bin)
+	}
+	if errBins := math.Abs(estimate-target) / df; errBins >= 0.02 {
+		t.Fatalf("log-parabola estimate %g Hz (%g bins off), want < 0.02 bin (target %g)", estimate, errBins, target)
+	}
+}
+
 func TestSpectrumMeasurementRejectsFrequencyOverflow(t *testing.T) {
 	step := math.MaxFloat64 * 0.75
 	s := Spectrum{Frequencies: []float64{0, step, math.MaxFloat64}, PSD: []float64{1, 1, 1}, Amplitudes: []float64{1, 1, 1}}

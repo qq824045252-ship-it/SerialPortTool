@@ -44,6 +44,10 @@ func AnalyzeSpectrumCapture(samples []float64, options SpectrumCaptureOptions) (
 	return spectrum.AnalyzeSpectrumCapture(samples, options)
 }
 
+func AnalyzeZeroPadded(samples []float64, paddedSize int, sampleRate float64, options SpectrumOptions) (Spectrum, error) {
+	return spectrum.AnalyzeZeroPadded(samples, paddedSize, sampleRate, options)
+}
+
 func WriteSpectrumCSV(w io.Writer, s Spectrum, params SpectrumExportParams) error {
 	return spectrum.WriteSpectrumCSV(w, s, params)
 }

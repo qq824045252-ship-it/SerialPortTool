@@ -88,24 +88,40 @@ func NewSpectrumAnalyzerWithOptions(size int, sampleRate float64, options Spectr
 	if math.IsNaN(sampleRate) || math.IsInf(sampleRate, 0) || sampleRate <= 0 {
 		return nil, errors.New("spectrum sample rate must be finite and positive")
 	}
-	switch options.Window {
+	window, windowSum, windowEnergy, windowOrder, err := spectrumWindowCoefficients(options.Window, size)
+	if err != nil {
+		return nil, err
+	}
+	return &SpectrumAnalyzer{
+		size: size, sampleRate: sampleRate, window: window,
+		windowSum: windowSum, windowEnergy: windowEnergy,
+		removeDC: options.RemoveDC, windowOrder: windowOrder,
+	}, nil
+}
+
+// spectrumWindowCoefficients builds the periodic window of length size and
+// returns its coefficients, coherent sum, energy and cosine-term order.
+func spectrumWindowCoefficients(window SpectrumWindow, size int) ([]float64, float64, float64, int, error) {
+	windowOrder := 0
+	switch window {
 	case WindowRectangular, WindowHann, WindowBlackmanHarris, WindowFlatTop:
 	default:
-		return nil, errors.New("unknown spectrum window")
+		return nil, 0, 0, 0, errors.New("unknown spectrum window")
 	}
-	a := &SpectrumAnalyzer{size: size, sampleRate: sampleRate, window: make([]float64, size), removeDC: options.RemoveDC}
-	switch options.Window {
+	switch window {
 	case WindowHann:
-		a.windowOrder = 1
+		windowOrder = 1
 	case WindowBlackmanHarris:
-		a.windowOrder = 3
+		windowOrder = 3
 	case WindowFlatTop:
-		a.windowOrder = 4
+		windowOrder = 4
 	}
-	for i := range a.window {
+	coeffs := make([]float64, size)
+	var sum, energy float64
+	for i := range coeffs {
 		x := 2 * math.Pi * float64(i) / float64(size)
 		var w float64
-		switch options.Window {
+		switch window {
 		case WindowRectangular:
 			w = 1
 		case WindowHann:
@@ -115,11 +131,11 @@ func NewSpectrumAnalyzerWithOptions(size int, sampleRate float64, options Spectr
 		case WindowFlatTop:
 			w = 0.21557895 - 0.41663158*math.Cos(x) + 0.277263158*math.Cos(2*x) - 0.083578947*math.Cos(3*x) + 0.006947368*math.Cos(4*x)
 		}
-		a.window[i] = w
-		a.windowSum += w
-		a.windowEnergy += w * w
+		coeffs[i] = w
+		sum += w
+		energy += w * w
 	}
-	return a, nil
+	return coeffs, sum, energy, windowOrder, nil
 }
 
 // AmplitudeEdgeWarning reports whether a bin lies at an endpoint or where a
@@ -172,7 +188,61 @@ func (a *SpectrumAnalyzer) Analyze(samples []float64) (Spectrum, error) {
 		data[i] = complex(v, 0)
 	}
 	fftSpectrum(data)
-	bins := a.size/2 + 1
+	return spectrumFromFFT(data, a.sampleRate, a.windowSum, a.windowEnergy)
+}
+
+// AnalyzeZeroPadded analyzes samples after zero-padding the frame to paddedSize.
+// The sample count len(samples) is the frame length N for DC removal, windowing
+// and normalization: the mean is taken over the original samples only, the
+// periodic window and its coherent sum/energy have length N, and only the first
+// N bins receive windowed samples. The padded region stays exact zero, so zero
+// padding only interpolates the spectrum without adding a DC step or changing
+// amplitude/power normalization.
+func AnalyzeZeroPadded(samples []float64, paddedSize int, sampleRate float64, options SpectrumOptions) (Spectrum, error) {
+	n := len(samples)
+	if n < 4 {
+		return Spectrum{}, errors.New("spectrum samples must contain at least four values")
+	}
+	if paddedSize < n || (paddedSize&(paddedSize-1)) != 0 {
+		return Spectrum{}, errors.New("spectrum zero-padded size must be a power of two at least the sample count")
+	}
+	if math.IsNaN(sampleRate) || math.IsInf(sampleRate, 0) || sampleRate <= 0 {
+		return Spectrum{}, errors.New("spectrum sample rate must be finite and positive")
+	}
+	window, windowSum, windowEnergy, _, err := spectrumWindowCoefficients(options.Window, n)
+	if err != nil {
+		return Spectrum{}, err
+	}
+	mean := 0.0
+	for _, x := range samples {
+		if math.IsNaN(x) || math.IsInf(x, 0) {
+			return Spectrum{}, errors.New("spectrum samples must be finite")
+		}
+		if options.RemoveDC {
+			mean += x / float64(n)
+		}
+	}
+	if math.IsInf(mean, 0) || math.IsNaN(mean) {
+		return Spectrum{}, errors.New("spectrum mean overflow")
+	}
+	data := make([]complex128, paddedSize)
+	for i, x := range samples {
+		v := (x - mean) * window[i]
+		if math.IsInf(v, 0) || math.IsNaN(v) {
+			return Spectrum{}, errors.New("spectrum window overflow")
+		}
+		data[i] = complex(v, 0)
+	}
+	fftSpectrum(data)
+	return spectrumFromFFT(data, sampleRate, windowSum, windowEnergy)
+}
+
+// spectrumFromFFT builds the one-sided normalized spectra from a forward FFT.
+// fftSize is len(data), while windowSum and windowEnergy belong to the original
+// N-point window used for amplitude and PSD/ASD normalization.
+func spectrumFromFFT(data []complex128, sampleRate, windowSum, windowEnergy float64) (Spectrum, error) {
+	size := len(data)
+	bins := size/2 + 1
 	// Two blocks avoid an oversized allocator size class for large frames.
 	// Limit each slice's capacity so append cannot overwrite another output.
 	first := make([]float64, 3*bins)
@@ -185,19 +255,19 @@ func (a *SpectrumAnalyzer) Analyze(samples []float64) (Spectrum, error) {
 		ASD:         second[bins : 2*bins : 2*bins],
 	}
 	for k := 0; k < bins; k++ {
-		result.Frequencies[k] = (float64(k) / float64(a.size)) * a.sampleRate
+		result.Frequencies[k] = (float64(k) / float64(size)) * sampleRate
 		magnitude := cmplx.Abs(data[k])
 		factor := 1.0
-		if k != 0 && k != a.size/2 {
+		if k != 0 && k != size/2 {
 			factor = 2
 		}
-		amplitude := magnitude / a.windowSum * factor
+		amplitude := magnitude / windowSum * factor
 		rms := amplitude
 		if factor == 2 {
 			rms /= math.Sqrt2
 		}
 		// Divide before squaring to avoid overflowing |FFT|² unnecessarily.
-		densityAmplitude := (magnitude / math.Sqrt(a.windowEnergy)) / math.Sqrt(a.sampleRate) * math.Sqrt(factor)
+		densityAmplitude := (magnitude / math.Sqrt(windowEnergy)) / math.Sqrt(sampleRate) * math.Sqrt(factor)
 		psd := densityAmplitude * densityAmplitude
 		if math.IsInf(amplitude, 0) || math.IsNaN(amplitude) || math.IsInf(psd, 0) || math.IsNaN(psd) {
 			return Spectrum{}, errors.New("spectrum FFT overflow")

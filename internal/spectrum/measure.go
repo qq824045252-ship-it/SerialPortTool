@@ -79,10 +79,13 @@ func (s Spectrum) Peak(lowHz, highHz float64) (SpectrumPeak, error) {
 	return peak, nil
 }
 
-// InterpolatedPeak estimates a peak frequency with a parabola through three
-// linear-amplitude bins. It requires a strict interior maximum with both
-// neighbors inside the requested band. It leaves the bin amplitude unchanged;
-// noise, nearby tones and window shape can bias the estimate.
+// InterpolatedPeak estimates a peak frequency with a three-point parabola. When
+// all three bins are strictly positive it fits log(amplitude), which is the
+// exact shape near the top of a Hann or Blackman-Harris main lobe; otherwise it
+// falls back to a linear-amplitude parabola. It requires a strict interior
+// maximum with both neighbors inside the requested band and keeps the bin
+// amplitude unchanged; noise, nearby tones and window shape can bias the
+// estimate.
 func (s Spectrum) InterpolatedPeak(lowHz, highHz float64) (SpectrumPeak, float64, error) {
 	peak, err := s.Peak(lowHz, highHz)
 	if err != nil {
@@ -96,11 +99,21 @@ func (s Spectrum) InterpolatedPeak(lowHz, highHz float64) (SpectrumPeak, float64
 	if peak.Amplitude == 0 || left >= center || right >= center {
 		return peak, 0, errors.New("峰值为零或不具备严格局部最大值")
 	}
-	denom := left - 2*center + right
-	if denom >= -1e-12 {
-		return peak, 0, errors.New("峰值过于平坦")
+	var offset float64
+	if left > 0 && right > 0 {
+		lL, lC, lR := math.Log(left), math.Log(center), math.Log(right)
+		denom := lL - 2*lC + lR
+		if denom >= -1e-12 {
+			return peak, 0, errors.New("峰值过于平坦")
+		}
+		offset = 0.5 * (lL - lR) / denom
+	} else {
+		denom := left - 2*center + right
+		if denom >= -1e-12 {
+			return peak, 0, errors.New("峰值过于平坦")
+		}
+		offset = 0.5 * (left - right) / denom
 	}
-	offset := 0.5 * (left - right) / denom
 	frequency := peak.Frequency + offset*s.Frequencies[1]
 	if math.IsNaN(frequency) || math.IsInf(frequency, 0) || math.Abs(offset) > 0.5 {
 		return peak, 0, errors.New("插值结果无效")

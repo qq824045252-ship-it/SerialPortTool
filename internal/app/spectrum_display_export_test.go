@@ -23,10 +23,10 @@ func TestDisplayedSpectrumExportSources(t *testing.T) {
 		hold   bool
 		source string
 		want   float64
-	}{{false, "exponential_average", 2}, {true, "per_bin_peak_hold", 2}} {
+	}{{false, "exponential_average", math.Sqrt(5)}, {true, "per_bin_peak_hold", math.Sqrt(5)}} {
 		s.activeHold = tc.hold
 		if tc.hold {
-			s.held = []float64{0, 2, 0}
+			s.held = []float64{0, math.Sqrt(5), 0}
 		}
 		data, err := m.displayedSpectrumCSV()
 		if err != nil {
@@ -63,7 +63,7 @@ func TestDisplayedSpectrumExportSources(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rows[len(rows)-3][1] != "-Inf" || rows[len(rows)-2][1] != spectrumFloat(20*math.Log10(2)) {
+	if rows[len(rows)-3][1] != "-Inf" || rows[len(rows)-2][1] != spectrumFloat(20*math.Log10(math.Sqrt(5))) {
 		t.Fatal(rows)
 	}
 	dir := t.TempDir()
